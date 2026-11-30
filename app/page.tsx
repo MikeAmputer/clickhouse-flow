@@ -5,6 +5,7 @@ import { ChTableNodeProps } from './components/ChTableNode';
 import DatabaseSelector from './components/DatabaseSelector';
 import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
 import { ChModel } from './classes/ChModel';
+import { formatRefreshStrategy } from './classes/ChRefresh';
 
 import { getDatabaseInfo, getAvailableDatabases, type AppSettings, getAppSettings } from '@/app/actions';
 
@@ -74,7 +75,13 @@ export default function Home() {
 						sortingKey: table.sortingKey,
 						partitionKey: table.partitionKey,
 						samplingKey: table.samplingKey,
-						refreshable: entry.refreshable,
+						refreshable:
+							entry.kind === 'refreshable-materialized-view'
+								? {
+										description: formatRefreshStrategy(entry.refresh),
+										hasSchedule: entry.refresh.schedule !== null,
+									}
+								: null,
 						asSelect: table.asSelect,
 						createCommand: table.createCommand,
 						materializedViewsConfig: appSettings.materializedViewsConfig,

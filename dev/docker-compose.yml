@@ -2,7 +2,7 @@ name: ch-flow-dev
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:latest
+    image: clickhouse/clickhouse-server:26.11
     platform: linux/amd64
     container_name: clickhouse-ch-flow-dev
     restart: unless-stopped
