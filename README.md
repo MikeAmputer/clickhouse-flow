@@ -72,3 +72,22 @@ Image is also available at GHCR: `ghcr.io/mikeamputer/ch-flow:latest`
 1. Wait a few minutes for the Codespace to initialize
 1. Open **Ports** tab: `Ctrl+Shift+P` > `View: Toggle Ports`
 1. Locate the forwarded port `3000` and open it in a new browser tab
+
+## Development
+
+```bash
+npm install
+npm run db:up        # dev ClickHouse on localhost:44123 with migrations applied
+npm run dev          # app from source on http://localhost:3000
+```
+
+To check the published image against the same dev data (always pulls the newest `latest`):
+
+```bash
+npm run release:up   # http://localhost:3001
+npm run release:down
+```
+
+To test a specific version, set `CH_FLOW_VERSION` first, e.g. `CH_FLOW_VERSION=0.5.0` (PowerShell: `$env:CH_FLOW_VERSION = '0.5.0'`).
+
+Stop the dev ClickHouse with `npm run db:down`. Before opening a PR run `npm test`, `npm run lint` and `npm run typecheck`.
