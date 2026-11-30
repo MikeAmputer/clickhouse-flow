@@ -1,0 +1,17 @@
+services:
+  ch-flow-local:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ch-flow:local
+    container_name: ch-flow-local-dev
+    ports:
+      - '3002:3000'
+    environment:
+      - CHF_DB_URL=http://clickhouse:8123
+      - CHF_DB_USERNAME=developer
+      - CHF_DB_PASSWORD=developer
+      - CHF_DB_NAME=flow_test
+    depends_on:
+      ch-migrate:
+        condition: service_completed_successfully

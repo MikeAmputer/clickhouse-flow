@@ -77,17 +77,14 @@ Image is also available at GHCR: `ghcr.io/mikeamputer/ch-flow:latest`
 
 ```bash
 npm install
-npm run db:up        # dev ClickHouse on localhost:44123 with migrations applied
-npm run dev          # app from source on http://localhost:3000
+npm run dev:up       # dev ClickHouse (localhost:44123, migrations applied) + app from source on http://localhost:3000
+npm run local:up     # dev ClickHouse + image built from the local Dockerfile on http://localhost:3002
+npm run release:up   # dev ClickHouse + published image (always pulls the newest latest) on http://localhost:3001
+npm run down         # stops and removes the whole dev project: ClickHouse and any of the above containers
 ```
 
-To check the published image against the same dev data (always pulls the newest `latest`):
+`local:up` and `release:up` use different ports, so both can run at the same time to compare. `dev:up` leaves ClickHouse running after you stop the dev server; `npm run down` removes it.
 
-```bash
-npm run release:up   # http://localhost:3001
-npm run release:down
-```
+To test a specific published version, set `CH_FLOW_VERSION` first, e.g. `CH_FLOW_VERSION=0.5.0` (PowerShell: `$env:CH_FLOW_VERSION = '0.5.0'`).
 
-To test a specific version, set `CH_FLOW_VERSION` first, e.g. `CH_FLOW_VERSION=0.5.0` (PowerShell: `$env:CH_FLOW_VERSION = '0.5.0'`).
-
-Stop the dev ClickHouse with `npm run db:down`. Before opening a PR run `npm test`, `npm run lint` and `npm run typecheck`.
+Before opening a PR run `npm test`, `npm run lint` and `npm run typecheck`.

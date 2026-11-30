@@ -1,5 +1,5 @@
 import { ClickHouseClient, createClient as createChClient } from '@clickhouse/client';
-import type { Row } from '@clickhouse/client-common';
+import type { Row } from '@clickhouse/client';
 
 export { ClickHouseClient };
 
