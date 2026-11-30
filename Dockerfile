@@ -1,4 +1,4 @@
-FROM node:24.0.0-alpine3.21 AS base
+FROM node:26.13.1-alpine3.24 AS base
 
 
 FROM base AS deps
@@ -16,7 +16,7 @@ COPY . .
 RUN npm run build
 
 
-FROM alpine:3.21 AS runner
+FROM alpine:3.24 AS runner
 WORKDIR /app
 
 # Install Node.js

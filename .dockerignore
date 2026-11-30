@@ -10,7 +10,10 @@ LICENSE
 .vscode
 .github
 .devcontainer
+.claude
+CLAUDE.md
 jest.config.ts
+eslint.config.mjs
 
 dev/
 __tests__/
