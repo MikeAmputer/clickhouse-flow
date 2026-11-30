@@ -12,7 +12,11 @@
     "format:check": "prettier --check .",
     "test": "jest",
     "test:watch": "jest --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:up": "docker compose -f dev/docker-compose.yml up -d",
+    "db:down": "docker compose -f dev/docker-compose.yml down",
+    "release:up": "docker compose -f dev/docker-compose.yml -f dev/docker-compose.release.yml up -d",
+    "release:down": "docker compose -f dev/docker-compose.yml -f dev/docker-compose.release.yml down"
   },
   "dependencies": {
     "@clickhouse/client": "^1.11.1",
