@@ -13,10 +13,10 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "typecheck": "tsc --noEmit",
-    "db:up": "docker compose -f dev/docker-compose.yml up -d",
-    "db:down": "docker compose -f dev/docker-compose.yml down",
+    "dev:up": "docker compose -f dev/docker-compose.yml up -d --wait && next dev",
     "release:up": "docker compose -f dev/docker-compose.yml -f dev/docker-compose.release.yml up -d",
-    "release:down": "docker compose -f dev/docker-compose.yml -f dev/docker-compose.release.yml down"
+    "local:up": "docker compose -f dev/docker-compose.yml -f dev/docker-compose.local.yml up -d --build",
+    "down": "docker compose -f dev/docker-compose.yml down --remove-orphans"
   },
   "dependencies": {
     "@clickhouse/client": "^1.25.0",

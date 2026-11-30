@@ -1,5 +1,5 @@
 services:
-  ch-flow:
+  ch-flow-release:
     image: mikeamputer/ch-flow:${CH_FLOW_VERSION:-latest}
     pull_policy: always
     container_name: ch-flow-release-dev
