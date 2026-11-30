@@ -4,6 +4,7 @@ import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { TableCell, TableRow, IconButton, Tooltip } from '@mui/material';
 import AccessTimeIcon from '@mui/icons-material/AccessTime';
+import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 
 const padding = '3px';
 const horizontalPadding = '4px';
@@ -70,12 +71,24 @@ const RefreshableIcon = styled(AccessTimeIcon)<EngineStyledProps>(({ hasowndata 
 	marginRight: 2,
 }));
 
+const DependentIcon = styled(AccountTreeOutlinedIcon)<EngineStyledProps>(({ hasowndata }) => ({
+	height: 20,
+	width: 20,
+	color: '#ddd',
+	marginRight: 2,
+}));
+
+export type ChRefreshableProps = {
+	description: string;
+	hasSchedule: boolean;
+};
+
 export type ChEngineHeaderProps = {
 	engineName: string;
 	hasOwnData: boolean;
 	hasEngineKeys: boolean;
 	openState: [boolean, Dispatch<SetStateAction<boolean>>];
-	refreshable: string | null;
+	refreshable: ChRefreshableProps | null;
 };
 
 const ChEngineHeader: React.FC<ChEngineHeaderProps> = (props) => {
@@ -98,8 +111,12 @@ const ChEngineHeader: React.FC<ChEngineHeaderProps> = (props) => {
 						{open ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
 					</ExpandButton>
 				) : props.refreshable ? (
-					<Tooltip title={`${props.refreshable}`}>
-						<RefreshableIcon fontSize="small" sx={{ cursor: 'help' }} />
+					<Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{props.refreshable.description}</span>}>
+						{props.refreshable.hasSchedule ? (
+							<RefreshableIcon fontSize="small" sx={{ cursor: 'help' }} />
+						) : (
+							<DependentIcon fontSize="small" sx={{ cursor: 'help' }} />
+						)}
 					</Tooltip>
 				) : (
 					<></>

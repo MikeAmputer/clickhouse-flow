@@ -1,5 +1,6 @@
 import { ChTable } from '@/app/db/tables';
 import { ChColumn } from '@/app/db/columns';
+import { parseRefreshStrategy, RefreshStrategy } from './ChRefresh';
 
 export class ChModel {
 	private tables: Map<string, TableEntry>;
@@ -12,16 +13,7 @@ export class ChModel {
 		tables.forEach((table) => {
 			const fullName = composeFullTableName(table.database, table.name);
 
-			const refreshable = table.engine === 'MaterializedView' ? extractRefreshExpression(table.createCommand) : null;
-
-			const entry: TableEntry = {
-				fullName,
-				table,
-				columns: [],
-				refreshable,
-			};
-
-			this.tables.set(fullName, entry);
+			this.tables.set(fullName, createEntry(fullName, table));
 		});
 
 		columns.forEach((column) => {
@@ -53,12 +45,34 @@ export class ChModel {
 	}
 }
 
-type TableEntry = {
+type TableEntryBase = {
 	fullName: string;
 	table: ChTable;
 	columns: ChColumn[];
-	refreshable: string | null;
 };
+
+export type PlainTableEntry = TableEntryBase & { kind: 'table' };
+
+export type MaterializedViewEntry = TableEntryBase & { kind: 'materialized-view' };
+
+export type RefreshableMaterializedViewEntry = TableEntryBase & {
+	kind: 'refreshable-materialized-view';
+	refresh: RefreshStrategy;
+};
+
+export type TableEntry = PlainTableEntry | MaterializedViewEntry | RefreshableMaterializedViewEntry;
+
+function createEntry(fullName: string, table: ChTable): TableEntry {
+	const base: TableEntryBase = { fullName, table, columns: [] };
+
+	if (table.engine !== 'MaterializedView') {
+		return { ...base, kind: 'table' };
+	}
+
+	const refresh = parseRefreshStrategy(table.createCommand, table.database);
+
+	return refresh ? { ...base, kind: 'refreshable-materialized-view', refresh } : { ...base, kind: 'materialized-view' };
+}
 
 type TableTransition = {
 	source: string;
@@ -123,53 +137,3 @@ function matchTransitions(
 
 	return result;
 }
-
-/**
- * @internal
- * internal for tests
- */
-export function extractRefreshExpression(createCommand: string): string | null {
-	const regex = /REFRESH\s+EVERY\s+((?:\d+\s+\w+\s*)+)/i;
-
-	const refreshMatch = createCommand.match(regex);
-	if (!refreshMatch) return null;
-
-	const refreshExpr = refreshMatch[1].trim();
-	const parts = refreshExpr.split(/\s+/);
-
-	for (let i = 0; i < parts.length; i += 2) {
-		const value = parts[i];
-		const unit = parts[i + 1]?.toUpperCase();
-
-		if (!/^\d+$/.test(value) || !supportedIntervals.has(unit.toUpperCase())) {
-			return null;
-		}
-	}
-
-	return `REFRESH EVERY ${parts.map((p) => p.toUpperCase()).join(' ')}`;
-}
-
-const supportedIntervals = new Set([
-	'NANOSECOND',
-	'NANOSECONDS',
-	'MICROSECOND',
-	'MICROSECONDS',
-	'MILLISECOND',
-	'MILLISECONDS',
-	'SECOND',
-	'SECONDS',
-	'MINUTE',
-	'MINUTES',
-	'HOUR',
-	'HOURS',
-	'DAY',
-	'DAYS',
-	'WEEK',
-	'WEEKS',
-	'MONTH',
-	'MONTHS',
-	'QUARTER',
-	'QUARTERS',
-	'YEAR',
-	'YEARS',
-]);

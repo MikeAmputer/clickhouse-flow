@@ -3,7 +3,7 @@ import { styled } from '@mui/material/styles';
 import ChColumn, { ChColumnProps } from './ChColumn';
 import ChEngineRow from './ChEngineRow';
 import ChTableHeader from './ChTableHeader';
-import ChEngineHeader from './ChEngineHeader';
+import ChEngineHeader, { ChRefreshableProps } from './ChEngineHeader';
 import SqlTableInfo from './SqlTableInfo';
 import { MaterializedViewsConfig } from '../config';
 
@@ -37,7 +37,7 @@ export type ChTableProps = {
 	sortingKey: string;
 	primaryKey: string;
 	samplingKey: string;
-	refreshable: string | null;
+	refreshable: ChRefreshableProps | null;
 	asSelect: string | null;
 	createCommand: string;
 	materializedViewsConfig: MaterializedViewsConfig;
