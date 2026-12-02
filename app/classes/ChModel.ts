@@ -25,11 +25,20 @@ export class ChModel {
 			}
 		});
 
+		const seenTransitions: Set<string> = new Set();
+
 		this.tables.forEach((entry, key) => {
 			entry.columns.sort((a, b) => a.position - b.position);
 			const tableTransitions = composeTransitions(entry.table.createCommand, key, respectJoins);
 			tableTransitions.forEach((transition) => {
-				if (this.tables.has(transition.source) && this.tables.has(transition.target)) {
+				const transitionKey = JSON.stringify([transition.source, transition.target]);
+
+				if (
+					this.tables.has(transition.source) &&
+					this.tables.has(transition.target) &&
+					!seenTransitions.has(transitionKey)
+				) {
+					seenTransitions.add(transitionKey);
 					this.transitions.push(transition);
 				}
 			});
@@ -83,28 +92,51 @@ function composeFullTableName(database: string, table: string): string {
 	return `${database}.${table}`;
 }
 
+const quotedTokenRegex = /`(?:[^`\\]|\\.|``)*`|'(?:[^'\\]|\\.|'')*'/g;
+
+function maskStringLiterals(sql: string): string {
+	return sql.replace(quotedTokenRegex, (token) => (token.startsWith("'") ? "''" : token));
+}
+
 function composeTransitions(createCommand: string, fullName: string, respectJoins: boolean = false): TableTransition[] {
-	const toRegex = /TO\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))\s+/gi;
-	const fromRegex = /FROM\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?:\s+|$)/gi;
-	const joinRegex = /JOIN\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))\s+/gi;
+	const toRegex = /\bTO\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))\s+/gi;
+	const fromRegex = /\bFROM\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/gi;
+	const commaJoinRegex =
+		/\s*(?:(?:AS\s+)?(?:`[^`]+`|[a-zA-Z_][a-zA-Z0-9_]*)\s*)?(?:FINAL\s*)?,\s*(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/iy;
+	const joinRegex = /\bJOIN\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))\s+/gi;
+
+	const sql = maskStringLiterals(createCommand);
 
 	const result: TableTransition[] = [];
 
-	matchTransitions(createCommand, fullName, true, toRegex).forEach((t) => {
+	matchTransitions(sql, fullName, true, toRegex).forEach((t) => {
 		result.push(t);
 	});
 
-	matchTransitions(createCommand, fullName, false, fromRegex).forEach((t) => {
+	matchTransitions(sql, fullName, false, fromRegex).forEach((t) => {
 		result.push(t);
 	});
 
 	if (respectJoins) {
-		matchTransitions(createCommand, fullName, false, joinRegex).forEach((t) => {
+		matchCommaJoinTransitions(sql, fullName, fromRegex, commaJoinRegex).forEach((t) => {
+			result.push(t);
+		});
+
+		matchTransitions(sql, fullName, false, joinRegex).forEach((t) => {
 			result.push(t);
 		});
 	}
 
 	return result;
+}
+
+function toTransition(match: RegExpMatchArray, fullName: string, isSource: boolean): TableTransition {
+	const databaseName = match[1] || match[2];
+	const tableName = match[3] || match[4];
+
+	const fullMatchedName = composeFullTableName(databaseName, tableName).replace('\\\\', '\\');
+
+	return isSource ? { source: fullName, target: fullMatchedName } : { source: fullMatchedName, target: fullName };
 }
 
 function matchTransitions(
@@ -113,27 +145,27 @@ function matchTransitions(
 	isSource: boolean,
 	regex: RegExp,
 ): TableTransition[] {
+	return [...createCommand.matchAll(regex)].map((match) => toTransition(match, fullName, isSource));
+}
+
+function matchCommaJoinTransitions(
+	createCommand: string,
+	fullName: string,
+	fromRegex: RegExp,
+	commaJoinRegex: RegExp,
+): TableTransition[] {
 	const result: TableTransition[] = [];
 
-	const matches = [...createCommand.matchAll(regex)];
-	matches.map((match) => {
-		const databaseName = match[1] || match[2];
-		const tableName = match[3] || match[4];
+	for (const fromMatch of createCommand.matchAll(fromRegex)) {
+		commaJoinRegex.lastIndex = fromMatch.index + fromMatch[0].length;
 
-		const fullMatchedName = composeFullTableName(databaseName, tableName).replace('\\\\', '\\');
+		let next: RegExpExecArray | null = commaJoinRegex.exec(createCommand);
 
-		if (isSource) {
-			result.push({
-				source: fullName,
-				target: fullMatchedName,
-			});
-		} else {
-			result.push({
-				source: fullMatchedName,
-				target: fullName,
-			});
+		while (next) {
+			result.push(toTransition(next, fullName, false));
+			next = commaJoinRegex.exec(createCommand);
 		}
-	});
+	}
 
 	return result;
 }
