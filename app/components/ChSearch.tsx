@@ -78,9 +78,6 @@ const ChSearch: React.FC<ChSearchProps> = (props) => {
 			} else {
 				props.onNext();
 			}
-		} else if (event.key === 'Escape') {
-			event.preventDefault();
-			props.onClose();
 		}
 	};
 

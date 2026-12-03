@@ -2,7 +2,7 @@ import { ChTableNodeProps } from './ChTableNode';
 import { nodeTypes, type CustomNodeType } from '../nodes';
 import { exportReactFlow } from '../utils/export';
 import { type AppSettings } from '../actions';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dagre from '@dagrejs/dagre';
 import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
@@ -196,11 +196,11 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 		});
 	};
 
-	const closeSearch = (): void => {
+	const closeSearch = useCallback((): void => {
 		setSearchOpen(false);
 		setSearchQuery('');
 		setActiveMatchIndex(0);
-	};
+	}, []);
 
 	const changeSearchQuery = (query: string): void => {
 		const nextMatches: SearchMatches | null = findMatches(
@@ -254,6 +254,27 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 
 		return () => window.removeEventListener('keydown', onKeyDown);
 	}, [hasSettings, hasTables]);
+
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('.MuiModal-root'))) {
+				return;
+			}
+
+			event.stopPropagation();
+
+			if (reactFlowInstance.getNodes().some((node) => node.selected)) {
+				reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+				reactFlowInstance.setEdges((current) => current.map((edge) => ({ ...edge, selected: false })));
+			} else {
+				closeSearch();
+			}
+		};
+
+		window.addEventListener('keydown', onKeyDown, true);
+
+		return () => window.removeEventListener('keydown', onKeyDown, true);
+	}, [reactFlowInstance, closeSearch]);
 
 	const exportFlow = async () => {
 		if (!dbConfigName || !appSettings) {
