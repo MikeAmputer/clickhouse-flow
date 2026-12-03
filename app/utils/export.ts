@@ -1,6 +1,7 @@
 import { elementToSVG } from 'dom-to-svg';
 import jsPDF from 'jspdf';
 import { svg2pdf } from 'svg2pdf.js';
+import { adaptTextForPdf, createFontDescentMeasure, roundTableCorners } from '@/app/utils/exportSvg';
 
 const jbMonoRegularFamily = 'JetBrainsMonoRegular';
 const jbMonoRegularPath = '/fonts/JetBrainsMono-Regular.ttf';
@@ -31,23 +32,24 @@ function inlineEdgeStyles(container: HTMLElement) {
 		const markerId = 'arrow-closed';
 		path.setAttribute('marker-end', `url(#${markerId})`);
 
-		const currentTransform = path.getAttribute('transform') || '';
-		path.setAttribute('transform', `${currentTransform} translate(-10, 0)`.trim());
-
 		const svg = path.closest('svg');
 		if (svg && !svg.querySelector(`#${markerId}`)) {
 			const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
 			marker.setAttribute('id', markerId);
-			marker.setAttribute('viewBox', '0 0 10 10');
-			marker.setAttribute('refY', '5');
-			marker.setAttribute('markerWidth', '10');
-			marker.setAttribute('markerHeight', '10');
+			marker.setAttribute('viewBox', '-10 -10 20 20');
+			marker.setAttribute('refX', '0');
+			marker.setAttribute('refY', '0');
+			marker.setAttribute('markerWidth', '25');
+			marker.setAttribute('markerHeight', '25');
 			marker.setAttribute('orient', 'auto');
 			marker.setAttribute('markerUnits', 'userSpaceOnUse');
 
 			const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-			arrow.setAttribute('d', 'M0,0 L10,5 L0,10 Z');
+			arrow.setAttribute('d', 'M-5,-4 L0,0 L-5,4 Z');
 			arrow.setAttribute('fill', '#000');
+			arrow.setAttribute('stroke', '#000');
+			arrow.setAttribute('stroke-width', '1');
+			arrow.setAttribute('stroke-linejoin', 'round');
 
 			marker.appendChild(arrow);
 			const defs =
@@ -64,20 +66,14 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 	const container = document.querySelector(containerQuery);
 	if (!container) throw new Error(`Could not find container with query: ${containerQuery}`);
 
-	const iframe = document.createElement('iframe');
-	iframe.style.width = `${width}px`;
-	iframe.style.height = `${height}px`;
-	iframe.style.position = 'absolute';
-	iframe.style.top = '150%';
-	iframe.style.left = '150%';
-	document.body.append(iframe);
+	const iframe = await createExportFrame(width, height);
 
 	const iframeDocument = iframe.contentDocument;
 	if (!iframeDocument) throw new Error('Could not get iframe document');
 
 	await ensureFontLoaded(jbMonoRegularFamily, jbMonoRegularPath);
 	injectFontFaceIntoIframe(iframeDocument, jbMonoRegularFamily, jbMonoRegularPath);
-	await iframeDocument.fonts.ready;
+	await iframeDocument.fonts.load(`13px ${jbMonoRegularFamily}`);
 	await ensureFontLoaded(jbMonoRegularFamily, jbMonoRegularPath);
 
 	const iframeStyle = iframeDocument.createElement('style');
@@ -107,7 +103,6 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 		const el = cell as HTMLElement;
 
 		el.style.fontFamily = jbMonoRegularFamily;
-		el.style.fontSize = '12.8px';
 
 		const text = el.textContent || '';
 
@@ -136,6 +131,7 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 	const svgDocument = elementToSVG(iframeDocument.documentElement);
 
 	const svgRoot = svgDocument.documentElement as unknown as SVGElement;
+	roundTableCorners(svgRoot);
 
 	const jbMonoRegularBase64 = await loadFont(jbMonoRegularPath);
 	injectFontIntoSvg(svgRoot, jbMonoRegularBase64, jbMonoRegularFamily);
@@ -164,6 +160,7 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 
 		const parser = new DOMParser();
 		const svgElement = parser.parseFromString(svgString, 'image/svg+xml').documentElement;
+		adaptTextForPdf(svgElement, createFontDescentMeasure());
 
 		await svg2pdf(svgElement, pdf, {
 			x: 0,
@@ -177,6 +174,22 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 
 	setTimeout(() => iframe.remove(), 1000);
 };
+
+async function createExportFrame(width: number, height: number): Promise<HTMLIFrameElement> {
+	const iframe = document.createElement('iframe');
+	iframe.style.width = `${width}px`;
+	iframe.style.height = `${height}px`;
+	iframe.style.position = 'absolute';
+	iframe.style.top = '150%';
+	iframe.style.left = '150%';
+	iframe.srcdoc = '<!DOCTYPE html><html style="height: 100%"><body style="height: 100%">';
+
+	const loaded = new Promise<void>((resolve) => iframe.addEventListener('load', () => resolve(), { once: true }));
+	document.body.append(iframe);
+	await loaded;
+
+	return iframe;
+}
 
 function injectFontIntoSvg(svg: SVGElement, base64Font: string, fontFamily: string) {
 	const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
