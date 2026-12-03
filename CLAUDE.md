@@ -28,7 +28,7 @@ Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — s
 - `app/classes/ChModel.ts` — builds tables/columns map and **table-to-table transitions by regex-parsing `create_table_query`** (`TO`, `FROM`, optionally `JOIN` clauses; also `extractRefreshExpression` for refreshable MVs). Edge detection is regex-based, so changes here need tests.
 - `app/components/` — `ChFlow` (React Flow canvas, dagre layout, export), `ChTableNode`/`ChTable*`/`ChEngine*`/`ChColumn` (node rendering), `DatabaseSelector`, `SqlTableInfo`.
 - `app/nodes/index.ts` — React Flow custom `nodeTypes` (`ch-table`).
-- `app/utils/ReactFlowExport.ts` — PDF/SVG export.
+- `app/utils/export.ts` — PDF/SVG export.
 - `app/config/` — config loading. `env.ts` validates `CHF_*` env vars with zod; `index.ts` merges config file + env vars + defaults. Precedence: **env var > config file > default**. A single DB can be defined purely via `CHF_DB_*` env vars and is prepended to `databaseConfigs`. Config file path: `app/config/dev-config.json` when `NODE_ENV !== 'production'`, else `CHF_CONFIG_PATH` (default `/app/config/config.json`). Config is cached unless `CHF_CACHE_CONFIG=false`.
 
 ## Conventions

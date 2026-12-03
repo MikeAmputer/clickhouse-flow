@@ -1,6 +1,6 @@
 import { ChTableNodeProps } from './ChTableNode';
 import { nodeTypes, type CustomNodeType } from '../nodes';
-import { exportReactFlow } from '../utils/ReactFlowExport';
+import { exportReactFlow } from '../utils/export';
 import { type AppSettings } from '../actions';
 import { useEffect, useState } from 'react';
 import dagre from '@dagrejs/dagre';
