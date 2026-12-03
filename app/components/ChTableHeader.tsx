@@ -5,7 +5,7 @@ import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { TableCell, TableRow, IconButton } from '@mui/material';
 import { HighlightedText } from './ChSearch';
 
-const padding = '3px';
+const padding = '3px 5px 4px';
 const horizontalPadding = '4px';
 
 const ownDataHeaderColor = '#000';
@@ -16,9 +16,6 @@ interface TableStyledHeaderProps {
 }
 
 const TableHeadRow = styled(TableRow)<TableStyledHeaderProps>(({ hasowndata }) => ({
-	borderBottom: 'solid',
-	borderBottomWidth: 2,
-	borderColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 }));
 
@@ -28,9 +25,7 @@ const TableNameCell = styled(TableCell)<TableStyledHeaderProps>(({ hasowndata })
 	fontSize: 14,
 	textAlign: 'left',
 	padding: padding,
-	borderRight: 'solid',
-	borderRightWidth: 2,
-	borderColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
+	border: 0,
 	paddingLeft: horizontalPadding,
 }));
 
@@ -38,9 +33,7 @@ const ExpandCell = styled(TableCell)<TableStyledHeaderProps>(({ hasowndata }) =>
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	textAlign: 'right',
 	padding: padding,
-	borderLeft: 'solid',
-	borderLeftWidth: 2,
-	borderColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
+	border: 0,
 	paddingRight: horizontalPadding,
 }));
 

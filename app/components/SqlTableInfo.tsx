@@ -6,9 +6,6 @@ const backgroundColor = '#ebebeb';
 
 const StyledTableRow = styled(TableRow)(() => ({
 	backgroundColor: backgroundColor,
-	borderColor: backgroundColor,
-	borderBottom: 'solid',
-	borderBottomWidth: 2,
 }));
 
 const StyledTableCell = styled(TableCell)(() => ({
@@ -16,6 +13,9 @@ const StyledTableCell = styled(TableCell)(() => ({
 	fontFamily: 'var(--font-jb-mono-regular)',
 	fontSize: '13px',
 	lineHeight: '1.3',
+	border: 0,
+	paddingTop: 7,
+	paddingBottom: 7,
 }));
 
 export type SqlTableInfoProps = {

@@ -3,7 +3,7 @@ import { TableCell, TableRow, Tooltip } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import { HighlightedText } from './ChSearch';
 
-const padding = '4px';
+const padding = '5px';
 const horizontalPadding = '8px';
 
 const oddColor = '#fffbd4';
@@ -12,14 +12,10 @@ const evenColor = '#ebebeb';
 const StyledTableRow = styled(TableRow)(() => ({
 	'&:nth-of-type(even)': {
 		backgroundColor: evenColor,
-		borderColor: evenColor,
 	},
 	'&:nth-of-type(odd)': {
 		backgroundColor: oddColor,
-		borderColor: oddColor,
 	},
-	borderBottom: 'solid',
-	borderBottomWidth: 2,
 }));
 
 const OddNameTableCell = styled(TableCell)(() => ({
@@ -28,9 +24,7 @@ const OddNameTableCell = styled(TableCell)(() => ({
 	textAlign: 'left',
 	padding: padding,
 	backgroundColor: oddColor,
-	borderRight: 'solid',
-	borderRightWidth: 2,
-	borderColor: oddColor,
+	border: 0,
 	paddingLeft: horizontalPadding,
 }));
 
@@ -40,9 +34,7 @@ const EvenNameTableCell = styled(TableCell)(() => ({
 	textAlign: 'left',
 	padding: padding,
 	backgroundColor: evenColor,
-	borderRight: 'solid',
-	borderRightWidth: 2,
-	borderColor: evenColor,
+	border: 0,
 	paddingLeft: horizontalPadding,
 }));
 
@@ -51,9 +43,7 @@ const OddTypeTableCell = styled(TableCell)(() => ({
 	color: '#777',
 	textAlign: 'right',
 	padding: padding,
-	borderLeft: 'solid',
-	borderLeftWidth: 2,
-	borderColor: oddColor,
+	border: 0,
 	backgroundColor: oddColor,
 	paddingRight: horizontalPadding,
 }));
@@ -63,9 +53,7 @@ const EvenTypeTableCell = styled(TableCell)(() => ({
 	color: '#777',
 	textAlign: 'right',
 	padding: padding,
-	borderLeft: 'solid',
-	borderLeftWidth: 2,
-	borderColor: evenColor,
+	border: 0,
 	backgroundColor: evenColor,
 	paddingRight: horizontalPadding,
 }));
@@ -83,8 +71,8 @@ export type ChColumnViewProps = ChColumnProps & {
 	flat?: boolean;
 };
 
-const highlightedCellStyle = { backgroundColor: '#ffe082', borderColor: '#ffe082' };
-const flatCellStyle = { backgroundColor: evenColor, borderColor: evenColor };
+const highlightedCellStyle = { backgroundColor: '#ffe082' };
+const flatCellStyle = { backgroundColor: evenColor };
 
 const ChColumn: React.FC<ChColumnViewProps> = ({ highlight, flat, ...column }) => {
 	const isOdd = column.position % 2 === 1;
@@ -93,9 +81,10 @@ const ChColumn: React.FC<ChColumnViewProps> = ({ highlight, flat, ...column }) =
 
 	const hasDefault = column.defaultKind || column.defaultExpression;
 	const cellSx = highlight ? highlightedCellStyle : flat ? flatCellStyle : undefined;
+	const rowSx = cellSx ? { '&&&': cellSx } : undefined;
 
 	return (
-		<StyledTableRow export-trim="true" sx={cellSx}>
+		<StyledTableRow export-trim="true" sx={rowSx}>
 			<NameCell export-trim="true" sx={cellSx}>
 				<HighlightedText text={column.name} query={highlight ?? null} />
 			</NameCell>
