@@ -2,7 +2,7 @@ import React from 'react';
 import { TableCell, TableRow } from '@mui/material';
 import { styled } from '@mui/material/styles';
 
-const padding = '4px';
+const padding = '5px';
 const horizontalPadding = '8px';
 
 const oddColor = '#dbdbdb';
@@ -11,14 +11,10 @@ const evenColor = '#ebebeb';
 const EngineRow = styled(TableRow)(() => ({
 	'&:nth-of-type(even)': {
 		backgroundColor: evenColor,
-		borderColor: evenColor,
 	},
 	'&:nth-of-type(odd)': {
 		backgroundColor: oddColor,
-		borderColor: oddColor,
 	},
-	borderBottom: 'solid',
-	borderBottomWidth: 2,
 }));
 
 const OddEngineRowLeftCell = styled(TableCell)(() => ({
@@ -27,9 +23,7 @@ const OddEngineRowLeftCell = styled(TableCell)(() => ({
 	textAlign: 'left',
 	padding: padding,
 	backgroundColor: oddColor,
-	borderRight: 'solid',
-	borderRightWidth: 2,
-	borderColor: oddColor,
+	border: 0,
 	paddingLeft: horizontalPadding,
 }));
 
@@ -38,9 +32,7 @@ const OddEngineRowRightCell = styled(TableCell)(() => ({
 	color: '#000',
 	textAlign: 'right',
 	padding: padding,
-	borderLeft: 'solid',
-	borderLeftWidth: 2,
-	borderColor: oddColor,
+	border: 0,
 	backgroundColor: oddColor,
 	paddingRight: horizontalPadding,
 }));
@@ -51,9 +43,7 @@ const EvenEngineRowLeftCell = styled(TableCell)(() => ({
 	textAlign: 'left',
 	padding: padding,
 	backgroundColor: evenColor,
-	borderRight: 'solid',
-	borderRightWidth: 2,
-	borderColor: evenColor,
+	border: 0,
 	paddingLeft: horizontalPadding,
 }));
 
@@ -62,9 +52,7 @@ const EvenEngineRowRightCell = styled(TableCell)(() => ({
 	color: '#000',
 	textAlign: 'right',
 	padding: padding,
-	borderLeft: 'solid',
-	borderLeftWidth: 2,
-	borderColor: evenColor,
+	border: 0,
 	backgroundColor: evenColor,
 	paddingRight: horizontalPadding,
 }));

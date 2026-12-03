@@ -6,7 +6,7 @@ import { TableCell, TableRow, IconButton, Tooltip } from '@mui/material';
 import AccessTimeIcon from '@mui/icons-material/AccessTime';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 
-const padding = '3px';
+const padding = '4px 5px';
 const horizontalPadding = '4px';
 
 const ownDataHeaderColor = '#000';
@@ -17,11 +17,6 @@ interface EngineStyledProps {
 }
 
 const EngineHeaderRow = styled(TableRow)<EngineStyledProps>(({ hasowndata }) => ({
-	borderBottom: 'solid',
-	borderBottomWidth: 2,
-	borderTop: 'solid',
-	borderTopWidth: 2,
-	borderColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 }));
 
@@ -32,11 +27,7 @@ const EngineNameCell = styled(TableCell)<EngineStyledProps>(({ hasowndata }) => 
 	fontStyle: 'oblique',
 	textAlign: 'left',
 	padding: padding,
-	borderRight: 'solid',
-	borderRightWidth: 2,
-	borderTop: 'solid',
-	borderTopWidth: 2,
-	borderColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
+	border: 0,
 	paddingLeft: horizontalPadding,
 }));
 
@@ -44,11 +35,7 @@ const ExpandCell = styled(TableCell)<EngineStyledProps>(({ hasowndata }) => ({
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	textAlign: 'right',
 	padding: padding,
-	borderLeft: 'solid',
-	borderLeftWidth: 2,
-	borderTop: 'solid',
-	borderTopWidth: 2,
-	borderColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
+	border: 0,
 	paddingRight: horizontalPadding,
 }));
 

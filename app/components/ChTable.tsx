@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableContainer, TableRow, Paper, Collapse,
 
 const ownDataHeaderColor = '#000';
 const viewHeaderColor = '#383838';
+const rowsUnderlayColor = '#ebebeb';
 
 interface TableStyledProps {
 	hasowndata?: boolean;
@@ -19,7 +20,7 @@ interface TableStyledProps {
 }
 
 const StyledTable = styled(Table)<TableStyledProps>(({ hasowndata, borderwidth }) => ({
-	borderCollapse: 'collapse',
+	borderCollapse: 'separate',
 	borderSpacing: 0,
 	background: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	minWidth: 250,
@@ -119,7 +120,11 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 						>
 							<Collapse in={columnsOpen} timeout="auto" unmountOnExit>
 								<Box>
-									<Table size="small" aria-label="table-info" style={{ borderCollapse: 'collapse', borderSpacing: 0 }}>
+									<Table
+										size="small"
+										aria-label="table-info"
+										style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
+									>
 										<TableBody>
 											{sqlText != null ? (
 												<SqlTableInfo key={`${table.fullName}_sql`} sqlText={sqlText} />
@@ -142,7 +147,7 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 
 					{!columnsOpen ? (
 						<TableRow>
-							<TableCell style={{ paddingBottom: 0, paddingTop: 0, padding: 0 }} colSpan={2}>
+							<TableCell style={{ paddingBottom: 0, paddingTop: 0, padding: 0, borderWidth: 0 }} colSpan={2}>
 								<Box sx={{ height: 2, borderRadius: 0, bgcolor: '#fff' }} />
 							</TableCell>
 						</TableRow>
@@ -170,7 +175,11 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 						>
 							<Collapse in={engineOpen} timeout="auto" unmountOnExit>
 								<Box>
-									<Table size="small" aria-label="engine-info" style={{ borderCollapse: 'collapse', borderSpacing: 0 }}>
+									<Table
+										size="small"
+										aria-label="engine-info"
+										style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
+									>
 										<TableBody>
 											{nonEmptyEngineKeys.map((row, index) => (
 												<ChEngineRow
