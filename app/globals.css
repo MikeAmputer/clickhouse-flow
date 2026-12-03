@@ -10,6 +10,10 @@
   box-shadow: 0 0 0 3px #1976d2;
 }
 
+.ch-show-selection .react-flow__node.selected [aria-label='ch-table-container'][data-search-match] {
+  box-shadow: 0 0 0 7px #1976d2;
+}
+
 .react-flow .react-flow__nodesselection {
   display: none;
 }

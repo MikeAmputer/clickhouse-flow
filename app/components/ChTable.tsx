@@ -86,10 +86,10 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 			component={Paper}
 			elevation={5}
 			aria-label="ch-table-container"
+			data-search-match={isTableMatch || undefined}
 			sx={{
 				opacity: isSearching && !isTableMatch ? 0.25 : 1,
 				outline: isTableMatch ? `4px solid ${isActiveTable ? '#ff6d00' : '#ffb300'}` : 'none',
-				outlineOffset: 2,
 				transition: 'opacity 0.15s',
 			}}
 		>
