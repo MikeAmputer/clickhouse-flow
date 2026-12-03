@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import { styled } from '@mui/material/styles';
 import ChColumn, { ChColumnProps } from './ChColumn';
+import { SearchContext } from './ChSearch';
 import ChEngineRow from './ChEngineRow';
 import ChTableHeader from './ChTableHeader';
 import ChEngineHeader, { ChRefreshableProps } from './ChEngineHeader';
@@ -72,14 +73,38 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 
 	const nonEmptyEngineKeys = engineKeys.filter((key) => key[1] != null && key[1].trim() !== '');
 
+	const search = useContext(SearchContext);
+	const isSearching: boolean = search.matches != null;
+	const isTableMatch: boolean = search.matches?.tables.has(table.fullName) ?? false;
+	const isActiveTable: boolean = search.activeTable === table.fullName;
+	const matchedColumns: Set<number> | null = search.matches?.columns.get(table.fullName) ?? null;
+	const columnsRendered: boolean = columnsOpen && sqlText == null;
+	const hiddenColumnMatches: number = !columnsRendered && matchedColumns ? matchedColumns.size : 0;
+
 	return (
-		<TableContainer component={Paper} elevation={5} aria-label="ch-table-container">
+		<TableContainer
+			component={Paper}
+			elevation={5}
+			aria-label="ch-table-container"
+			sx={{
+				opacity: isSearching && !isTableMatch ? 0.25 : 1,
+				outline: isTableMatch ? `4px solid ${isActiveTable ? '#ff6d00' : '#ffb300'}` : 'none',
+				outlineOffset: 2,
+				transition: 'opacity 0.15s',
+			}}
+		>
 			<StyledTable size={'small'} aria-label="ch-table" hasowndata={table.hasOwnData}>
 				<TableBody>
 					<ChTableHeader
 						name={table.presentationName}
 						hasOwnData={table.hasOwnData}
 						openState={[columnsOpen, setColumnsOpen]}
+						highlight={search.query}
+						note={
+							hiddenColumnMatches > 0
+								? `${hiddenColumnMatches} column${hiddenColumnMatches === 1 ? '' : 's'} match`
+								: null
+						}
 					/>
 
 					<TableRow>
@@ -100,7 +125,12 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 												<SqlTableInfo key={`${table.fullName}_sql`} sqlText={sqlText} />
 											) : (
 												table.columns.map((column) => (
-													<ChColumn key={`${table.fullName}_${column.position}`} {...column} />
+													<ChColumn
+														key={`${table.fullName}_${column.position}`}
+														{...column}
+														highlight={matchedColumns?.has(column.position) ? search.query : null}
+														flat={isTableMatch}
+													/>
 												))
 											)}
 										</TableBody>

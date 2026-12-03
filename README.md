@@ -20,6 +20,11 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 > 
 > "ClickHouse" is a registered trademark of ClickHouse Inc. — [clickhouse.com](https://clickhouse.com/)
 
+## Actions
+
+- `Ctrl+F` (`Cmd+F` on macOS) searches table and column names. Matches are highlighted and other tables are faded.
+- `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage. `Esc` closes the search.
+
 ## Quick Setup
 
 bash:
