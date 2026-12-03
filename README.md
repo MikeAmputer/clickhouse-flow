@@ -24,6 +24,7 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 
 - `Ctrl+F` (`Cmd+F` on macOS) searches table and column names. Matches are highlighted and other tables are faded.
 - `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage. `Esc` closes the search.
+- Hold `Shift` and click tables to select several of them, or hold `Shift` and drag over the canvas to select an area. Selected tables can be dragged together.
 
 ## Quick Setup
 

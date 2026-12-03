@@ -26,6 +26,8 @@ import '@xyflow/react/dist/style.css';
 
 import PrintIcon from '@mui/icons-material/Print';
 
+const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
+
 export type ChFlowProps = {
 	tableNodes: ChTableNodeProps[];
 	transitions: [source: string, target: string][];
@@ -301,6 +303,8 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 		<SearchContext.Provider value={searchContextValue}>
 			<ReactFlow
 				id="clickhouse-dag-flow"
+				className={controlsVisible ? 'ch-show-selection' : undefined}
+				multiSelectionKeyCode={multiSelectionKeys}
 				style={{ background: appSettings.canvasConfig.backgroundColor }}
 				nodes={nodes}
 				edges={edges}
