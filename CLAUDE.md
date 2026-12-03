@@ -31,6 +31,12 @@ Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — s
 - `app/utils/export.ts` — PDF/SVG export.
 - `app/config/` — config loading. `env.ts` validates `CHF_*` env vars with zod; `index.ts` merges config file + env vars + defaults. Precedence: **env var > config file > default**. A single DB can be defined purely via `CHF_DB_*` env vars and is prepended to `databaseConfigs`. Config file path: `app/config/dev-config.json` when `NODE_ENV !== 'production'`, else `CHF_CONFIG_PATH` (default `/app/config/config.json`). Config is cached unless `CHF_CACHE_CONFIG=false`.
 
+## Wiki
+
+User-facing docs (config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Config-File.md`, `Environment-Variables.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
+
+Wikis have no pull requests and only `master` is published, so review happens before the push. When a code change needs a docs update, draft it in the local clone (uncommitted or on a local branch) and show the diff alongside the code PR. Merge into `master` and push only when asked, ideally after the release containing the feature is out.
+
 ## Conventions
 
 - Imports use the `@/` alias (maps to repo root), e.g. `@/app/db`.
