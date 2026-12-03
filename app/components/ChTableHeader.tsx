@@ -3,6 +3,7 @@ import { styled } from '@mui/material/styles';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { TableCell, TableRow, IconButton } from '@mui/material';
+import { HighlightedText } from './ChSearch';
 
 const padding = '3px';
 const horizontalPadding = '4px';
@@ -59,6 +60,8 @@ export type ChTableHeaderProps = {
 	name: string;
 	hasOwnData: boolean;
 	openState: [boolean, Dispatch<SetStateAction<boolean>>];
+	highlight?: string | null;
+	note?: string | null;
 };
 
 const ChTableHeader: React.FC<ChTableHeaderProps> = (props) => {
@@ -67,7 +70,10 @@ const ChTableHeader: React.FC<ChTableHeaderProps> = (props) => {
 	return (
 		<TableHeadRow export-trim="true" hasowndata={props.hasOwnData}>
 			<TableNameCell export-trim="true" hasowndata={props.hasOwnData}>
-				{props.name}
+				<HighlightedText text={props.name} query={props.highlight ?? null} />
+				{props.note && (
+					<span style={{ marginLeft: 8, fontSize: 11, color: '#ffd54f', whiteSpace: 'nowrap' }}>{props.note}</span>
+				)}
 			</TableNameCell>
 			<ExpandCell export-trim="true" hasowndata={props.hasOwnData}>
 				<ExpandButton

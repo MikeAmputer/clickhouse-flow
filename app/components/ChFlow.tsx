@@ -1,9 +1,11 @@
 import { ChTableNodeProps } from './ChTableNode';
 import { nodeTypes, type CustomNodeType } from '../nodes';
-import { exportReactFlow } from '../utils/ReactFlowExport';
+import { exportReactFlow } from '../utils/export';
 import { type AppSettings } from '../actions';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dagre from '@dagrejs/dagre';
+import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
+import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
 
 import {
 	ReactFlow,
@@ -15,6 +17,7 @@ import {
 	useReactFlow,
 	Controls,
 	ControlButton,
+	Panel,
 	useNodesInitialized,
 	MarkerType,
 } from '@xyflow/react';
@@ -22,6 +25,8 @@ import {
 import '@xyflow/react/dist/style.css';
 
 import PrintIcon from '@mui/icons-material/Print';
+
+const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 
 export type ChFlowProps = {
 	tableNodes: ChTableNodeProps[];
@@ -136,6 +141,141 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 
 	const [controlsVisible, setControlsVisible] = useState(true);
 
+	const [searchOpen, setSearchOpen] = useState<boolean>(false);
+	const [searchQuery, setSearchQuery] = useState<string>('');
+	const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
+	const [searchSuspended, setSearchSuspended] = useState<boolean>(false);
+	const searchInputRef = useRef<HTMLInputElement>(null);
+
+	const hasTables: boolean = tableNodes.length > 0;
+	const hasSettings: boolean = appSettings != null;
+
+	const matches = useMemo<SearchMatches | null>(
+		() =>
+			findMatches(
+				tableNodes.map((node) => node.table),
+				searchQuery,
+			),
+		[tableNodes, searchQuery],
+	);
+
+	const matchIds = useMemo<string[]>(
+		() =>
+			sortByLineage(
+				matches?.tables ?? [],
+				new Map(nodes.map((node): [string, NodePosition] => [node.id, node.position])),
+				transitions,
+			),
+		[matches, nodes, transitions],
+	);
+
+	const activeTable: string | null = matchIds[activeMatchIndex] ?? null;
+
+	const searchContextValue = useMemo<SearchContextValue>(
+		() => ({
+			query: searchSuspended ? '' : searchQuery.trim(),
+			matches: searchSuspended ? null : matches,
+			activeTable: searchSuspended ? null : activeTable,
+		}),
+		[searchSuspended, searchQuery, matches, activeTable],
+	);
+
+	const centerOnTable = (id: string): void => {
+		const node = reactFlowInstance.getNode(id);
+
+		if (!node) {
+			return;
+		}
+
+		const width: number = node.measured?.width ?? 250;
+		const height: number = node.measured?.height ?? 100;
+
+		reactFlowInstance.setCenter(node.position.x + width / 2, node.position.y + height / 2, {
+			zoom: Math.min(1, Math.max(reactFlowInstance.getZoom(), 0.7)),
+			duration: 300,
+		});
+	};
+
+	const closeSearch = useCallback((): void => {
+		setSearchOpen(false);
+		setSearchQuery('');
+		setActiveMatchIndex(0);
+	}, []);
+
+	const changeSearchQuery = (query: string): void => {
+		const nextMatches: SearchMatches | null = findMatches(
+			tableNodes.map((node) => node.table),
+			query,
+		);
+
+		const positions: Map<string, NodePosition> = new Map(
+			reactFlowInstance.getNodes().map((node): [string, NodePosition] => [node.id, node.position]),
+		);
+
+		const ids = sortByLineage(nextMatches?.tables ?? [], positions, transitions);
+
+		setSearchQuery(query);
+		setActiveMatchIndex(0);
+
+		if (ids.length > 0) {
+			centerOnTable(ids[0]);
+		}
+	};
+
+	const stepMatch = (delta: number): void => {
+		if (matchIds.length === 0) {
+			return;
+		}
+
+		const next: number = (activeMatchIndex + delta + matchIds.length) % matchIds.length;
+
+		setActiveMatchIndex(next);
+		centerOnTable(matchIds[next]);
+	};
+
+	useEffect(() => {
+		if (!hasSettings || !hasTables) {
+			return;
+		}
+
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+				event.preventDefault();
+				setSearchOpen(true);
+
+				requestAnimationFrame(() => {
+					searchInputRef.current?.focus();
+					searchInputRef.current?.select();
+				});
+			}
+		};
+
+		window.addEventListener('keydown', onKeyDown);
+
+		return () => window.removeEventListener('keydown', onKeyDown);
+	}, [hasSettings, hasTables]);
+
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('.MuiModal-root'))) {
+				return;
+			}
+
+			event.stopPropagation();
+
+			if (reactFlowInstance.getNodes().some((node) => node.selected)) {
+				reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+				reactFlowInstance.setEdges((current) => current.map((edge) => ({ ...edge, selected: false })));
+			} else {
+				closeSearch();
+			}
+		};
+
+		window.addEventListener('keydown', onKeyDown, true);
+
+		return () => window.removeEventListener('keydown', onKeyDown, true);
+	}, [reactFlowInstance, closeSearch]);
+
 	const exportFlow = async () => {
 		if (!dbConfigName || !appSettings) {
 			return;
@@ -164,6 +304,7 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 		});
 
 		setControlsVisible(false);
+		setSearchSuspended(true);
 		await new Promise(requestAnimationFrame);
 
 		await exportReactFlow(
@@ -174,33 +315,53 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 		);
 
 		setControlsVisible(true);
+		setSearchSuspended(false);
 
 		await reactFlowInstance.setViewport(initialViewport);
 	};
 
 	return appSettings ? (
-		<ReactFlow
-			id="clickhouse-dag-flow"
-			style={{ background: appSettings.canvasConfig.backgroundColor }}
-			nodes={nodes}
-			edges={edges}
-			onNodesChange={onNodesChange}
-			onEdgesChange={onEdgesChange}
-			nodeTypes={nodeTypes}
-			minZoom={0.1}
-			maxZoom={1}
-			proOptions={{ hideAttribution: true }}
-			snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
-			snapToGrid={appSettings.canvasConfig.snapToGrid}
-		>
-			{controlsVisible && (
-				<Controls style={{ color: '#000' }}>
-					<ControlButton onClick={exportFlow} title="export">
-						<PrintIcon />
-					</ControlButton>
-				</Controls>
-			)}
-		</ReactFlow>
+		<SearchContext.Provider value={searchContextValue}>
+			<ReactFlow
+				id="clickhouse-dag-flow"
+				className={controlsVisible ? 'ch-show-selection' : undefined}
+				multiSelectionKeyCode={multiSelectionKeys}
+				style={{ background: appSettings.canvasConfig.backgroundColor }}
+				nodes={nodes}
+				edges={edges}
+				onNodesChange={onNodesChange}
+				onEdgesChange={onEdgesChange}
+				nodeTypes={nodeTypes}
+				minZoom={0.1}
+				maxZoom={1}
+				proOptions={{ hideAttribution: true }}
+				snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
+				snapToGrid={appSettings.canvasConfig.snapToGrid}
+			>
+				{controlsVisible && (
+					<Controls style={{ color: '#000' }}>
+						<ControlButton onClick={exportFlow} title="export">
+							<PrintIcon />
+						</ControlButton>
+					</Controls>
+				)}
+
+				{searchOpen && (
+					<Panel position="top-right" export-hide="true">
+						<ChSearch
+							query={searchQuery}
+							onQueryChange={changeSearchQuery}
+							matchCount={matchIds.length}
+							activeIndex={activeMatchIndex}
+							onNext={() => stepMatch(1)}
+							onPrevious={() => stepMatch(-1)}
+							onClose={closeSearch}
+							inputRef={searchInputRef}
+						/>
+					</Panel>
+				)}
+			</ReactFlow>
+		</SearchContext.Provider>
 	) : (
 		<></>
 	);

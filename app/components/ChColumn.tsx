@@ -1,6 +1,7 @@
 import React from 'react';
 import { TableCell, TableRow, Tooltip } from '@mui/material';
 import { styled } from '@mui/material/styles';
+import { HighlightedText } from './ChSearch';
 
 const padding = '4px';
 const horizontalPadding = '8px';
@@ -77,17 +78,28 @@ export type ChColumnProps = {
 	defaultExpression: string;
 };
 
-const ChColumn: React.FC<ChColumnProps> = (column) => {
+export type ChColumnViewProps = ChColumnProps & {
+	highlight?: string | null;
+	flat?: boolean;
+};
+
+const highlightedCellStyle = { backgroundColor: '#ffe082', borderColor: '#ffe082' };
+const flatCellStyle = { backgroundColor: evenColor, borderColor: evenColor };
+
+const ChColumn: React.FC<ChColumnViewProps> = ({ highlight, flat, ...column }) => {
 	const isOdd = column.position % 2 === 1;
 	const NameCell = isOdd ? OddNameTableCell : EvenNameTableCell;
 	const TypeCell = isOdd ? OddTypeTableCell : EvenTypeTableCell;
 
 	const hasDefault = column.defaultKind || column.defaultExpression;
+	const cellSx = highlight ? highlightedCellStyle : flat ? flatCellStyle : undefined;
 
 	return (
-		<StyledTableRow export-trim="true">
-			<NameCell export-trim="true">{column.name}</NameCell>
-			<TypeCell export-trim="true">
+		<StyledTableRow export-trim="true" sx={cellSx}>
+			<NameCell export-trim="true" sx={cellSx}>
+				<HighlightedText text={column.name} query={highlight ?? null} />
+			</NameCell>
+			<TypeCell export-trim="true" sx={cellSx}>
 				{hasDefault ? (
 					<Tooltip title={`${column.defaultKind} ${column.defaultExpression}`}>
 						<span style={{ textDecoration: 'underline', cursor: 'help' }}>{column.type}</span>
