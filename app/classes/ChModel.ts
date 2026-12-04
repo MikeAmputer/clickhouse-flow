@@ -25,7 +25,7 @@ export class ChModel {
 			}
 		});
 
-		const seenTransitions: Set<string> = new Set();
+		const seenTransitions: Map<string, TableTransition> = new Map();
 
 		this.tables.forEach((entry, key) => {
 			entry.columns.sort((a, b) => a.position - b.position);
@@ -33,14 +33,19 @@ export class ChModel {
 			tableTransitions.forEach((transition) => {
 				const transitionKey = JSON.stringify([transition.source, transition.target]);
 
-				if (
-					this.tables.has(transition.source) &&
-					this.tables.has(transition.target) &&
-					!seenTransitions.has(transitionKey)
-				) {
-					seenTransitions.add(transitionKey);
-					this.transitions.push(transition);
+				if (!this.tables.has(transition.source) || !this.tables.has(transition.target)) {
+					return;
 				}
+
+				const seen: TableTransition | undefined = seenTransitions.get(transitionKey);
+
+				if (seen) {
+					seen.isJoin &&= transition.isJoin;
+					return;
+				}
+
+				seenTransitions.set(transitionKey, transition);
+				this.transitions.push(transition);
 			});
 		});
 	}
@@ -51,6 +56,10 @@ export class ChModel {
 
 	public getTransitions(): [source: string, target: string][] {
 		return this.transitions.map((t) => [t.source, t.target]);
+	}
+
+	public getJoinTransitions(): [source: string, target: string][] {
+		return this.transitions.filter((t) => t.isJoin).map((t) => [t.source, t.target]);
 	}
 }
 
@@ -86,6 +95,7 @@ function createEntry(fullName: string, table: ChTable): TableEntry {
 type TableTransition = {
 	source: string;
 	target: string;
+	isJoin: boolean;
 };
 
 function composeFullTableName(database: string, table: string): string {
@@ -119,11 +129,11 @@ function composeTransitions(createCommand: string, fullName: string, respectJoin
 
 	if (respectJoins) {
 		matchCommaJoinTransitions(sql, fullName, fromRegex, commaJoinRegex).forEach((t) => {
-			result.push(t);
+			result.push({ ...t, isJoin: true });
 		});
 
 		matchTransitions(sql, fullName, false, joinRegex).forEach((t) => {
-			result.push(t);
+			result.push({ ...t, isJoin: true });
 		});
 	}
 
@@ -136,7 +146,9 @@ function toTransition(match: RegExpMatchArray, fullName: string, isSource: boole
 
 	const fullMatchedName = composeFullTableName(databaseName, tableName).replace('\\\\', '\\');
 
-	return isSource ? { source: fullName, target: fullMatchedName } : { source: fullMatchedName, target: fullName };
+	const [source, target] = isSource ? [fullName, fullMatchedName] : [fullMatchedName, fullName];
+
+	return { source, target, isJoin: false };
 }
 
 function matchTransitions(

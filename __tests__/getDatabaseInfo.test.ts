@@ -14,6 +14,7 @@ const databaseConfig: DatabaseConfig = {
 	targetDatabases: ['flow'],
 	presentationDatabase: 'flow',
 	respectJoins: true,
+	joinEdgeStyle: 'COMMON',
 };
 
 const close: jest.Mock = jest.fn();
@@ -38,7 +39,7 @@ describe('getDatabaseInfo', () => {
 
 		expect(result).toEqual({
 			ok: true,
-			info: { tables: [], columns: [], presentationDatabase: 'flow', respectJoins: true },
+			info: { tables: [], columns: [], presentationDatabase: 'flow', respectJoins: true, joinEdgeStyle: 'COMMON' },
 		});
 		expect(close).toHaveBeenCalledTimes(1);
 	});

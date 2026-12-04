@@ -7,6 +7,7 @@ import {
 	ExportConfig,
 	CanvasConfig,
 	MaterializedViewsConfig,
+	JoinEdgeStyle,
 } from '@/app/config';
 
 import { createClient } from '@/app/db';
@@ -23,6 +24,7 @@ export interface DatabaseInfo {
 	columns: ChColumn[];
 	presentationDatabase: string;
 	respectJoins: boolean;
+	joinEdgeStyle: JoinEdgeStyle;
 }
 
 export type DatabaseInfoResult = { ok: true; info: DatabaseInfo } | { ok: false; error: string };
@@ -53,6 +55,7 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 			columns,
 			presentationDatabase: databaseConfig.presentationDatabase,
 			respectJoins: databaseConfig.respectJoins,
+			joinEdgeStyle: databaseConfig.joinEdgeStyle,
 		};
 	} finally {
 		await client.close();

@@ -19,8 +19,14 @@ export interface DatabaseConfig {
 	connectionSettings: ChConnectionSettings;
 	targetDatabases: string[];
 	presentationDatabase: string;
+	/**
+	 * @deprecated Use `joinEdgeStyle`, which overwrites this value when present.
+	 */
 	respectJoins: boolean;
+	joinEdgeStyle: JoinEdgeStyle;
 }
+
+export type JoinEdgeStyle = 'NONE' | 'COMMON' | 'DASHED';
 
 export interface ExportConfig {
 	format: 'PDF' | 'SVG';
@@ -37,6 +43,8 @@ export interface CanvasConfig {
 export interface MaterializedViewsConfig {
 	renderMode: 'ROWS' | 'AS_SELECT' | 'CREATE_COMMAND';
 }
+
+const defaultJoinEdgeStyle: JoinEdgeStyle = 'DASHED';
 
 const defaultConfig: ConfigFile = {
 	databaseConfigs: [],
@@ -83,6 +91,7 @@ function getDefaultDatabaseConfig(): {
 				targetDatabases: [name],
 				presentationDatabase: name,
 				respectJoins: true,
+				joinEdgeStyle: ENV.CHF_DB_JOIN_EDGE_STYLE ?? defaultJoinEdgeStyle,
 			},
 			configName: ENV.CHF_DB_CONFIG_NAME ?? name,
 		};
@@ -109,6 +118,21 @@ function setupDbConfigs(config: ConfigFile): void {
 
 		// TODO: default values for db configs missing properties
 	}
+}
+
+function fromRespectJoins(respectJoins: boolean | undefined): JoinEdgeStyle {
+	if (respectJoins === undefined) {
+		return defaultJoinEdgeStyle;
+	}
+
+	return respectJoins ? 'COMMON' : 'NONE';
+}
+
+function resolveJoinSettings(config: ConfigFile): void {
+	config.databaseConfigs.forEach(({ config: dbConfig }) => {
+		dbConfig.joinEdgeStyle ??= fromRespectJoins(dbConfig.respectJoins);
+		dbConfig.respectJoins = dbConfig.joinEdgeStyle !== 'NONE';
+	});
 }
 
 function substituteEnv(config: ConfigFile) {
@@ -155,6 +179,7 @@ export function getConfig(): ConfigFile {
 	const config = loadConfigFile() ?? structuredClone(defaultConfig);
 
 	setupDbConfigs(config);
+	resolveJoinSettings(config);
 	substituteEnv(config);
 
 	if (ENV.CHF_CACHE_CONFIG) {

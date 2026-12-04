@@ -262,6 +262,27 @@ describe('ChModel JOIN handling', () => {
 		expect(new ChModel([left, right, view], [], false).getTransitions()).toHaveLength(1);
 	});
 
+	test('only edges added by respectJoins are join transitions', () => {
+		expect(new ChModel([left, right, view], [], true).getJoinTransitions()).toEqual([['d.right', 'd.mv']]);
+		expect(new ChModel([left, right, view], [], false).getJoinTransitions()).toEqual([]);
+	});
+
+	test('comma-joined tables are join transitions', () => {
+		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left, d.right');
+
+		expect(new ChModel([left, right, v], [], true).getJoinTransitions()).toEqual([['d.right', 'd.mv']]);
+	});
+
+	test('a table in both FROM and JOIN is not a join transition', () => {
+		const v = makeView(
+			'd',
+			'mv',
+			'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left JOIN d.right ON 1 UNION ALL SELECT * FROM d.right',
+		);
+
+		expect(new ChModel([left, right, v], [], true).getJoinTransitions()).toEqual([]);
+	});
+
 	test('all JOIN flavours are matched', () => {
 		const joins = ['LEFT JOIN', 'RIGHT JOIN', 'FULL OUTER JOIN', 'CROSS JOIN', 'ANY LEFT JOIN', 'ASOF JOIN'];
 

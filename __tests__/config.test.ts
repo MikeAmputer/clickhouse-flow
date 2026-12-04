@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { ConfigFile } from '../app/config';
+import type { ConfigFile, DatabaseConfig } from '../app/config';
 
 type ConfigModule = typeof import('../app/config');
 
@@ -16,17 +16,28 @@ const makeEntry = (name: string): ConfigFile['databaseConfigs'][number] => ({
 		targetDatabases: [name],
 		presentationDatabase: name,
 		respectJoins: false,
+		joinEdgeStyle: 'NONE',
 	},
 });
 
-const loadConfig = (names: string[], env: Record<string, string>): ConfigModule => {
-	fs.writeFileSync(configPath, JSON.stringify({ databaseConfigs: names.map(makeEntry) }));
+const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigModule => {
+	fs.writeFileSync(configPath, JSON.stringify({ databaseConfigs: entries }));
 
 	process.env = { ...originalEnv, NODE_ENV: 'production', CHF_CONFIG_PATH: configPath, ...env };
 
 	jest.resetModules();
 
 	return jest.requireActual<ConfigModule>('../app/config');
+};
+
+const loadConfig = (names: string[], env: Record<string, string>): ConfigModule =>
+	loadEntries(names.map(makeEntry), env);
+
+const loadJoinSettings = (settings: Record<string, unknown>): Partial<DatabaseConfig> => {
+	const config = loadEntries([{ name: 'db', config: settings }], {});
+	const { respectJoins, joinEdgeStyle } = config.getDatabaseConfigs().get('db') as DatabaseConfig;
+
+	return { respectJoins, joinEdgeStyle };
 };
 
 const envDatabase = (name: string): Record<string, string> => ({
@@ -37,12 +48,12 @@ const envDatabase = (name: string): Record<string, string> => ({
 
 const namesOf = (config: ConfigModule): string[] => config.getConfig().databaseConfigs.map((entry) => entry.name);
 
-describe('database configs from env and file', () => {
-	afterAll(() => {
-		process.env = originalEnv;
-		fs.rmSync(directory, { recursive: true, force: true });
-	});
+afterAll(() => {
+	process.env = originalEnv;
+	fs.rmSync(directory, { recursive: true, force: true });
+});
 
+describe('database configs from env and file', () => {
 	test('the env database is listed before the file databases', () => {
 		const config = loadConfig(['first', 'second'], envDatabase('from_env'));
 
@@ -58,6 +69,7 @@ describe('database configs from env and file', () => {
 			targetDatabases: ['shared'],
 			presentationDatabase: 'shared',
 			respectJoins: true,
+			joinEdgeStyle: 'DASHED',
 		});
 	});
 
@@ -73,5 +85,28 @@ describe('database configs from env and file', () => {
 		const config = loadConfig(['first', 'second'], {});
 
 		expect(namesOf(config)).toEqual(['first', 'second']);
+	});
+});
+
+describe('join settings', () => {
+	test.each([
+		[{}, true, 'DASHED'],
+		[{ respectJoins: false }, false, 'NONE'],
+		[{ respectJoins: true }, true, 'COMMON'],
+		[{ joinEdgeStyle: 'DASHED' }, true, 'DASHED'],
+		[{ respectJoins: false, joinEdgeStyle: 'COMMON' }, true, 'COMMON'],
+		[{ respectJoins: true, joinEdgeStyle: 'NONE' }, false, 'NONE'],
+	])('%j resolves to respectJoins %s and joinEdgeStyle %s', (settings, respectJoins, joinEdgeStyle) => {
+		expect(loadJoinSettings(settings)).toEqual({ respectJoins, joinEdgeStyle });
+	});
+
+	test.each([
+		['NONE', false],
+		['COMMON', true],
+		['DASHED', true],
+	])('CHF_DB_JOIN_EDGE_STYLE %s applies to the env database', (joinEdgeStyle, respectJoins) => {
+		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_JOIN_EDGE_STYLE: joinEdgeStyle });
+
+		expect(config.getDatabaseConfigs().get('db')).toMatchObject({ respectJoins, joinEdgeStyle });
 	});
 });
