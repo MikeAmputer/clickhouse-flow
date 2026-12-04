@@ -1,16 +1,14 @@
-import { Select, MenuItem } from '@mui/material';
+import { Select, MenuItem, type SelectChangeEvent } from '@mui/material';
 import React from 'react';
 
 export type DatabaseSelectorProps = {
 	databases: string[];
+	selected: string;
 	callback: (dbConfigName: string) => void;
 };
 
 const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
-	const [selectedOption, setSelectedOption] = React.useState('');
-
-	const handleSelectChange = (event: any) => {
-		setSelectedOption(event.target.value);
+	const handleSelectChange = (event: SelectChangeEvent<string>): void => {
 		props.callback(event.target.value);
 	};
 
@@ -18,7 +16,7 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 		<Select
 			// id='database-selector'
 			name="database-selector"
-			value={selectedOption}
+			value={props.selected}
 			onChange={handleSelectChange}
 			displayEmpty
 			style={{

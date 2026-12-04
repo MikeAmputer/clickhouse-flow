@@ -10,6 +10,7 @@ import {
 } from '@/app/config';
 
 import { createClient } from '@/app/db';
+import { describeDatabaseError } from '@/app/db/errors';
 import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
 
@@ -24,24 +25,38 @@ export interface DatabaseInfo {
 	respectJoins: boolean;
 }
 
-export async function getDatabaseInfo(configName: string): Promise<DatabaseInfo> {
+export type DatabaseInfoResult = { ok: true; info: DatabaseInfo } | { ok: false; error: string };
+
+export async function getDatabaseInfo(configName: string): Promise<DatabaseInfoResult> {
+	try {
+		return { ok: true, info: await loadDatabaseInfo(configName) };
+	} catch (error) {
+		console.error(`Failed to load database "${configName}":`, error);
+
+		return { ok: false, error: describeDatabaseError(error) };
+	}
+}
+
+async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	const databaseConfig = getDatabaseConfigs().get(configName) as DatabaseConfig;
 	const settings = databaseConfig.connectionSettings;
 	const databases = databaseConfig.targetDatabases;
 
 	const client = createClient(settings);
 
-	const tables = await getTables(client, databases);
-	const columns = await getColumns(client, databases);
+	try {
+		const tables = await getTables(client, databases);
+		const columns = await getColumns(client, databases);
 
-	client.close();
-
-	return {
-		tables,
-		columns,
-		presentationDatabase: databaseConfig.presentationDatabase,
-		respectJoins: databaseConfig.respectJoins,
-	};
+		return {
+			tables,
+			columns,
+			presentationDatabase: databaseConfig.presentationDatabase,
+			respectJoins: databaseConfig.respectJoins,
+		};
+	} finally {
+		await client.close();
+	}
 }
 
 export interface AppSettings {
