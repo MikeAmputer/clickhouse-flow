@@ -276,6 +276,34 @@ describe('ChModel JOIN handling', () => {
 		});
 	});
 
+	test('a joined table at the very end of the command is matched', () => {
+		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left CROSS JOIN d.right');
+
+		expect(transitionsOf([left, right, v], true)).toEqual([
+			['d.left', 'd.mv'],
+			['d.right', 'd.mv'],
+		]);
+	});
+
+	test('a joined table directly followed by a closing parenthesis is matched', () => {
+		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS (SELECT * FROM d.left CROSS JOIN d.right)');
+
+		expect(transitionsOf([left, right, v], true)).toContainEqual(['d.right', 'd.mv']);
+	});
+
+	test('a backtick-quoted joined table at the very end of the command is matched', () => {
+		const quoted = makeTable('d', 'odd name');
+		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left CROSS JOIN d.`odd name`');
+
+		expect(transitionsOf([left, quoted, v], true)).toContainEqual(['d.odd name', 'd.mv']);
+	});
+
+	test('a table function after JOIN is not mistaken for a table', () => {
+		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left CROSS JOIN d.right(1)');
+
+		expect(transitionsOf([left, right, v], true)).toEqual([['d.left', 'd.mv']]);
+	});
+
 	test('the same table in FROM and JOIN yields a single edge', () => {
 		const selfJoin = makeView(
 			'd',

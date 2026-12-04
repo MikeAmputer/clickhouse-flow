@@ -103,7 +103,7 @@ function composeTransitions(createCommand: string, fullName: string, respectJoin
 	const fromRegex = /\bFROM\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/gi;
 	const commaJoinRegex =
 		/\s*(?:(?:AS\s+)?(?:`[^`]+`|[a-zA-Z_][a-zA-Z0-9_]*)\s*)?(?:FINAL\s*)?,\s*(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/iy;
-	const joinRegex = /\bJOIN\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))\s+/gi;
+	const joinRegex = /\bJOIN\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/gi;
 
 	const sql = maskStringLiterals(createCommand);
 

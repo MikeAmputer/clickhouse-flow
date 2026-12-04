@@ -21,7 +21,7 @@ function makeText(fontStyle: string, lines: string): string {
 }
 
 describe('roundTableCorners', () => {
-	it('replaces the square mask with a clip path shaped like the table background', () => {
+	test('replaces the square mask with a clip path shaped like the table background', () => {
 		const svg = parseSvg(makeTable('a'));
 
 		roundTableCorners(svg);
@@ -42,7 +42,7 @@ describe('roundTableCorners', () => {
 		]);
 	});
 
-	it('gives every table its own clip path', () => {
+	test('gives every table its own clip path', () => {
 		const svg = parseSvg(makeTable('a') + makeTable('b'));
 
 		roundTableCorners(svg);
@@ -52,7 +52,7 @@ describe('roundTableCorners', () => {
 		expect(new Set(ids).size).toBe(2);
 	});
 
-	it('keeps the mask of a table without a rounded background', () => {
+	test('keeps the mask of a table without a rounded background', () => {
 		const svg = parseSvg('<g aria-label="ch-table-container" mask="url(#m)"><mask id="m"/></g>');
 
 		roundTableCorners(svg);
@@ -65,7 +65,7 @@ describe('roundTableCorners', () => {
 describe('adaptTextForPdf', () => {
 	const measureDescent: FontDescentMeasure = () => 3;
 
-	it('moves the line position and length onto the text element at the baseline', () => {
+	test('moves the line position and length onto the text element at the baseline', () => {
 		const svg = parseSvg(
 			makeText('normal', '<tspan x="73" y="263.5" textLength="96" lengthAdjust="spacingAndGlyphs">events</tspan>'),
 		);
@@ -83,7 +83,7 @@ describe('adaptTextForPdf', () => {
 		expect(text.textContent).toBe('events');
 	});
 
-	it('splits wrapped text into a text element per line', () => {
+	test('splits wrapped text into a text element per line', () => {
 		const svg = parseSvg(makeText('normal', '<tspan x="1" y="20">first</tspan><tspan x="2" y="40">second</tspan>'));
 
 		adaptTextForPdf(svg, measureDescent);
@@ -94,7 +94,7 @@ describe('adaptTextForPdf', () => {
 		]);
 	});
 
-	it('turns oblique text into italic', () => {
+	test('turns oblique text into italic', () => {
 		const svg = parseSvg(makeText('oblique', '<tspan x="1" y="20">MergeTree</tspan>'));
 
 		adaptTextForPdf(svg, measureDescent);
@@ -102,7 +102,7 @@ describe('adaptTextForPdf', () => {
 		expect(svg.querySelector('text')!.getAttribute('font-style')).toBe('italic');
 	});
 
-	it('measures the descent of the font used by the text', () => {
+	test('measures the descent of the font used by the text', () => {
 		const measure = jest.fn<number, [string]>(() => 3);
 		const svg = parseSvg(makeText('oblique', '<tspan x="1" y="20">MergeTree</tspan>'));
 
