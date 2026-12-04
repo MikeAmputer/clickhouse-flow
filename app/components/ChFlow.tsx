@@ -3,9 +3,9 @@ import { nodeTypes, type CustomNodeType } from '../nodes';
 import { exportReactFlow } from '../utils/export';
 import { type AppSettings } from '../actions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import dagre from '@dagrejs/dagre';
 import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
+import { assignHandles, layoutTables, type NodeBox, type NodeSize } from '../utils/tableLayout';
 
 import {
 	ReactFlow,
@@ -31,12 +31,20 @@ const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 export type ChFlowProps = {
 	tableNodes: ChTableNodeProps[];
 	transitions: [source: string, target: string][];
-	dashedTransitions: [source: string, target: string][];
+	joinTransitions: [source: string, target: string][];
+	dashJoins: boolean;
 	appSettings: AppSettings | null;
 	dbConfigName: string | null;
 };
 
-const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, dashedTransitions, appSettings, dbConfigName }) => {
+const ChFlow: React.FC<ChFlowProps> = ({
+	tableNodes,
+	transitions,
+	joinTransitions,
+	dashJoins,
+	appSettings,
+	dbConfigName,
+}) => {
 	const calculateTableConnections = (tableName: string) => {
 		const inTables = transitions.filter(([_, target]) => target === tableName).length;
 		const outTables = transitions.filter(([source, _]) => source === tableName).length;
@@ -55,18 +63,12 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, dashedTransiti
 		};
 	}) satisfies Node[];
 
-	const calculateEdges = (transitions: [source: string, target: string][]): Edge[] => {
-		const sourceIndexMap: Record<string, number> = {};
-		const targetIndexMap: Record<string, number> = {};
-		const dashedKeys: Set<string> = new Set(dashedTransitions.map((transition) => JSON.stringify(transition)));
+	const calculateEdges = (boxes: Map<string, NodeBox>): Edge[] => {
+		const dashedKeys: Set<string> = new Set(
+			dashJoins ? joinTransitions.map((transition) => JSON.stringify(transition)) : [],
+		);
 
-		return transitions.map(([source, target], index) => {
-			const sourceIndex = sourceIndexMap[source] || 0;
-			sourceIndexMap[source] = sourceIndex + 1;
-
-			const targetIndex = targetIndexMap[target] || 0;
-			targetIndexMap[target] = targetIndex + 1;
-
+		return assignHandles(boxes, transitions).map(({ source, target, sourceIndex, targetIndex }, index) => {
 			return {
 				id: `edge-${index}`,
 				source,
@@ -99,41 +101,21 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, dashedTransiti
 			if (nodesInitialized) {
 				const flowNodes = reactFlowInstance.getNodes();
 
-				const dag = new dagre.graphlib.Graph({ directed: true });
-				dag.setGraph({ rankdir: 'LR', align: 'UL', nodesep: 80, ranksep: 80 });
-				dag.setDefaultEdgeLabel(() => {
-					return {};
-				});
+				const sizes: Map<string, NodeSize> = new Map(
+					flowNodes.map((node): [string, NodeSize] => {
+						const bounds = reactFlowInstance.getNodesBounds([node]);
 
-				flowNodes.forEach((node) => {
-					const bounds = reactFlowInstance.getNodesBounds([node]);
-					dag.setNode(node.id, { width: bounds.width, height: bounds.height });
-				});
-
-				transitions.forEach((edge) => {
-					dag.setEdge(edge[0], edge[1]);
-				});
-
-				dagre.layout(dag);
-
-				const transitionPriorities: Record<string, number> = {};
-
-				dag.nodes().forEach((name) => {
-					const dagNode = dag.node(name);
-
-					const x = dagNode.x - dagNode.width / 2;
-					const y = dagNode.y - dagNode.height / 2;
-
-					reactFlowInstance.updateNode(name, { position: { x, y } });
-
-					transitionPriorities[name] = y;
-				});
-
-				const orderedTransitions = transitions.toSorted(
-					(a, b) => transitionPriorities[a[1]] - transitionPriorities[b[1]],
+						return [node.id, { width: bounds.width, height: bounds.height }];
+					}),
 				);
 
-				reactFlowInstance.setEdges(calculateEdges(orderedTransitions));
+				const boxes = layoutTables(sizes, transitions, joinTransitions);
+
+				boxes.forEach(({ x, y }, name) => {
+					reactFlowInstance.updateNode(name, { position: { x, y } });
+				});
+
+				reactFlowInstance.setEdges(calculateEdges(boxes));
 
 				if (appSettings?.canvasConfig.autoFitView) {
 					reactFlowInstance.fitView();
