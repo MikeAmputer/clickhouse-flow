@@ -4,7 +4,7 @@ ch-flow: a Next.js (App Router) web app that visualizes ClickHouse data flows (t
 
 ## Stack
 
-Next.js 15 (App Router, `output: 'standalone'`), React 19, TypeScript (strict), `@xyflow/react` + `@dagrejs/dagre` (graph/layout), MUI 7 + Tailwind 4, `@clickhouse/client`, `znv`/`zod` (env parsing), `jspdf`/`svg2pdf.js`/`dom-to-svg` (export), Jest 30 + Testing Library (jsdom).
+Next.js 15 (App Router, `output: 'standalone'`), React 19, TypeScript (strict), `@xyflow/react` (graph canvas; the layered layout is our own), MUI 7 + Tailwind 4, `@clickhouse/client`, `znv`/`zod` (env parsing), `jspdf`/`svg2pdf.js`/`dom-to-svg` (export), Jest 30 + Testing Library (jsdom).
 
 ## Commands
 
@@ -26,7 +26,8 @@ Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — s
 - `app/actions.ts` — `'use server'` actions: `getAvailableDatabases`, `getDatabaseInfo(configName)`, `getAppSettings`. Only place the client talks to ClickHouse (via server). Browser never sees connection settings.
 - `app/db/` — ClickHouse client (`createClient`, `executeQuery`) and queries against `system.tables` / `system.columns` (`tables.ts`, `columns.ts`).
 - `app/classes/ChModel.ts` — builds tables/columns map and **table-to-table transitions by regex-parsing `create_table_query`** (`TO`, `FROM`, optionally `JOIN` clauses; also `extractRefreshExpression` for refreshable MVs). Edge detection is regex-based, so changes here need tests.
-- `app/components/` — `ChFlow` (React Flow canvas, dagre layout, export), `ChTableNode`/`ChTable*`/`ChEngine*`/`ChColumn` (node rendering), `DatabaseSelector`, `SqlTableInfo`.
+- `app/components/` — `ChFlow` (React Flow canvas, export), `ChTableNode`/`ChTable*`/`ChEngine*`/`ChColumn` (node rendering), `DatabaseSelector`, `SqlTableInfo`.
+- `app/utils/tableLayout.ts` — table placement: each lineage is laid out on its own and stacked, tables without edges form a grid below. `layerOrder.ts` assigns columns and orders them to reduce edge crossings (a table joined by only one view stays below that view's data sources); `layerPositions.ts` sets vertical positions.
 - `app/nodes/index.ts` — React Flow custom `nodeTypes` (`ch-table`).
 - `app/utils/export.ts` — PDF/SVG export.
 - `app/config/` — config loading. `env.ts` validates `CHF_*` env vars with zod; `index.ts` merges config file + env vars + defaults. Precedence: **env var > config file > default**. A single DB can be defined purely via `CHF_DB_*` env vars and is prepended to `databaseConfigs`. Config file path: `app/config/dev-config.json` when `NODE_ENV !== 'production'`, else `CHF_CONFIG_PATH` (default `/app/config/config.json`). Config is cached unless `CHF_CACHE_CONFIG=false`.

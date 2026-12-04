@@ -22,7 +22,8 @@ export default function Home() {
 	const [flowProps, setFlowProps] = useState<ChFlowProps>({
 		tableNodes: [],
 		transitions: [],
-		dashedTransitions: [],
+		joinTransitions: [],
+		dashJoins: false,
 		appSettings: null,
 		dbConfigName: null,
 	});
@@ -46,7 +47,8 @@ export default function Home() {
 				setFlowProps({
 					tableNodes: [],
 					transitions: [],
-					dashedTransitions: [],
+					joinTransitions: [],
+					dashJoins: false,
 					appSettings: aps,
 					dbConfigName: null,
 				});
@@ -119,12 +121,13 @@ export default function Home() {
 			});
 
 			const transitions = model.getTransitions();
-			const dashedTransitions = dbInfo.joinEdgeStyle === 'DASHED' ? model.getJoinTransitions() : [];
+			const joinTransitions = model.getJoinTransitions();
 
 			setFlowProps({
 				tableNodes: tableNodes,
 				transitions: transitions,
-				dashedTransitions: dashedTransitions,
+				joinTransitions: joinTransitions,
+				dashJoins: dbInfo.joinEdgeStyle === 'DASHED',
 				appSettings: appSettings,
 				dbConfigName: dbConfigName,
 			});
