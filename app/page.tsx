@@ -1,13 +1,20 @@
 'use client';
 
 import { useTransition, useState, useEffect } from 'react';
+import { Alert } from '@mui/material';
 import { ChTableNodeProps } from './components/ChTableNode';
 import DatabaseSelector from './components/DatabaseSelector';
 import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
 import { ChModel } from './classes/ChModel';
 import { formatRefreshStrategy } from './classes/ChRefresh';
 
-import { getDatabaseInfo, getAvailableDatabases, type AppSettings, getAppSettings } from '@/app/actions';
+import {
+	getDatabaseInfo,
+	getAvailableDatabases,
+	type AppSettings,
+	type DatabaseInfoResult,
+	getAppSettings,
+} from '@/app/actions';
 
 export default function Home() {
 	const [isPending, startTransition] = useTransition();
@@ -20,6 +27,8 @@ export default function Home() {
 	});
 
 	const [currentDb, setCurrentDb] = useState<string>('no-db-selected');
+	const [requestedDb, setRequestedDb] = useState<string | null>(null);
+	const [loadError, setLoadError] = useState<string | null>(null);
 
 	const [databases, setDatabases] = useState<string[]>([]);
 	const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
@@ -45,13 +54,31 @@ export default function Home() {
 		})();
 	}, []);
 
-	const onDbSelect = (dbConfigName: string) => {
+	const onDbSelect = (dbConfigName: string): void => {
 		if (!appSettings) {
 			return;
 		}
 
+		setRequestedDb(dbConfigName);
+		setLoadError(null);
+
 		startTransition(async () => {
-			const dbInfo = await getDatabaseInfo(dbConfigName);
+			const result = await getDatabaseInfo(dbConfigName).catch((error: unknown): DatabaseInfoResult => {
+				console.error(`Failed to load database "${dbConfigName}":`, error);
+
+				return { ok: false, error: 'An unexpected error occurred.' };
+			});
+
+			setRequestedDb((requested) => (requested === dbConfigName ? null : requested));
+
+			if (!result.ok) {
+				setLoadError(`Could not load "${dbConfigName}". ${result.error}`);
+				return;
+			}
+
+			setLoadError(null);
+
+			const dbInfo = result.info;
 			const presentationDatabase = dbInfo.presentationDatabase;
 			const model = new ChModel(dbInfo.tables, dbInfo.columns, dbInfo.respectJoins);
 
@@ -106,7 +133,21 @@ export default function Home() {
 		<div style={{ height: '100vh' }}>
 			{appSettings && (
 				<>
-					<DatabaseSelector databases={databases} callback={onDbSelect} />
+					<DatabaseSelector
+						databases={databases}
+						selected={requestedDb ?? flowProps.dbConfigName ?? ''}
+						callback={onDbSelect}
+					/>
+
+					{loadError && (
+						<Alert
+							severity="error"
+							onClose={() => setLoadError(null)}
+							style={{ position: 'absolute', top: 50, left: 10, zIndex: 10, maxWidth: 'calc(100% - 20px)' }}
+						>
+							{loadError}
+						</Alert>
+					)}
 
 					<ChFlowProvider key={currentDb} {...flowProps} />
 				</>
