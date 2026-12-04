@@ -91,7 +91,7 @@ function getDefaultDatabaseConfig(): {
 	return null;
 }
 
-function setupDbConfigs(config: ConfigFile) {
+function setupDbConfigs(config: ConfigFile): void {
 	config.databaseConfigs ??= [];
 
 	const defaultDbConfig = getDefaultDatabaseConfig();
@@ -102,7 +102,10 @@ function setupDbConfigs(config: ConfigFile) {
 			config: defaultDbConfig.dbConfig,
 		};
 
-		config.databaseConfigs.unshift(defaultEntry);
+		config.databaseConfigs = [
+			defaultEntry,
+			...config.databaseConfigs.filter((entry) => entry.name !== defaultEntry.name),
+		];
 
 		// TODO: default values for db configs missing properties
 	}
