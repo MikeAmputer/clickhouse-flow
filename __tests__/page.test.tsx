@@ -16,7 +16,7 @@ jest.mock('../app/components/ChFlow', () => ({
 
 const success: DatabaseInfoResult = {
 	ok: true,
-	info: { tables: [], columns: [], presentationDatabase: 'flow', respectJoins: true },
+	info: { tables: [], columns: [], presentationDatabase: 'flow', respectJoins: true, joinEdgeStyle: 'COMMON' },
 };
 
 const failure: DatabaseInfoResult = { ok: false, error: 'The database server refused the connection.' };

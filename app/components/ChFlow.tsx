@@ -31,11 +31,12 @@ const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 export type ChFlowProps = {
 	tableNodes: ChTableNodeProps[];
 	transitions: [source: string, target: string][];
+	dashedTransitions: [source: string, target: string][];
 	appSettings: AppSettings | null;
 	dbConfigName: string | null;
 };
 
-const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, dbConfigName }) => {
+const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, dashedTransitions, appSettings, dbConfigName }) => {
 	const calculateTableConnections = (tableName: string) => {
 		const inTables = transitions.filter(([_, target]) => target === tableName).length;
 		const outTables = transitions.filter(([source, _]) => source === tableName).length;
@@ -57,6 +58,7 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 	const calculateEdges = (transitions: [source: string, target: string][]): Edge[] => {
 		const sourceIndexMap: Record<string, number> = {};
 		const targetIndexMap: Record<string, number> = {};
+		const dashedKeys: Set<string> = new Set(dashedTransitions.map((transition) => JSON.stringify(transition)));
 
 		return transitions.map(([source, target], index) => {
 			const sourceIndex = sourceIndexMap[source] || 0;
@@ -72,7 +74,10 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 				target,
 				targetHandle: `${target}-in-${targetIndex}`,
 				animated: false,
-				style: { stroke: '#000' },
+				style: {
+					stroke: '#000',
+					strokeDasharray: dashedKeys.has(JSON.stringify([source, target])) ? '6 4' : undefined,
+				},
 				markerEnd: {
 					type: MarkerType.ArrowClosed,
 					width: 25,
@@ -367,10 +372,10 @@ const ChFlow: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, d
 	);
 };
 
-const ChFlowProvider: React.FC<ChFlowProps> = ({ tableNodes, transitions, appSettings, dbConfigName }) => {
+const ChFlowProvider: React.FC<ChFlowProps> = (props) => {
 	return (
 		<ReactFlowProvider>
-			<ChFlow tableNodes={tableNodes} transitions={transitions} appSettings={appSettings} dbConfigName={dbConfigName} />
+			<ChFlow {...props} />
 		</ReactFlowProvider>
 	);
 };
