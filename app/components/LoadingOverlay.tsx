@@ -16,7 +16,7 @@ const LoadingOverlay: React.FC<LoadingOverlayProps> = ({ backgroundColor }) => (
 			backgroundColor,
 		}}
 	>
-		<CircularProgress aria-label="Loading database" style={{ color: '#000' }} />
+		<CircularProgress disableShrink aria-label="Loading database" style={{ color: '#000' }} />
 	</div>
 );
 
