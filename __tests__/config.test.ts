@@ -133,6 +133,23 @@ describe('invalid database configs', () => {
 		expect(consoleError).toHaveBeenCalledWith('Skipping database config "": name is empty.');
 	});
 
+	test('only the first entry with a name is kept', () => {
+		const second = { ...valid, targetDatabases: ['other'] };
+		const loaded = loadEntries([makeEntry('db'), { name: 'db', config: second }], {});
+
+		expect(namesOf(loaded)).toEqual(['db']);
+		expect(loaded.getDatabaseConfigs().get('db')?.targetDatabases).toEqual(['db']);
+		expect(consoleError).toHaveBeenCalledWith('Skipping database config "db": name is already used.');
+	});
+
+	test('a skipped entry does not take its name', () => {
+		const broken = { ...valid, targetDatabases: [] };
+		const loaded = loadEntries([{ name: 'db', config: broken }, makeEntry('db')], {});
+
+		expect(namesOf(loaded)).toEqual(['db']);
+		expect(consoleError).toHaveBeenCalledTimes(1);
+	});
+
 	test.each([
 		['an empty password', { url, username, password: '' }],
 		['no username', { url, password }],

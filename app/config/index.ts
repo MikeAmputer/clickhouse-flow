@@ -143,14 +143,22 @@ function findDbConfigProblems(entry: DatabaseConfigEntry): string[] {
 }
 
 function removeInvalidDbConfigs(config: ConfigFile): void {
+	const usedNames: Set<string> = new Set();
+
 	config.databaseConfigs = config.databaseConfigs.filter((entry) => {
 		const problems = findDbConfigProblems(entry);
 
-		if (problems.length > 0) {
-			console.error(`Skipping database config "${entry.name ?? ''}": ${problems.join(', ')}.`);
+		if (usedNames.has(entry.name)) {
+			problems.push('name is already used');
 		}
 
-		return problems.length === 0;
+		if (problems.length > 0) {
+			console.error(`Skipping database config "${entry.name ?? ''}": ${problems.join(', ')}.`);
+			return false;
+		}
+
+		usedNames.add(entry.name);
+		return true;
 	});
 }
 
