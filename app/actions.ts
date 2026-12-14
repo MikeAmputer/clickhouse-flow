@@ -22,7 +22,7 @@ export async function getAvailableDatabases(): Promise<string[]> {
 export interface DatabaseInfo {
 	tables: ChTable[];
 	columns: ChColumn[];
-	presentationDatabase: string;
+	presentationDatabase?: string;
 	respectJoins: boolean;
 	joinEdgeStyle: JoinEdgeStyle;
 }

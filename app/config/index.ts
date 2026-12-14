@@ -18,7 +18,7 @@ export interface DatabaseConfigEntry {
 export interface DatabaseConfig {
 	connectionSettings: ChConnectionSettings;
 	targetDatabases: string[];
-	presentationDatabase: string;
+	presentationDatabase?: string;
 	/**
 	 * @deprecated Use `joinEdgeStyle`, which overwrites this value when present.
 	 */
