@@ -29,6 +29,10 @@ function inlineEdgeStyles(container: HTMLElement) {
 		path.setAttribute('stroke-width', '1');
 		path.setAttribute('fill', 'none');
 
+		if (!path.hasAttribute('marker-end')) {
+			return;
+		}
+
 		const markerId = 'arrow-closed';
 		path.setAttribute('marker-end', `url(#${markerId})`);
 
@@ -81,6 +85,8 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 	iframeDocument.head.append(iframeStyle);
 
 	const clone = container.cloneNode(true) as HTMLElement;
+
+	clone.querySelectorAll('[aria-live]').forEach((el) => el.remove());
 
 	const elementsToHide = clone.querySelectorAll('[export-hide="true"]');
 	elementsToHide.forEach((el) => {

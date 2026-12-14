@@ -2,7 +2,8 @@ import { ChTableNodeProps } from './ChTableNode';
 import { nodeTypes, type CustomNodeType } from '../nodes';
 import { exportReactFlow } from '../utils/export';
 import { type AppSettings } from '../actions';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DistributedEdgeStyle } from '../config';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
 import { assignHandles, layoutTables, type NodeBox, type NodeSize } from '../utils/tableLayout';
@@ -12,6 +13,7 @@ import {
 	ReactFlowProvider,
 	Node,
 	Edge,
+	EdgeMarker,
 	useNodesState,
 	useEdgesState,
 	useReactFlow,
@@ -28,11 +30,22 @@ import PrintIcon from '@mui/icons-material/Print';
 
 const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 
+const arrowMarker: EdgeMarker = { type: MarkerType.ArrowClosed, width: 25, height: 25, color: '#000' };
+
+const distributedStrokes: Record<DistributedEdgeStyle, CSSProperties> = {
+	NONE: {},
+	COMMON: {},
+	DASHED: { strokeDasharray: '6 4' },
+	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round', strokeWidth: 2 },
+};
+
 export type ChFlowProps = {
 	tableNodes: ChTableNodeProps[];
 	transitions: [source: string, target: string][];
 	joinTransitions: [source: string, target: string][];
+	distributedTransitions: [source: string, target: string][];
 	dashJoins: boolean;
+	distributedEdgeStyle: DistributedEdgeStyle;
 	appSettings: AppSettings | null;
 	dbConfigName: string | null;
 };
@@ -41,7 +54,9 @@ const ChFlow: React.FC<ChFlowProps> = ({
 	tableNodes,
 	transitions,
 	joinTransitions,
+	distributedTransitions,
 	dashJoins,
+	distributedEdgeStyle,
 	appSettings,
 	dbConfigName,
 }) => {
@@ -67,8 +82,14 @@ const ChFlow: React.FC<ChFlowProps> = ({
 		const dashedKeys: Set<string> = new Set(
 			dashJoins ? joinTransitions.map((transition) => JSON.stringify(transition)) : [],
 		);
+		const distributedKeys: Set<string> = new Set(
+			distributedTransitions.map((transition) => JSON.stringify(transition)),
+		);
 
 		return assignHandles(boxes, transitions).map(({ source, target, sourceIndex, targetIndex }, index) => {
+			const key: string = JSON.stringify([source, target]);
+			const isDistributed: boolean = distributedKeys.has(key);
+
 			return {
 				id: `edge-${index}`,
 				source,
@@ -78,14 +99,10 @@ const ChFlow: React.FC<ChFlowProps> = ({
 				animated: false,
 				style: {
 					stroke: '#000',
-					strokeDasharray: dashedKeys.has(JSON.stringify([source, target])) ? '6 4' : undefined,
+					strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
+					...(isDistributed ? distributedStrokes[distributedEdgeStyle] : {}),
 				},
-				markerEnd: {
-					type: MarkerType.ArrowClosed,
-					width: 25,
-					height: 25,
-					color: '#000',
-				},
+				markerEnd: isDistributed ? undefined : arrowMarker,
 			};
 		});
 	};

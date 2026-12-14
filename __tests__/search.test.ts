@@ -6,6 +6,8 @@ function makeTable(fullName: string, presentationName: string, columnNames: stri
 		fullName,
 		presentationName,
 		engine: 'MergeTree',
+		engineArguments: [],
+		engineRowArguments: [],
 		hasOwnData: true,
 		columns: columnNames.map((name, index) => ({
 			position: index + 1,

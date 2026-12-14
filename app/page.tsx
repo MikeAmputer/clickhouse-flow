@@ -7,6 +7,7 @@ import DatabaseSelector from './components/DatabaseSelector';
 import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
 import { ChModel } from './classes/ChModel';
 import { formatRefreshStrategy } from './classes/ChRefresh';
+import { getEngineRepresentation, stripOuterParentheses } from './utils/engine';
 
 import {
 	getDatabaseInfo,
@@ -23,7 +24,9 @@ export default function Home() {
 		tableNodes: [],
 		transitions: [],
 		joinTransitions: [],
+		distributedTransitions: [],
 		dashJoins: false,
+		distributedEdgeStyle: 'DOTTED',
 		appSettings: null,
 		dbConfigName: null,
 	});
@@ -48,7 +51,9 @@ export default function Home() {
 					tableNodes: [],
 					transitions: [],
 					joinTransitions: [],
+					distributedTransitions: [],
 					dashJoins: false,
+					distributedEdgeStyle: 'DOTTED',
 					appSettings: aps,
 					dbConfigName: null,
 				});
@@ -84,10 +89,16 @@ export default function Home() {
 
 			const dbInfo = result.info;
 			const presentationDatabase = dbInfo.presentationDatabase;
-			const model = new ChModel(dbInfo.tables, dbInfo.columns, dbInfo.respectJoins);
+			const model = new ChModel(
+				dbInfo.tables,
+				dbInfo.columns,
+				dbInfo.respectJoins,
+				dbInfo.distributedEdgeStyle !== 'NONE',
+			);
 
 			const tableNodes = model.getTables<ChTableNodeProps>((entry) => {
 				const table = entry.table;
+				const engine = getEngineRepresentation(table.engine, table.engineFull, dbInfo.engineArgumentsStyle);
 
 				return {
 					table: {
@@ -95,7 +106,9 @@ export default function Home() {
 						presentationName: presentationDatabase
 							? trimNamePrefix(entry.fullName, `${presentationDatabase}.`)
 							: entry.fullName,
-						engine: getEngineRepresentation(table.engine, table.engineFull),
+						engine: engine.label,
+						engineArguments: engine.hiddenArguments,
+						engineRowArguments: engine.rowArguments,
 						hasOwnData: table.hasOwnData,
 						columns: entry.columns.map((column) => ({
 							position: column.position,
@@ -104,10 +117,10 @@ export default function Home() {
 							defaultKind: column.defaultKind,
 							defaultExpression: column.defaultExpression,
 						})),
-						primaryKey: table.primaryKey,
-						sortingKey: table.sortingKey,
-						partitionKey: table.partitionKey,
-						samplingKey: table.samplingKey,
+						primaryKey: stripOuterParentheses(table.primaryKey),
+						sortingKey: stripOuterParentheses(table.sortingKey),
+						partitionKey: stripOuterParentheses(table.partitionKey),
+						samplingKey: stripOuterParentheses(table.samplingKey),
 						refreshable:
 							entry.kind === 'refreshable-materialized-view'
 								? {
@@ -124,12 +137,15 @@ export default function Home() {
 
 			const transitions = model.getTransitions();
 			const joinTransitions = model.getJoinTransitions();
+			const distributedTransitions = model.getDistributedTransitions();
 
 			setFlowProps({
 				tableNodes: tableNodes,
 				transitions: transitions,
 				joinTransitions: joinTransitions,
+				distributedTransitions: distributedTransitions,
 				dashJoins: dbInfo.joinEdgeStyle === 'DASHED',
+				distributedEdgeStyle: dbInfo.distributedEdgeStyle,
 				appSettings: appSettings,
 				dbConfigName: dbConfigName,
 			});
@@ -170,9 +186,4 @@ function trimNamePrefix(input: string, prefix: string): string {
 		return input.slice(prefix.length);
 	}
 	return input;
-}
-
-function getEngineRepresentation(engine: string, engineFull: string): string {
-	const match = engineFull.match(/^(\w+\s*\([^)]*\))/);
-	return match ? match[0] : engine;
 }

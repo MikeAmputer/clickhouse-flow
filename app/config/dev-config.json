@@ -10,7 +10,8 @@
         },
         "targetDatabases": ["flow_test"],
         "presentationDatabase": "flow_test",
-        "joinEdgeStyle": "DASHED"
+        "joinEdgeStyle": "DASHED",
+        "engineArgumentsStyle": "SHORTEN_LONG"
       }
     }
   ],

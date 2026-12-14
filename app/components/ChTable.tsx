@@ -33,6 +33,8 @@ export type ChTableProps = {
 	fullName: string;
 	presentationName: string;
 	engine: string;
+	engineArguments: string[];
+	engineRowArguments: string[];
 	hasOwnData: boolean;
 	columns: ChColumnProps[];
 	partitionKey: string;
@@ -73,6 +75,10 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 	];
 
 	const nonEmptyEngineKeys = engineKeys.filter((key) => key[1] != null && key[1].trim() !== '');
+	const engineRows: [name: string, value: string | string[]][] =
+		table.engineRowArguments.length > 0
+			? [...nonEmptyEngineKeys, ['ENGINE ARGUMENTS', table.engineRowArguments]]
+			: nonEmptyEngineKeys;
 
 	const search = useContext(SearchContext);
 	const isSearching: boolean = search.matches != null;
@@ -157,8 +163,9 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 
 					<ChEngineHeader
 						engineName={table.engine}
+						engineArguments={table.engineArguments}
 						hasOwnData={table.hasOwnData}
-						hasEngineKeys={nonEmptyEngineKeys.length > 0}
+						hasEngineKeys={engineRows.length > 0}
 						openState={[engineOpen, setEngineOpen]}
 						refreshable={table.refreshable}
 					/>
@@ -181,7 +188,7 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 										style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
 									>
 										<TableBody>
-											{nonEmptyEngineKeys.map((row, index) => (
+											{engineRows.map((row, index) => (
 												<ChEngineRow
 													key={`${table.fullName}_${row[0]}`}
 													position={index + 1}

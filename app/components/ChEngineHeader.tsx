@@ -72,6 +72,7 @@ export type ChRefreshableProps = {
 
 export type ChEngineHeaderProps = {
 	engineName: string;
+	engineArguments: string[];
 	hasOwnData: boolean;
 	hasEngineKeys: boolean;
 	openState: [boolean, Dispatch<SetStateAction<boolean>>];
@@ -85,6 +86,21 @@ const ChEngineHeader: React.FC<ChEngineHeaderProps> = (props) => {
 		<EngineHeaderRow export-trim="true" hasowndata={props.hasOwnData}>
 			<EngineNameCell export-trim="true" hasowndata={props.hasOwnData}>
 				{props.engineName}
+				{props.engineArguments.length > 0 ? (
+					<>
+						(
+						<Tooltip
+							title={
+								<span style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>
+									{props.engineArguments.join('\n')}
+								</span>
+							}
+						>
+							<span style={{ cursor: 'help', padding: '0 2px' }}>…</span>
+						</Tooltip>
+						)
+					</>
+				) : null}
 			</EngineNameCell>
 			<ExpandCell export-trim="true" hasowndata={props.hasOwnData}>
 				{props.hasEngineKeys ? (
