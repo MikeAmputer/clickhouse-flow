@@ -29,6 +29,10 @@ function inlineEdgeStyles(container: HTMLElement) {
 		path.setAttribute('stroke-width', '1');
 		path.setAttribute('fill', 'none');
 
+		if (!path.hasAttribute('marker-end')) {
+			return;
+		}
+
 		const markerId = 'arrow-closed';
 		path.setAttribute('marker-end', `url(#${markerId})`);
 
