@@ -20,6 +20,7 @@ const makeEntry = (name: string): ConfigFile['databaseConfigs'][number] => ({
 		presentationDatabase: name,
 		respectJoins: false,
 		joinEdgeStyle: 'NONE',
+		distributedEdgeStyle: 'DOTTED',
 	},
 });
 
@@ -77,6 +78,7 @@ describe('database configs from env and file', () => {
 			presentationDatabase: 'shared',
 			respectJoins: true,
 			joinEdgeStyle: 'DASHED',
+			distributedEdgeStyle: 'DOTTED',
 		});
 	});
 
@@ -267,5 +269,27 @@ describe('join settings', () => {
 		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_JOIN_EDGE_STYLE: joinEdgeStyle });
 
 		expect(config.getDatabaseConfigs().get('db')).toMatchObject({ respectJoins, joinEdgeStyle });
+	});
+});
+
+describe('distributed edge style', () => {
+	const styleOf = (config: ConfigModule): DatabaseConfig['distributedEdgeStyle'] | undefined =>
+		config.getDatabaseConfigs().get('db')?.distributedEdgeStyle;
+
+	test('is dotted unless a file database sets it', () => {
+		const { connectionSettings, targetDatabases } = makeEntry('db').config;
+		const entry = (settings: Record<string, unknown>): unknown => ({
+			name: 'db',
+			config: { connectionSettings, targetDatabases, ...settings },
+		});
+
+		expect(styleOf(loadEntries([entry({})], {}))).toBe('DOTTED');
+		expect(styleOf(loadEntries([entry({ distributedEdgeStyle: 'NONE' })], {}))).toBe('NONE');
+	});
+
+	test.each(['NONE', 'COMMON', 'DASHED', 'DOTTED'])('CHF_DB_DISTRIBUTED_EDGE_STYLE %s applies', (style) => {
+		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_DISTRIBUTED_EDGE_STYLE: style });
+
+		expect(styleOf(config)).toBe(style);
 	});
 });

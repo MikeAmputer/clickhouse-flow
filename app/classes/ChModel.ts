@@ -1,14 +1,17 @@
 import { ChTable } from '@/app/db/tables';
 import { ChColumn } from '@/app/db/columns';
 import { parseRefreshStrategy, RefreshStrategy } from './ChRefresh';
+import { findDictionaryLookups, findDictionarySource, findDistributedLocalTable } from './ChReferences';
 
 export class ChModel {
 	private tables: Map<string, TableEntry>;
 	private transitions: TableTransition[];
+	private distributedTransitions: [source: string, target: string][];
 
-	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean) {
+	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed: boolean = true) {
 		this.tables = new Map();
 		this.transitions = [];
+		this.distributedTransitions = [];
 
 		tables.forEach((table) => {
 			const fullName = composeFullTableName(table.database, table.name);
@@ -29,7 +32,10 @@ export class ChModel {
 
 		this.tables.forEach((entry, key) => {
 			entry.columns.sort((a, b) => a.position - b.position);
-			const tableTransitions = composeTransitions(entry.table.createCommand, key, respectJoins);
+			const tableTransitions = [
+				...composeTransitions(entry.table.createCommand, key, respectJoins),
+				...composeReferenceTransitions(entry.table, key, respectJoins),
+			];
 			tableTransitions.forEach((transition) => {
 				const transitionKey = JSON.stringify([transition.source, transition.target]);
 
@@ -48,6 +54,10 @@ export class ChModel {
 				this.transitions.push(transition);
 			});
 		});
+
+		if (linkDistributed) {
+			this.distributedTransitions = this.composeDistributedTransitions();
+		}
 	}
 
 	public getTables<T>(mapper: (entry: TableEntry) => T): T[] {
@@ -55,11 +65,36 @@ export class ChModel {
 	}
 
 	public getTransitions(): [source: string, target: string][] {
-		return this.transitions.map((t) => [t.source, t.target]);
+		return [
+			...this.transitions.map((t): [source: string, target: string] => [t.source, t.target]),
+			...this.distributedTransitions,
+		];
+	}
+
+	public getDistributedTransitions(): [source: string, target: string][] {
+		return this.distributedTransitions;
 	}
 
 	public getJoinTransitions(): [source: string, target: string][] {
 		return this.transitions.filter((t) => t.isJoin).map((t) => [t.source, t.target]);
+	}
+
+	private composeDistributedTransitions(): [source: string, target: string][] {
+		const writtenByViews: Set<string> = new Set(
+			this.transitions
+				.filter((t) => this.tables.get(t.source)?.table.engine === 'MaterializedView')
+				.map((t) => t.target),
+		);
+
+		return Array.from(this.tables.values()).flatMap(({ fullName, table }): [source: string, target: string][] => {
+			const localName: string | null = findDistributedLocalTable(table);
+
+			if (!localName || localName === fullName || !this.tables.has(localName)) {
+				return [];
+			}
+
+			return [writtenByViews.has(fullName) ? [fullName, localName] : [localName, fullName]];
+		});
 	}
 }
 
@@ -115,6 +150,9 @@ function composeTransitions(createCommand: string, fullName: string, respectJoin
 		/\s*(?:(?:AS\s+)?(?:`[^`]+`|[a-zA-Z_][a-zA-Z0-9_]*)\s*)?(?:FINAL\s*)?,\s*(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/iy;
 	const joinRegex = /\bJOIN\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/gi;
 
+	const inTableRegex = /\bIN\s+(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))(?=[\s,)]|$)/gi;
+	const inParenthesizedTableRegex = /\bIN\s*\(\s*(?:`([^`]+)`|([a-zA-Z0-9_]+))\.(?:`([^`]+)`|([a-zA-Z0-9_]+))\s*\)/gi;
+
 	const sql = maskStringLiterals(createCommand);
 
 	const result: TableTransition[] = [];
@@ -132,8 +170,23 @@ function composeTransitions(createCommand: string, fullName: string, respectJoin
 			result.push({ ...t, isJoin: true });
 		});
 
-		matchTransitions(sql, fullName, false, joinRegex).forEach((t) => {
-			result.push({ ...t, isJoin: true });
+		[joinRegex, inTableRegex, inParenthesizedTableRegex].forEach((regex) => {
+			matchTransitions(sql, fullName, false, regex).forEach((t) => {
+				result.push({ ...t, isJoin: true });
+			});
+		});
+	}
+
+	return result;
+}
+
+function composeReferenceTransitions(table: ChTable, fullName: string, respectJoins: boolean): TableTransition[] {
+	const source: string | null = findDictionarySource(table);
+	const result: TableTransition[] = source ? [{ source, target: fullName, isJoin: false }] : [];
+
+	if (respectJoins) {
+		findDictionaryLookups(table).forEach((dictionary) => {
+			result.push({ source: dictionary, target: fullName, isJoin: true });
 		});
 	}
 

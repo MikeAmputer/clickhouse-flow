@@ -24,7 +24,9 @@ export default function Home() {
 		tableNodes: [],
 		transitions: [],
 		joinTransitions: [],
+		distributedTransitions: [],
 		dashJoins: false,
+		distributedEdgeStyle: 'DOTTED',
 		appSettings: null,
 		dbConfigName: null,
 	});
@@ -49,7 +51,9 @@ export default function Home() {
 					tableNodes: [],
 					transitions: [],
 					joinTransitions: [],
+					distributedTransitions: [],
 					dashJoins: false,
+					distributedEdgeStyle: 'DOTTED',
 					appSettings: aps,
 					dbConfigName: null,
 				});
@@ -85,7 +89,12 @@ export default function Home() {
 
 			const dbInfo = result.info;
 			const presentationDatabase = dbInfo.presentationDatabase;
-			const model = new ChModel(dbInfo.tables, dbInfo.columns, dbInfo.respectJoins);
+			const model = new ChModel(
+				dbInfo.tables,
+				dbInfo.columns,
+				dbInfo.respectJoins,
+				dbInfo.distributedEdgeStyle !== 'NONE',
+			);
 
 			const tableNodes = model.getTables<ChTableNodeProps>((entry) => {
 				const table = entry.table;
@@ -125,12 +134,15 @@ export default function Home() {
 
 			const transitions = model.getTransitions();
 			const joinTransitions = model.getJoinTransitions();
+			const distributedTransitions = model.getDistributedTransitions();
 
 			setFlowProps({
 				tableNodes: tableNodes,
 				transitions: transitions,
 				joinTransitions: joinTransitions,
+				distributedTransitions: distributedTransitions,
 				dashJoins: dbInfo.joinEdgeStyle === 'DASHED',
+				distributedEdgeStyle: dbInfo.distributedEdgeStyle,
 				appSettings: appSettings,
 				dbConfigName: dbConfigName,
 			});

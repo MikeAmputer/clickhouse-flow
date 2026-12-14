@@ -586,3 +586,127 @@ describe('ChModel known limitations', () => {
 		expect(transitionsOf([source, other, view], true)).toEqual([['d.src', 'd.mv']]);
 	});
 });
+
+describe('ChModel dictionary references', () => {
+	const source = makeTable('d', 'src');
+	const dictionary = (parameters: string): ChTable =>
+		makeTable('d', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand: `CREATE DICTIONARY d.dict (id UInt64) PRIMARY KEY id SOURCE (\n  CLICKHOUSE (\n    ${parameters}\n  )\n) LAYOUT (HASHED ())`,
+		});
+
+	test.each([
+		"DB 'd' TABLE 'src' USER 'u' PASSWORD '[HIDDEN]'",
+		"HOST 'localhost' PORT 9000 TABLE 'src' DB 'd'",
+		"TABLE 'src'",
+		"NAME collection TABLE 'src'",
+	])('links a dictionary to its ClickHouse source table: %s', (parameters) => {
+		expect(transitionsOf([source, dictionary(parameters)])).toEqual([['d.src', 'd.dict']]);
+	});
+
+	test('does not read a table name from inside a source query string', () => {
+		const table = dictionary("QUERY 'SELECT 1 AS TABLE \\'src\\'' USER 'u'");
+
+		expect(transitionsOf([source, table])).toEqual([]);
+	});
+
+	test('does not link a dictionary with an external source', () => {
+		const table = makeTable('d', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand: "CREATE DICTIONARY d.dict (id UInt64) SOURCE (POSTGRESQL(DB 'd' TABLE 'src'))",
+		});
+
+		expect(transitionsOf([source, table])).toEqual([]);
+	});
+
+	test('links a Dictionary engine table to its dictionary', () => {
+		const dict = makeTable('d', 'dict', { engine: 'Dictionary', engineFull: '' });
+		const table = makeTable('d', 't', { engine: 'Dictionary', engineFull: "Dictionary('d.dict')" });
+
+		expect(transitionsOf([dict, table])).toEqual([['d.dict', 'd.t']]);
+	});
+
+	test.each(['dictGet', 'dictGetOrDefault', 'dictHas', 'dictIsIn'])(
+		'treats %s as a join with the dictionary',
+		(name) => {
+			const dict = makeTable('d', 'dict', { engine: 'Dictionary', engineFull: '' });
+			const view = makeView(
+				'd',
+				'mv',
+				`CREATE MATERIALIZED VIEW d.mv AS SELECT ${name}(\n  'd.dict',\n  'name', id) FROM d.src`,
+			);
+			const model = new ChModel([source, dict, view], [], true);
+
+			expect(model.getJoinTransitions()).toEqual([['d.dict', 'd.mv']]);
+			expect(transitionsOf([source, dict, view], false)).toEqual([['d.src', 'd.mv']]);
+		},
+	);
+
+	test('ignores a dictGet call written inside a string literal', () => {
+		const dict = makeTable('d', 'dict', { engine: 'Dictionary', engineFull: '' });
+		const view = makeView('d', 'v', "CREATE VIEW d.v AS SELECT 'dictGet(\\'d.dict\\', 1)'");
+
+		expect(transitionsOf([dict, view], true)).toEqual([]);
+	});
+});
+
+describe('ChModel IN table', () => {
+	const source = makeTable('d', 'src');
+	const set = makeTable('d', 'ids', { engine: 'Set', engineFull: 'Set' });
+
+	test.each(['IN d.ids', 'IN (d.ids)', 'NOT IN (`d`.`ids`)', 'GLOBAL IN d.ids'])(
+		'treats "%s" as a join with the table',
+		(condition) => {
+			const view = makeView('d', 'v', `CREATE VIEW d.v AS SELECT * FROM d.src WHERE id ${condition}`);
+
+			expect(new ChModel([source, set, view], [], true).getJoinTransitions()).toEqual([['d.ids', 'd.v']]);
+			expect(transitionsOf([source, set, view], false)).toEqual([['d.src', 'd.v']]);
+		},
+	);
+
+	test('does not treat a list of columns as a table', () => {
+		const view = makeView('d', 'v', 'CREATE VIEW d.v AS SELECT * FROM d.src WHERE id IN (d.ids, d.src)');
+
+		expect(new ChModel([source, set, view], [], true).getJoinTransitions()).toEqual([]);
+	});
+});
+
+describe('ChModel Distributed links', () => {
+	const local = makeTable('d', 'local');
+	const distributed = makeTable('d', 'dist', {
+		engine: 'Distributed',
+		engineFull: "Distributed('default', 'd', 'local', rand())",
+	});
+
+	test('places the local table first when no view writes into the Distributed table', () => {
+		const model = new ChModel([local, distributed], [], false);
+
+		expect(model.getDistributedTransitions()).toEqual([['d.local', 'd.dist']]);
+		expect(model.getTransitions()).toEqual([['d.local', 'd.dist']]);
+		expect(model.getJoinTransitions()).toEqual([]);
+	});
+
+	test('places the Distributed table first when a materialized view writes into it', () => {
+		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv TO d.dist AS SELECT 1');
+		const model = new ChModel([local, distributed, view], [], false);
+
+		expect(model.getDistributedTransitions()).toEqual([['d.dist', 'd.local']]);
+		expect(model.getTransitions()).toEqual([
+			['d.mv', 'd.dist'],
+			['d.dist', 'd.local'],
+		]);
+	});
+
+	test('uses the database of the Distributed table when the engine names none', () => {
+		const table = makeTable('d', 'dist', { engine: 'Distributed', engineFull: "Distributed('c', '', 'local')" });
+
+		expect(new ChModel([local, table], [], false).getDistributedTransitions()).toEqual([['d.local', 'd.dist']]);
+	});
+
+	test('skips the link when the local table is unknown or links are turned off', () => {
+		expect(new ChModel([distributed], [], false).getTransitions()).toEqual([]);
+		expect(new ChModel([local, distributed], [], false, false).getTransitions()).toEqual([]);
+	});
+});
