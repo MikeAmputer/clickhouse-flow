@@ -63,6 +63,10 @@ const defaultConfig: ConfigFile = {
 	},
 };
 
+function isObject(value: unknown): boolean {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function loadConfigFile(): ConfigFile | null {
 	const configPath: string =
 		ENV.NODE_ENV !== 'production' ? path.resolve('./app/config/dev-config.json') : ENV.CHF_CONFIG_PATH;
@@ -70,7 +74,18 @@ function loadConfigFile(): ConfigFile | null {
 	try {
 		if (fs.existsSync(configPath)) {
 			const raw = fs.readFileSync(configPath, 'utf-8').trim();
-			return raw ? (JSON.parse(raw) as ConfigFile) : null;
+			if (!raw) {
+				return null;
+			}
+
+			const parsed: unknown = JSON.parse(raw);
+
+			if (!isObject(parsed)) {
+				console.error(`Ignoring config file ${configPath}: expected a JSON object.`);
+				return null;
+			}
+
+			return parsed as ConfigFile;
 		}
 	} catch (err) {
 		console.error(`Error loading config from ${configPath}:`, err);
@@ -100,9 +115,34 @@ function getDefaultDatabaseConfig(): {
 	return null;
 }
 
-function setupDbConfigs(config: ConfigFile): void {
+function removeBadlyShapedValues(config: ConfigFile): void {
 	config.databaseConfigs ??= [];
 
+	if (!Array.isArray(config.databaseConfigs)) {
+		console.error('Ignoring databaseConfigs: expected an array.');
+		config.databaseConfigs = [];
+	}
+
+	config.databaseConfigs = config.databaseConfigs.filter((entry, index) => {
+		if (!isObject(entry)) {
+			console.error(`Skipping database config at index ${index}: expected an object.`);
+			return false;
+		}
+
+		return true;
+	});
+
+	const sections = ['exportConfig', 'canvasConfig', 'materializedViewsConfig'] as const;
+
+	sections.forEach((section) => {
+		if (config[section] != null && !isObject(config[section])) {
+			console.error(`Ignoring ${section}: expected an object.`);
+			delete (config as Partial<ConfigFile>)[section];
+		}
+	});
+}
+
+function setupDbConfigs(config: ConfigFile): void {
 	const defaultDbConfig = getDefaultDatabaseConfig();
 
 	if (defaultDbConfig) {
@@ -220,6 +260,7 @@ export function getConfig(): ConfigFile {
 
 	const config = loadConfigFile() ?? structuredClone(defaultConfig);
 
+	removeBadlyShapedValues(config);
 	setupDbConfigs(config);
 	removeInvalidDbConfigs(config);
 	resolveJoinSettings(config);

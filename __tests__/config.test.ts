@@ -1,3 +1,6 @@
+/**
+ * @jest-environment node
+ */
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -20,8 +23,8 @@ const makeEntry = (name: string): ConfigFile['databaseConfigs'][number] => ({
 	},
 });
 
-const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigModule => {
-	fs.writeFileSync(configPath, JSON.stringify({ databaseConfigs: entries }));
+const loadFile = (content: unknown, env: Record<string, string>): ConfigModule => {
+	fs.writeFileSync(configPath, JSON.stringify(content));
 
 	process.env = { ...originalEnv, NODE_ENV: 'production', CHF_CONFIG_PATH: configPath, ...env };
 
@@ -29,6 +32,9 @@ const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigMod
 
 	return jest.requireActual<ConfigModule>('../app/config');
 };
+
+const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigModule =>
+	loadFile({ databaseConfigs: entries }, env);
 
 const loadConfig = (names: string[], env: Record<string, string>): ConfigModule =>
 	loadEntries(names.map(makeEntry), env);
@@ -159,6 +165,50 @@ describe('invalid database configs', () => {
 		expect(namesOf(loaded)).toEqual(['db']);
 		expect(consoleError).not.toHaveBeenCalled();
 	});
+});
+
+describe('badly shaped config files', () => {
+	let consoleError: jest.SpyInstance;
+
+	beforeEach(() => {
+		consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleError.mockRestore();
+	});
+
+	test.each([null, [], 'text', 5])('a file containing %j is ignored and logged', (content) => {
+		const config = loadFile(content, envDatabase('from_env'));
+
+		expect(namesOf(config)).toEqual(['from_env']);
+		expect(consoleError).toHaveBeenCalledWith(`Ignoring config file ${configPath}: expected a JSON object.`);
+	});
+
+	test.each([{}, 'text', 5])('databaseConfigs set to %j is ignored and logged', (databaseConfigs) => {
+		const config = loadFile({ databaseConfigs }, envDatabase('from_env'));
+
+		expect(namesOf(config)).toEqual(['from_env']);
+		expect(consoleError).toHaveBeenCalledWith('Ignoring databaseConfigs: expected an array.');
+	});
+
+	test.each([null, [], 'text', 5])('a database config of %j is skipped and logged', (entry) => {
+		const config = loadEntries([entry, makeEntry('ok')], envDatabase('from_env'));
+
+		expect(namesOf(config)).toEqual(['from_env', 'ok']);
+		expect(consoleError).toHaveBeenCalledWith('Skipping database config at index 0: expected an object.');
+	});
+
+	test.each(['exportConfig', 'canvasConfig', 'materializedViewsConfig'] as const)(
+		'a %s that is not an object is replaced by the defaults',
+		(section) => {
+			const defaults = loadFile({}, {}).getConfig()[section];
+			const config = loadFile({ [section]: 'text' }, {});
+
+			expect(config.getConfig()[section]).toEqual(defaults);
+			expect(consoleError).toHaveBeenCalledWith(`Ignoring ${section}: expected an object.`);
+		},
+	);
 });
 
 describe('join settings', () => {
