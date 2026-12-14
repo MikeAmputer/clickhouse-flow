@@ -7,7 +7,7 @@ import DatabaseSelector from './components/DatabaseSelector';
 import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
 import { ChModel } from './classes/ChModel';
 import { formatRefreshStrategy } from './classes/ChRefresh';
-import { getEngineRepresentation } from './utils/engine';
+import { getEngineRepresentation, stripOuterParentheses } from './utils/engine';
 
 import {
 	getDatabaseInfo,
@@ -117,10 +117,10 @@ export default function Home() {
 							defaultKind: column.defaultKind,
 							defaultExpression: column.defaultExpression,
 						})),
-						primaryKey: table.primaryKey,
-						sortingKey: table.sortingKey,
-						partitionKey: table.partitionKey,
-						samplingKey: table.samplingKey,
+						primaryKey: stripOuterParentheses(table.primaryKey),
+						sortingKey: stripOuterParentheses(table.sortingKey),
+						partitionKey: stripOuterParentheses(table.partitionKey),
+						samplingKey: stripOuterParentheses(table.samplingKey),
 						refreshable:
 							entry.kind === 'refreshable-materialized-view'
 								? {

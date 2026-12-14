@@ -1,4 +1,4 @@
-import { getEngineRepresentation, type EngineRepresentation } from '@/app/utils/engine';
+import { getEngineRepresentation, stripOuterParentheses, type EngineRepresentation } from '@/app/utils/engine';
 import type { EngineArgumentsStyle } from '@/app/config';
 
 const styles: EngineArgumentsStyle[] = ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS'];
@@ -88,5 +88,20 @@ describe('getEngineRepresentation', () => {
 
 	it('keeps empty parentheses when there is nothing to shorten', () => {
 		expect(getEngineRepresentation('Kafka', 'Kafka()', 'SHORTEN_ALL')).toEqual(representation('Kafka()'));
+	});
+});
+
+describe('stripOuterParentheses', () => {
+	it.each([
+		['(id)', 'id'],
+		['(user_id, toDate(created_at))', 'user_id, toDate(created_at)'],
+		["(concat(name, ')'))", "concat(name, ')')"],
+		['((a, b))', '(a, b)'],
+	])('strips the pair around %s', (expression, expected) => {
+		expect(stripOuterParentheses(expression)).toBe(expected);
+	});
+
+	it.each(['', 'id', 'toYYYYMM(date)', 'tuple()', '(a + b) * (c + d)', '(id'])('keeps "%s" as it is', (expression) => {
+		expect(stripOuterParentheses(expression)).toBe(expression);
 	});
 });

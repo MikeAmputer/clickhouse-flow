@@ -46,6 +46,24 @@ export function getEngineRepresentation(
 	return hideArguments ? { label: engine, hiddenArguments: call.arguments, rowArguments: [] } : fullLabel;
 }
 
+export function stripOuterParentheses(expression: string): string {
+	if (!expression.startsWith('(')) {
+		return expression;
+	}
+
+	let depth = 0;
+
+	for (const match of expression.matchAll(argumentTokenRegex)) {
+		if (match[0] === '(') {
+			depth++;
+		} else if (match[0] === ')' && --depth === 0) {
+			return match.index === expression.length - 1 ? expression.slice(1, -1) : expression;
+		}
+	}
+
+	return expression;
+}
+
 function parseEngineCall(engineFull: string): EngineCall | null {
 	if (!engineOpeningRegex.test(engineFull)) {
 		return null;
