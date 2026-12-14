@@ -115,9 +115,43 @@ function setupDbConfigs(config: ConfigFile): void {
 			defaultEntry,
 			...config.databaseConfigs.filter((entry) => entry.name !== defaultEntry.name),
 		];
-
-		// TODO: default values for db configs missing properties
 	}
+}
+
+function findDbConfigProblems(entry: DatabaseConfigEntry): string[] {
+	const connectionSettings: ChConnectionSettings | undefined = entry.config?.connectionSettings;
+	const targetDatabases: string[] | undefined = entry.config?.targetDatabases;
+	const problems: string[] = [];
+
+	if (!entry.name) {
+		problems.push('name is empty');
+	}
+
+	if (!connectionSettings?.url) {
+		problems.push('connectionSettings.url is empty');
+	}
+
+	if (connectionSettings?.username === '') {
+		problems.push('connectionSettings.username is empty');
+	}
+
+	if (!Array.isArray(targetDatabases) || targetDatabases.length === 0) {
+		problems.push('targetDatabases is empty');
+	}
+
+	return problems;
+}
+
+function removeInvalidDbConfigs(config: ConfigFile): void {
+	config.databaseConfigs = config.databaseConfigs.filter((entry) => {
+		const problems = findDbConfigProblems(entry);
+
+		if (problems.length > 0) {
+			console.error(`Skipping database config "${entry.name ?? ''}": ${problems.join(', ')}.`);
+		}
+
+		return problems.length === 0;
+	});
 }
 
 function fromRespectJoins(respectJoins: boolean | undefined): JoinEdgeStyle {
@@ -179,6 +213,7 @@ export function getConfig(): ConfigFile {
 	const config = loadConfigFile() ?? structuredClone(defaultConfig);
 
 	setupDbConfigs(config);
+	removeInvalidDbConfigs(config);
 	resolveJoinSettings(config);
 	substituteEnv(config);
 

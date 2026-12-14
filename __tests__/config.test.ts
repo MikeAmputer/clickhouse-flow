@@ -34,7 +34,8 @@ const loadConfig = (names: string[], env: Record<string, string>): ConfigModule 
 	loadEntries(names.map(makeEntry), env);
 
 const loadJoinSettings = (settings: Record<string, unknown>): Partial<DatabaseConfig> => {
-	const config = loadEntries([{ name: 'db', config: settings }], {});
+	const { connectionSettings, targetDatabases } = makeEntry('db').config;
+	const config = loadEntries([{ name: 'db', config: { connectionSettings, targetDatabases, ...settings } }], {});
 	const { respectJoins, joinEdgeStyle } = config.getDatabaseConfigs().get('db') as DatabaseConfig;
 
 	return { respectJoins, joinEdgeStyle };
@@ -85,6 +86,61 @@ describe('database configs from env and file', () => {
 		const config = loadConfig(['first', 'second'], {});
 
 		expect(namesOf(config)).toEqual(['first', 'second']);
+	});
+});
+
+describe('invalid database configs', () => {
+	const valid = makeEntry('db').config;
+	const { url, username, password } = valid.connectionSettings;
+
+	let consoleError: jest.SpyInstance;
+
+	beforeEach(() => {
+		consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleError.mockRestore();
+	});
+
+	test.each([
+		['no config', undefined, 'connectionSettings.url is empty, targetDatabases is empty'],
+		['no connectionSettings', { ...valid, connectionSettings: undefined }, 'connectionSettings.url is empty'],
+		[
+			'an empty url',
+			{ ...valid, connectionSettings: { url: '', username, password } },
+			'connectionSettings.url is empty',
+		],
+		[
+			'an empty username',
+			{ ...valid, connectionSettings: { url, username: '', password } },
+			'connectionSettings.username is empty',
+		],
+		['no targetDatabases', { ...valid, targetDatabases: undefined }, 'targetDatabases is empty'],
+		['empty targetDatabases', { ...valid, targetDatabases: [] }, 'targetDatabases is empty'],
+		['targetDatabases as a string', { ...valid, targetDatabases: 'db' }, 'targetDatabases is empty'],
+	])('an entry with %s is skipped and logged', (_, config, problems) => {
+		const loaded = loadEntries([{ name: 'broken', config }, makeEntry('ok')], {});
+
+		expect(namesOf(loaded)).toEqual(['ok']);
+		expect(consoleError).toHaveBeenCalledWith(`Skipping database config "broken": ${problems}.`);
+	});
+
+	test('an entry without a name is skipped and logged', () => {
+		const loaded = loadEntries([{ config: valid }], {});
+
+		expect(namesOf(loaded)).toEqual([]);
+		expect(consoleError).toHaveBeenCalledWith('Skipping database config "": name is empty.');
+	});
+
+	test.each([
+		['an empty password', { url, username, password: '' }],
+		['no username', { url, password }],
+	])('an entry with %s is kept', (_, connectionSettings) => {
+		const loaded = loadEntries([{ name: 'db', config: { ...valid, connectionSettings } }], {});
+
+		expect(namesOf(loaded)).toEqual(['db']);
+		expect(consoleError).not.toHaveBeenCalled();
 	});
 });
 
