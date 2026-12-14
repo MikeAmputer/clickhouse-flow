@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { getAppSettings, getAvailableDatabases, getDatabaseInfo, type DatabaseInfoResult } from '../app/actions';
-import type { ChFlowProps } from '../app/components/ChFlow';
+import type { ChFlowProviderProps } from '../app/components/ChFlow';
 import Home from '../app/page';
 
 jest.mock('../app/actions', () => ({
@@ -11,7 +11,11 @@ jest.mock('../app/actions', () => ({
 
 jest.mock('../app/components/ChFlow', () => ({
 	__esModule: true,
-	default: ({ dbConfigName }: ChFlowProps) => <div data-testid="flow">{dbConfigName ?? 'empty'}</div>,
+	default: ({ dbConfigName, onLayoutReady }: ChFlowProviderProps) => (
+		<div data-testid="flow" onClick={() => onLayoutReady(dbConfigName!)}>
+			{dbConfigName ?? 'empty'}
+		</div>
+	),
 }));
 
 const success: DatabaseInfoResult = {
@@ -61,6 +65,36 @@ describe('Home', () => {
 	afterEach(() => {
 		cleanup();
 		jest.restoreAllMocks();
+	});
+
+	test('covers the canvas until the selected database is laid out', async () => {
+		let resolve: (result: DatabaseInfoResult) => void = () => {};
+		jest.mocked(getDatabaseInfo).mockReturnValue(
+			new Promise<DatabaseInfoResult>((done) => {
+				resolve = done;
+			}),
+		);
+
+		await renderHome();
+		expect(screen.queryByRole('progressbar')).toBeNull();
+
+		await selectDatabase('healthy');
+		expect(screen.getByRole('progressbar')).toBeTruthy();
+
+		await act(async () => {
+			resolve(success);
+		});
+		expect(screen.getByRole('progressbar')).toBeTruthy();
+
+		fireEvent.click(screen.getByTestId('flow'));
+		expect(screen.queryByRole('progressbar')).toBeNull();
+	});
+
+	test('uncovers the canvas when loading fails', async () => {
+		await renderHome();
+		await selectDatabase('broken');
+
+		expect(screen.queryByRole('progressbar')).toBeNull();
 	});
 
 	test('shows why a database failed to load and keeps the selector usable', async () => {

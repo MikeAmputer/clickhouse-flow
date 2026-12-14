@@ -4,6 +4,7 @@ import { exportReactFlow } from '../utils/export';
 import { type AppSettings } from '../actions';
 import type { DistributedEdgeStyle } from '../config';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
 import { assignHandles, layoutTables, type NodeBox, type NodeSize } from '../utils/tableLayout';
@@ -27,6 +28,7 @@ import {
 import '@xyflow/react/dist/style.css';
 
 import PrintIcon from '@mui/icons-material/Print';
+import { CircularProgress } from '@mui/material';
 
 const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 
@@ -50,7 +52,11 @@ export type ChFlowProps = {
 	dbConfigName: string | null;
 };
 
-const ChFlow: React.FC<ChFlowProps> = ({
+export type ChFlowProviderProps = ChFlowProps & {
+	onLayoutReady: (dbConfigName: string) => void;
+};
+
+const ChFlow: React.FC<ChFlowProviderProps> = ({
 	tableNodes,
 	transitions,
 	joinTransitions,
@@ -59,6 +65,7 @@ const ChFlow: React.FC<ChFlowProps> = ({
 	distributedEdgeStyle,
 	appSettings,
 	dbConfigName,
+	onLayoutReady,
 }) => {
 	const calculateTableConnections = (tableName: string) => {
 		const inTables = transitions.filter(([_, target]) => target === tableName).length;
@@ -113,6 +120,12 @@ const ChFlow: React.FC<ChFlowProps> = ({
 	const reactFlowInstance = useReactFlow();
 	const nodesInitialized = useNodesInitialized({ includeHiddenNodes: false });
 
+	const reportLayoutReady = (): void => {
+		if (dbConfigName) {
+			onLayoutReady(dbConfigName);
+		}
+	};
+
 	useEffect(
 		() => {
 			if (nodesInitialized) {
@@ -134,16 +147,20 @@ const ChFlow: React.FC<ChFlowProps> = ({
 
 				reactFlowInstance.setEdges(calculateEdges(boxes));
 
-				if (appSettings?.canvasConfig.autoFitView) {
-					reactFlowInstance.fitView();
-				}
+				const fitted: Promise<boolean> = appSettings?.canvasConfig.autoFitView
+					? reactFlowInstance.fitView()
+					: Promise.resolve(false);
+
+				fitted.then(() => requestAnimationFrame(reportLayoutReady));
+			} else if (tableNodes.length === 0) {
+				reportLayoutReady();
 			}
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[nodesInitialized],
 	);
 
-	const [controlsVisible, setControlsVisible] = useState(true);
+	const [isExporting, setIsExporting] = useState<boolean>(false);
 
 	const [searchOpen, setSearchOpen] = useState<boolean>(false);
 	const [searchQuery, setSearchQuery] = useState<string>('');
@@ -280,55 +297,38 @@ const ChFlow: React.FC<ChFlowProps> = ({
 		return () => window.removeEventListener('keydown', onKeyDown, true);
 	}, [reactFlowInstance, closeSearch]);
 
-	const exportFlow = async () => {
+	const exportFlow = async (): Promise<void> => {
 		if (!dbConfigName || !appSettings) {
 			return;
 		}
 
-		const padding = appSettings.exportConfig.padding;
+		setIsExporting(true);
 
-		const bounds = reactFlowInstance.getNodesBounds(nodes);
-		const initialViewport = reactFlowInstance.getViewport();
-		initialViewport.x += bounds.x * initialViewport.zoom;
-		initialViewport.y += bounds.y * initialViewport.zoom;
+		try {
+			await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
-		await reactFlowInstance.setViewport({
-			x: padding,
-			y: padding,
-			zoom: 1,
-		});
+			flushSync(() => setSearchSuspended(true));
 
-		nodes.forEach((node) => {
-			reactFlowInstance.updateNode(node.id, {
-				position: {
-					x: node.position.x - bounds.x,
-					y: node.position.y - bounds.y,
-				},
-			});
-		});
+			const exported: Promise<void> = exportReactFlow(
+				reactFlowInstance.getNodesBounds(nodes),
+				appSettings.exportConfig.padding,
+				dbConfigName,
+				appSettings.exportConfig.format,
+			);
 
-		setControlsVisible(false);
-		setSearchSuspended(true);
-		await new Promise(requestAnimationFrame);
+			flushSync(() => setSearchSuspended(false));
 
-		await exportReactFlow(
-			bounds.width + padding * 2,
-			bounds.height + padding * 2,
-			dbConfigName,
-			appSettings.exportConfig.format,
-		);
-
-		setControlsVisible(true);
-		setSearchSuspended(false);
-
-		await reactFlowInstance.setViewport(initialViewport);
+			await exported;
+		} finally {
+			setIsExporting(false);
+		}
 	};
 
 	return appSettings ? (
 		<SearchContext.Provider value={searchContextValue}>
 			<ReactFlow
 				id="clickhouse-dag-flow"
-				className={controlsVisible ? 'ch-show-selection' : undefined}
+				className="ch-show-selection"
 				multiSelectionKeyCode={multiSelectionKeys}
 				style={{ background: appSettings.canvasConfig.backgroundColor }}
 				nodes={nodes}
@@ -342,13 +342,11 @@ const ChFlow: React.FC<ChFlowProps> = ({
 				snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
 				snapToGrid={appSettings.canvasConfig.snapToGrid}
 			>
-				{controlsVisible && (
-					<Controls style={{ color: '#000' }}>
-						<ControlButton onClick={exportFlow} title="export">
-							<PrintIcon />
-						</ControlButton>
-					</Controls>
-				)}
+				<Controls style={{ color: '#000' }}>
+					<ControlButton onClick={exportFlow} title="export" disabled={isExporting}>
+						{isExporting ? <CircularProgress size={12} color="inherit" aria-label="Exporting" /> : <PrintIcon />}
+					</ControlButton>
+				</Controls>
 
 				{searchOpen && (
 					<Panel position="top-right" export-hide="true">
@@ -371,7 +369,7 @@ const ChFlow: React.FC<ChFlowProps> = ({
 	);
 };
 
-const ChFlowProvider: React.FC<ChFlowProps> = (props) => {
+const ChFlowProvider: React.FC<ChFlowProviderProps> = (props) => {
 	return (
 		<ReactFlowProvider>
 			<ChFlow {...props} />
