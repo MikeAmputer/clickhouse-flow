@@ -1,3 +1,4 @@
+import type { Rect } from '@xyflow/react';
 import { elementToSVG } from 'dom-to-svg';
 import jsPDF from 'jspdf';
 import { svg2pdf } from 'svg2pdf.js';
@@ -64,11 +65,29 @@ function inlineEdgeStyles(container: HTMLElement) {
 	});
 }
 
-export const exportReactFlow = async (width: number, height: number, dbConfigName: string, format: 'PDF' | 'SVG') => {
+export const exportReactFlow = async (
+	bounds: Rect,
+	padding: number,
+	dbConfigName: string,
+	format: 'PDF' | 'SVG',
+): Promise<void> => {
 	const containerQuery = '.react-flow';
 
 	const container = document.querySelector(containerQuery);
 	if (!container) throw new Error(`Could not find container with query: ${containerQuery}`);
+
+	const width: number = bounds.width + padding * 2;
+	const height: number = bounds.height + padding * 2;
+
+	const clone = container.cloneNode(true) as HTMLElement;
+
+	const viewport = clone.querySelector<HTMLElement>('.react-flow__viewport');
+	if (viewport) {
+		viewport.style.transform = `translate(${padding - bounds.x}px, ${padding - bounds.y}px) scale(1)`;
+	}
+
+	clone.classList.remove('ch-show-selection');
+	clone.querySelector('.react-flow__controls')?.remove();
 
 	const iframe = await createExportFrame(width, height);
 
@@ -83,8 +102,6 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 	const iframeStyle = iframeDocument.createElement('style');
 	iframeStyle.innerHTML = fetchCSS();
 	iframeDocument.head.append(iframeStyle);
-
-	const clone = container.cloneNode(true) as HTMLElement;
 
 	clone.querySelectorAll('[aria-live]').forEach((el) => el.remove());
 
@@ -185,7 +202,7 @@ async function createExportFrame(width: number, height: number): Promise<HTMLIFr
 	const iframe = document.createElement('iframe');
 	iframe.style.width = `${width}px`;
 	iframe.style.height = `${height}px`;
-	iframe.style.position = 'absolute';
+	iframe.style.position = 'fixed';
 	iframe.style.top = '150%';
 	iframe.style.left = '150%';
 	iframe.srcdoc = '<!DOCTYPE html><html style="height: 100%"><body style="height: 100%">';
