@@ -50,7 +50,11 @@ export type ChFlowProps = {
 	dbConfigName: string | null;
 };
 
-const ChFlow: React.FC<ChFlowProps> = ({
+export type ChFlowProviderProps = ChFlowProps & {
+	onLayoutReady: (dbConfigName: string) => void;
+};
+
+const ChFlow: React.FC<ChFlowProviderProps> = ({
 	tableNodes,
 	transitions,
 	joinTransitions,
@@ -59,6 +63,7 @@ const ChFlow: React.FC<ChFlowProps> = ({
 	distributedEdgeStyle,
 	appSettings,
 	dbConfigName,
+	onLayoutReady,
 }) => {
 	const calculateTableConnections = (tableName: string) => {
 		const inTables = transitions.filter(([_, target]) => target === tableName).length;
@@ -113,6 +118,12 @@ const ChFlow: React.FC<ChFlowProps> = ({
 	const reactFlowInstance = useReactFlow();
 	const nodesInitialized = useNodesInitialized({ includeHiddenNodes: false });
 
+	const reportLayoutReady = (): void => {
+		if (dbConfigName) {
+			onLayoutReady(dbConfigName);
+		}
+	};
+
 	useEffect(
 		() => {
 			if (nodesInitialized) {
@@ -134,9 +145,13 @@ const ChFlow: React.FC<ChFlowProps> = ({
 
 				reactFlowInstance.setEdges(calculateEdges(boxes));
 
-				if (appSettings?.canvasConfig.autoFitView) {
-					reactFlowInstance.fitView();
-				}
+				const fitted: Promise<boolean> = appSettings?.canvasConfig.autoFitView
+					? reactFlowInstance.fitView()
+					: Promise.resolve(false);
+
+				fitted.then(() => requestAnimationFrame(reportLayoutReady));
+			} else if (tableNodes.length === 0) {
+				reportLayoutReady();
 			}
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -371,7 +386,7 @@ const ChFlow: React.FC<ChFlowProps> = ({
 	);
 };
 
-const ChFlowProvider: React.FC<ChFlowProps> = (props) => {
+const ChFlowProvider: React.FC<ChFlowProviderProps> = (props) => {
 	return (
 		<ReactFlowProvider>
 			<ChFlow {...props} />

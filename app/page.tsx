@@ -4,6 +4,7 @@ import { useTransition, useState, useEffect } from 'react';
 import { Alert } from '@mui/material';
 import { ChTableNodeProps } from './components/ChTableNode';
 import DatabaseSelector from './components/DatabaseSelector';
+import LoadingOverlay from './components/LoadingOverlay';
 import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
 import { ChModel } from './classes/ChModel';
 import { formatRefreshStrategy } from './classes/ChRefresh';
@@ -34,6 +35,10 @@ export default function Home() {
 	const [currentDb, setCurrentDb] = useState<string>('no-db-selected');
 	const [requestedDb, setRequestedDb] = useState<string | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
+	const [laidOutDb, setLaidOutDb] = useState<string | null>(null);
+
+	const isLoading: boolean =
+		requestedDb !== null || (flowProps.dbConfigName !== null && flowProps.dbConfigName !== laidOutDb);
 
 	const [databases, setDatabases] = useState<string[]>([]);
 	const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
@@ -155,7 +160,7 @@ export default function Home() {
 	};
 
 	return (
-		<div style={{ height: '100vh' }}>
+		<div style={{ position: 'relative', height: '100vh' }}>
 			{appSettings && (
 				<>
 					<DatabaseSelector
@@ -174,7 +179,9 @@ export default function Home() {
 						</Alert>
 					)}
 
-					<ChFlowProvider key={currentDb} {...flowProps} />
+					<ChFlowProvider key={currentDb} {...flowProps} onLayoutReady={setLaidOutDb} />
+
+					{isLoading && <LoadingOverlay backgroundColor={appSettings.canvasConfig.backgroundColor} />}
 				</>
 			)}
 		</div>
