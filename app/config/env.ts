@@ -12,6 +12,7 @@ export const ENV = parseEnv(process.env, {
 	CHF_DB_CONFIG_NAME: z.string().nonempty().optional(),
 	CHF_DB_JOIN_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED']).optional(),
 	CHF_DB_DISTRIBUTED_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
+	CHF_DB_ENGINE_ARGUMENTS_STYLE: z.enum(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']).optional(),
 
 	CHF_EXPORT_FORMAT: z.enum(['PDF', 'SVG']).optional(),
 	CHF_EXPORT_PADDING: z.coerce.number().int().nonnegative().optional(),

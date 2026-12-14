@@ -98,6 +98,7 @@ export default function Home() {
 
 			const tableNodes = model.getTables<ChTableNodeProps>((entry) => {
 				const table = entry.table;
+				const engine = getEngineRepresentation(table.engine, table.engineFull, dbInfo.engineArgumentsStyle);
 
 				return {
 					table: {
@@ -105,7 +106,9 @@ export default function Home() {
 						presentationName: presentationDatabase
 							? trimNamePrefix(entry.fullName, `${presentationDatabase}.`)
 							: entry.fullName,
-						engine: getEngineRepresentation(table.engine, table.engineFull),
+						engine: engine.label,
+						engineArguments: engine.hiddenArguments,
+						engineRowArguments: engine.rowArguments,
 						hasOwnData: table.hasOwnData,
 						columns: entry.columns.map((column) => ({
 							position: column.position,

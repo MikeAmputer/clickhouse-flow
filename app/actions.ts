@@ -9,6 +9,7 @@ import {
 	MaterializedViewsConfig,
 	JoinEdgeStyle,
 	DistributedEdgeStyle,
+	EngineArgumentsStyle,
 } from '@/app/config';
 
 import { createClient } from '@/app/db';
@@ -27,6 +28,7 @@ export interface DatabaseInfo {
 	respectJoins: boolean;
 	joinEdgeStyle: JoinEdgeStyle;
 	distributedEdgeStyle: DistributedEdgeStyle;
+	engineArgumentsStyle: EngineArgumentsStyle;
 }
 
 export type DatabaseInfoResult = { ok: true; info: DatabaseInfo } | { ok: false; error: string };
@@ -59,6 +61,7 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 			respectJoins: databaseConfig.respectJoins,
 			joinEdgeStyle: databaseConfig.joinEdgeStyle,
 			distributedEdgeStyle: databaseConfig.distributedEdgeStyle,
+			engineArgumentsStyle: databaseConfig.engineArgumentsStyle,
 		};
 	} finally {
 		await client.close();

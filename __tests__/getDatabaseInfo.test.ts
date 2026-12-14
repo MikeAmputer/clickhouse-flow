@@ -16,6 +16,7 @@ const databaseConfig: DatabaseConfig = {
 	respectJoins: true,
 	joinEdgeStyle: 'COMMON',
 	distributedEdgeStyle: 'DOTTED',
+	engineArgumentsStyle: 'SHORTEN_LONG',
 };
 
 const close: jest.Mock = jest.fn();
@@ -47,6 +48,7 @@ describe('getDatabaseInfo', () => {
 				respectJoins: true,
 				joinEdgeStyle: 'COMMON',
 				distributedEdgeStyle: 'DOTTED',
+				engineArgumentsStyle: 'SHORTEN_LONG',
 			},
 		});
 		expect(close).toHaveBeenCalledTimes(1);

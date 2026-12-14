@@ -25,7 +25,10 @@ export interface DatabaseConfig {
 	respectJoins: boolean;
 	joinEdgeStyle: JoinEdgeStyle;
 	distributedEdgeStyle: DistributedEdgeStyle;
+	engineArgumentsStyle: EngineArgumentsStyle;
 }
+
+export type EngineArgumentsStyle = 'SHORTEN_LONG' | 'SHORTEN_ALL' | 'FULL' | 'ROWS';
 
 export type JoinEdgeStyle = 'NONE' | 'COMMON' | 'DASHED';
 
@@ -49,6 +52,7 @@ export interface MaterializedViewsConfig {
 
 const defaultJoinEdgeStyle: JoinEdgeStyle = 'DASHED';
 const defaultDistributedEdgeStyle: DistributedEdgeStyle = 'DOTTED';
+const defaultEngineArgumentsStyle: EngineArgumentsStyle = 'SHORTEN_LONG';
 
 const defaultConfig: ConfigFile = {
 	databaseConfigs: [],
@@ -112,6 +116,7 @@ function getDefaultDatabaseConfig(): {
 				respectJoins: true,
 				joinEdgeStyle: ENV.CHF_DB_JOIN_EDGE_STYLE ?? defaultJoinEdgeStyle,
 				distributedEdgeStyle: ENV.CHF_DB_DISTRIBUTED_EDGE_STYLE ?? defaultDistributedEdgeStyle,
+				engineArgumentsStyle: ENV.CHF_DB_ENGINE_ARGUMENTS_STYLE ?? defaultEngineArgumentsStyle,
 			},
 			configName: ENV.CHF_DB_CONFIG_NAME ?? name,
 		};
@@ -224,11 +229,12 @@ function fromRespectJoins(respectJoins: boolean | undefined): JoinEdgeStyle {
 	return respectJoins ? 'COMMON' : 'NONE';
 }
 
-function resolveEdgeSettings(config: ConfigFile): void {
+function resolveDisplaySettings(config: ConfigFile): void {
 	config.databaseConfigs.forEach(({ config: dbConfig }) => {
 		dbConfig.joinEdgeStyle ??= fromRespectJoins(dbConfig.respectJoins);
 		dbConfig.respectJoins = dbConfig.joinEdgeStyle !== 'NONE';
 		dbConfig.distributedEdgeStyle ??= defaultDistributedEdgeStyle;
+		dbConfig.engineArgumentsStyle ??= defaultEngineArgumentsStyle;
 	});
 }
 
@@ -278,7 +284,7 @@ export function getConfig(): ConfigFile {
 	removeBadlyShapedValues(config);
 	setupDbConfigs(config);
 	removeInvalidDbConfigs(config);
-	resolveEdgeSettings(config);
+	resolveDisplaySettings(config);
 	substituteEnv(config);
 
 	if (ENV.CHF_CACHE_CONFIG) {

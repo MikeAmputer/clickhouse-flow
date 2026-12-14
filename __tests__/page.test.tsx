@@ -23,6 +23,7 @@ const success: DatabaseInfoResult = {
 		respectJoins: true,
 		joinEdgeStyle: 'COMMON',
 		distributedEdgeStyle: 'DOTTED',
+		engineArgumentsStyle: 'SHORTEN_LONG',
 	},
 };
 

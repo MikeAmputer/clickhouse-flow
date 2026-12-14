@@ -60,13 +60,30 @@ const EvenEngineRowRightCell = styled(TableCell)(() => ({
 export type ChEngineRowProps = {
 	position: number;
 	name: string;
-	value: string;
+	value: string | string[];
 };
 
 const ChEngineRow: React.FC<ChEngineRowProps> = (props) => {
 	const isOdd = props.position % 2 === 1;
 	const EngineRowLeftCell = isOdd ? OddEngineRowLeftCell : EvenEngineRowLeftCell;
 	const EngineRowRightCell = isOdd ? OddEngineRowRightCell : EvenEngineRowRightCell;
+
+	if (Array.isArray(props.value)) {
+		return (
+			<EngineRow export-trim="true">
+				<EngineRowLeftCell export-trim="true" colSpan={2}>
+					<div style={{ whiteSpace: 'nowrap' }}>
+						<div>{props.name}</div>
+						<div style={{ fontSize: 14, color: '#000', paddingLeft: 16 }}>
+							{props.value.map((line, index) => (
+								<div key={index}>{line}</div>
+							))}
+						</div>
+					</div>
+				</EngineRowLeftCell>
+			</EngineRow>
+		);
+	}
 
 	return (
 		<EngineRow export-trim="true">

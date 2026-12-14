@@ -21,6 +21,7 @@ const makeEntry = (name: string): ConfigFile['databaseConfigs'][number] => ({
 		respectJoins: false,
 		joinEdgeStyle: 'NONE',
 		distributedEdgeStyle: 'DOTTED',
+		engineArgumentsStyle: 'SHORTEN_LONG',
 	},
 });
 
@@ -79,6 +80,7 @@ describe('database configs from env and file', () => {
 			respectJoins: true,
 			joinEdgeStyle: 'DASHED',
 			distributedEdgeStyle: 'DOTTED',
+			engineArgumentsStyle: 'SHORTEN_LONG',
 		});
 	});
 
@@ -289,6 +291,28 @@ describe('distributed edge style', () => {
 
 	test.each(['NONE', 'COMMON', 'DASHED', 'DOTTED'])('CHF_DB_DISTRIBUTED_EDGE_STYLE %s applies', (style) => {
 		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_DISTRIBUTED_EDGE_STYLE: style });
+
+		expect(styleOf(config)).toBe(style);
+	});
+});
+
+describe('engine arguments style', () => {
+	const styleOf = (config: ConfigModule): DatabaseConfig['engineArgumentsStyle'] | undefined =>
+		config.getDatabaseConfigs().get('db')?.engineArgumentsStyle;
+
+	test('shortens long arguments unless a file database sets it', () => {
+		const { connectionSettings, targetDatabases } = makeEntry('db').config;
+		const entry = (settings: Record<string, unknown>): unknown => ({
+			name: 'db',
+			config: { connectionSettings, targetDatabases, ...settings },
+		});
+
+		expect(styleOf(loadEntries([entry({})], {}))).toBe('SHORTEN_LONG');
+		expect(styleOf(loadEntries([entry({ engineArgumentsStyle: 'ROWS' })], {}))).toBe('ROWS');
+	});
+
+	test.each(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS'])('CHF_DB_ENGINE_ARGUMENTS_STYLE %s applies', (style) => {
+		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_ENGINE_ARGUMENTS_STYLE: style });
 
 		expect(styleOf(config)).toBe(style);
 	});
