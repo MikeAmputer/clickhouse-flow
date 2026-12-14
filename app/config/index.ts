@@ -112,6 +112,15 @@ function getDefaultDatabaseConfig(): {
 		};
 	}
 
+	const required = { CHF_DB_URL: url, CHF_DB_USERNAME: username, CHF_DB_NAME: name };
+	const missing: string[] = Object.entries(required)
+		.filter(([, value]) => !value)
+		.map(([key]) => key);
+
+	if (missing.length < Object.keys(required).length) {
+		console.error(`Skipping database config from environment variables: missing ${missing.join(', ')}.`);
+	}
+
 	return null;
 }
 

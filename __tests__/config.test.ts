@@ -95,6 +95,42 @@ describe('database configs from env and file', () => {
 	});
 });
 
+describe('incomplete env database', () => {
+	let consoleError: jest.SpyInstance;
+
+	beforeEach(() => {
+		consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleError.mockRestore();
+	});
+
+	test.each([
+		[['CHF_DB_URL'], 'CHF_DB_URL'],
+		[['CHF_DB_USERNAME'], 'CHF_DB_USERNAME'],
+		[['CHF_DB_NAME'], 'CHF_DB_NAME'],
+		[['CHF_DB_USERNAME', 'CHF_DB_NAME'], 'CHF_DB_USERNAME, CHF_DB_NAME'],
+	])('without %j it is skipped and logged', (removed, missing) => {
+		const env = envDatabase('from_env');
+		removed.forEach((key) => delete env[key]);
+
+		const config = loadConfig(['ok'], env);
+
+		expect(namesOf(config)).toEqual(['ok']);
+		expect(consoleError).toHaveBeenCalledWith(
+			`Skipping database config from environment variables: missing ${missing}.`,
+		);
+	});
+
+	test('nothing is logged when no env database is set', () => {
+		const config = loadConfig(['ok'], {});
+
+		expect(namesOf(config)).toEqual(['ok']);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+});
+
 describe('invalid database configs', () => {
 	const valid = makeEntry('db').config;
 	const { url, username, password } = valid.connectionSettings;
