@@ -86,6 +86,8 @@ export const exportReactFlow = async (width: number, height: number, dbConfigNam
 
 	const clone = container.cloneNode(true) as HTMLElement;
 
+	clone.querySelectorAll('[aria-live]').forEach((el) => el.remove());
+
 	const elementsToHide = clone.querySelectorAll('[export-hide="true"]');
 	elementsToHide.forEach((el) => {
 		const htmlEl = el as HTMLElement;
