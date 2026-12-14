@@ -7,6 +7,7 @@ import DatabaseSelector from './components/DatabaseSelector';
 import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
 import { ChModel } from './classes/ChModel';
 import { formatRefreshStrategy } from './classes/ChRefresh';
+import { getEngineRepresentation } from './utils/engine';
 
 import {
 	getDatabaseInfo,
@@ -170,9 +171,4 @@ function trimNamePrefix(input: string, prefix: string): string {
 		return input.slice(prefix.length);
 	}
 	return input;
-}
-
-function getEngineRepresentation(engine: string, engineFull: string): string {
-	const match = engineFull.match(/^(\w+\s*\([^)]*\))/);
-	return match ? match[0] : engine;
 }
