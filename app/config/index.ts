@@ -18,7 +18,7 @@ export interface DatabaseConfigEntry {
 export interface DatabaseConfig {
 	connectionSettings: ChConnectionSettings;
 	targetDatabases: string[];
-	presentationDatabase: string;
+	presentationDatabase?: string;
 	/**
 	 * @deprecated Use `joinEdgeStyle`, which overwrites this value when present.
 	 */
@@ -63,6 +63,10 @@ const defaultConfig: ConfigFile = {
 	},
 };
 
+function isObject(value: unknown): boolean {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function loadConfigFile(): ConfigFile | null {
 	const configPath: string =
 		ENV.NODE_ENV !== 'production' ? path.resolve('./app/config/dev-config.json') : ENV.CHF_CONFIG_PATH;
@@ -70,7 +74,18 @@ function loadConfigFile(): ConfigFile | null {
 	try {
 		if (fs.existsSync(configPath)) {
 			const raw = fs.readFileSync(configPath, 'utf-8').trim();
-			return raw ? (JSON.parse(raw) as ConfigFile) : null;
+			if (!raw) {
+				return null;
+			}
+
+			const parsed: unknown = JSON.parse(raw);
+
+			if (!isObject(parsed)) {
+				console.error(`Ignoring config file ${configPath}: expected a JSON object.`);
+				return null;
+			}
+
+			return parsed as ConfigFile;
 		}
 	} catch (err) {
 		console.error(`Error loading config from ${configPath}:`, err);
@@ -97,12 +112,46 @@ function getDefaultDatabaseConfig(): {
 		};
 	}
 
+	const required = { CHF_DB_URL: url, CHF_DB_USERNAME: username, CHF_DB_NAME: name };
+	const missing: string[] = Object.entries(required)
+		.filter(([, value]) => !value)
+		.map(([key]) => key);
+
+	if (missing.length < Object.keys(required).length) {
+		console.error(`Skipping database config from environment variables: missing ${missing.join(', ')}.`);
+	}
+
 	return null;
 }
 
-function setupDbConfigs(config: ConfigFile): void {
+function removeBadlyShapedValues(config: ConfigFile): void {
 	config.databaseConfigs ??= [];
 
+	if (!Array.isArray(config.databaseConfigs)) {
+		console.error('Ignoring databaseConfigs: expected an array.');
+		config.databaseConfigs = [];
+	}
+
+	config.databaseConfigs = config.databaseConfigs.filter((entry, index) => {
+		if (!isObject(entry)) {
+			console.error(`Skipping database config at index ${index}: expected an object.`);
+			return false;
+		}
+
+		return true;
+	});
+
+	const sections = ['exportConfig', 'canvasConfig', 'materializedViewsConfig'] as const;
+
+	sections.forEach((section) => {
+		if (config[section] != null && !isObject(config[section])) {
+			console.error(`Ignoring ${section}: expected an object.`);
+			delete (config as Partial<ConfigFile>)[section];
+		}
+	});
+}
+
+function setupDbConfigs(config: ConfigFile): void {
 	const defaultDbConfig = getDefaultDatabaseConfig();
 
 	if (defaultDbConfig) {
@@ -115,9 +164,51 @@ function setupDbConfigs(config: ConfigFile): void {
 			defaultEntry,
 			...config.databaseConfigs.filter((entry) => entry.name !== defaultEntry.name),
 		];
-
-		// TODO: default values for db configs missing properties
 	}
+}
+
+function findDbConfigProblems(entry: DatabaseConfigEntry): string[] {
+	const connectionSettings: ChConnectionSettings | undefined = entry.config?.connectionSettings;
+	const targetDatabases: string[] | undefined = entry.config?.targetDatabases;
+	const problems: string[] = [];
+
+	if (!entry.name) {
+		problems.push('name is empty');
+	}
+
+	if (!connectionSettings?.url) {
+		problems.push('connectionSettings.url is empty');
+	}
+
+	if (connectionSettings?.username === '') {
+		problems.push('connectionSettings.username is empty');
+	}
+
+	if (!Array.isArray(targetDatabases) || targetDatabases.length === 0) {
+		problems.push('targetDatabases is empty');
+	}
+
+	return problems;
+}
+
+function removeInvalidDbConfigs(config: ConfigFile): void {
+	const usedNames: Set<string> = new Set();
+
+	config.databaseConfigs = config.databaseConfigs.filter((entry) => {
+		const problems = findDbConfigProblems(entry);
+
+		if (usedNames.has(entry.name)) {
+			problems.push('name is already used');
+		}
+
+		if (problems.length > 0) {
+			console.error(`Skipping database config "${entry.name ?? ''}": ${problems.join(', ')}.`);
+			return false;
+		}
+
+		usedNames.add(entry.name);
+		return true;
+	});
 }
 
 function fromRespectJoins(respectJoins: boolean | undefined): JoinEdgeStyle {
@@ -178,7 +269,9 @@ export function getConfig(): ConfigFile {
 
 	const config = loadConfigFile() ?? structuredClone(defaultConfig);
 
+	removeBadlyShapedValues(config);
 	setupDbConfigs(config);
+	removeInvalidDbConfigs(config);
 	resolveJoinSettings(config);
 	substituteEnv(config);
 

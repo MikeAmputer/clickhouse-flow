@@ -92,7 +92,9 @@ export default function Home() {
 				return {
 					table: {
 						fullName: entry.fullName,
-						presentationName: trimNamePrefix(entry.fullName, `${presentationDatabase}.`),
+						presentationName: presentationDatabase
+							? trimNamePrefix(entry.fullName, `${presentationDatabase}.`)
+							: entry.fullName,
 						engine: getEngineRepresentation(table.engine, table.engineFull),
 						hasOwnData: table.hasOwnData,
 						columns: entry.columns.map((column) => ({

@@ -1,3 +1,6 @@
+/**
+ * @jest-environment node
+ */
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -20,8 +23,8 @@ const makeEntry = (name: string): ConfigFile['databaseConfigs'][number] => ({
 	},
 });
 
-const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigModule => {
-	fs.writeFileSync(configPath, JSON.stringify({ databaseConfigs: entries }));
+const loadFile = (content: unknown, env: Record<string, string>): ConfigModule => {
+	fs.writeFileSync(configPath, JSON.stringify(content));
 
 	process.env = { ...originalEnv, NODE_ENV: 'production', CHF_CONFIG_PATH: configPath, ...env };
 
@@ -30,11 +33,15 @@ const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigMod
 	return jest.requireActual<ConfigModule>('../app/config');
 };
 
+const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigModule =>
+	loadFile({ databaseConfigs: entries }, env);
+
 const loadConfig = (names: string[], env: Record<string, string>): ConfigModule =>
 	loadEntries(names.map(makeEntry), env);
 
 const loadJoinSettings = (settings: Record<string, unknown>): Partial<DatabaseConfig> => {
-	const config = loadEntries([{ name: 'db', config: settings }], {});
+	const { connectionSettings, targetDatabases } = makeEntry('db').config;
+	const config = loadEntries([{ name: 'db', config: { connectionSettings, targetDatabases, ...settings } }], {});
 	const { respectJoins, joinEdgeStyle } = config.getDatabaseConfigs().get('db') as DatabaseConfig;
 
 	return { respectJoins, joinEdgeStyle };
@@ -86,6 +93,158 @@ describe('database configs from env and file', () => {
 
 		expect(namesOf(config)).toEqual(['first', 'second']);
 	});
+});
+
+describe('incomplete env database', () => {
+	let consoleError: jest.SpyInstance;
+
+	beforeEach(() => {
+		consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleError.mockRestore();
+	});
+
+	test.each([
+		[['CHF_DB_URL'], 'CHF_DB_URL'],
+		[['CHF_DB_USERNAME'], 'CHF_DB_USERNAME'],
+		[['CHF_DB_NAME'], 'CHF_DB_NAME'],
+		[['CHF_DB_USERNAME', 'CHF_DB_NAME'], 'CHF_DB_USERNAME, CHF_DB_NAME'],
+	])('without %j it is skipped and logged', (removed, missing) => {
+		const env = envDatabase('from_env');
+		removed.forEach((key) => delete env[key]);
+
+		const config = loadConfig(['ok'], env);
+
+		expect(namesOf(config)).toEqual(['ok']);
+		expect(consoleError).toHaveBeenCalledWith(
+			`Skipping database config from environment variables: missing ${missing}.`,
+		);
+	});
+
+	test('nothing is logged when no env database is set', () => {
+		const config = loadConfig(['ok'], {});
+
+		expect(namesOf(config)).toEqual(['ok']);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+});
+
+describe('invalid database configs', () => {
+	const valid = makeEntry('db').config;
+	const { url, username, password } = valid.connectionSettings;
+
+	let consoleError: jest.SpyInstance;
+
+	beforeEach(() => {
+		consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleError.mockRestore();
+	});
+
+	test.each([
+		['no config', undefined, 'connectionSettings.url is empty, targetDatabases is empty'],
+		['no connectionSettings', { ...valid, connectionSettings: undefined }, 'connectionSettings.url is empty'],
+		[
+			'an empty url',
+			{ ...valid, connectionSettings: { url: '', username, password } },
+			'connectionSettings.url is empty',
+		],
+		[
+			'an empty username',
+			{ ...valid, connectionSettings: { url, username: '', password } },
+			'connectionSettings.username is empty',
+		],
+		['no targetDatabases', { ...valid, targetDatabases: undefined }, 'targetDatabases is empty'],
+		['empty targetDatabases', { ...valid, targetDatabases: [] }, 'targetDatabases is empty'],
+		['targetDatabases as a string', { ...valid, targetDatabases: 'db' }, 'targetDatabases is empty'],
+	])('an entry with %s is skipped and logged', (_, config, problems) => {
+		const loaded = loadEntries([{ name: 'broken', config }, makeEntry('ok')], {});
+
+		expect(namesOf(loaded)).toEqual(['ok']);
+		expect(consoleError).toHaveBeenCalledWith(`Skipping database config "broken": ${problems}.`);
+	});
+
+	test('an entry without a name is skipped and logged', () => {
+		const loaded = loadEntries([{ config: valid }], {});
+
+		expect(namesOf(loaded)).toEqual([]);
+		expect(consoleError).toHaveBeenCalledWith('Skipping database config "": name is empty.');
+	});
+
+	test('only the first entry with a name is kept', () => {
+		const second = { ...valid, targetDatabases: ['other'] };
+		const loaded = loadEntries([makeEntry('db'), { name: 'db', config: second }], {});
+
+		expect(namesOf(loaded)).toEqual(['db']);
+		expect(loaded.getDatabaseConfigs().get('db')?.targetDatabases).toEqual(['db']);
+		expect(consoleError).toHaveBeenCalledWith('Skipping database config "db": name is already used.');
+	});
+
+	test('a skipped entry does not take its name', () => {
+		const broken = { ...valid, targetDatabases: [] };
+		const loaded = loadEntries([{ name: 'db', config: broken }, makeEntry('db')], {});
+
+		expect(namesOf(loaded)).toEqual(['db']);
+		expect(consoleError).toHaveBeenCalledTimes(1);
+	});
+
+	test.each([
+		['an empty password', { url, username, password: '' }],
+		['no username', { url, password }],
+	])('an entry with %s is kept', (_, connectionSettings) => {
+		const loaded = loadEntries([{ name: 'db', config: { ...valid, connectionSettings } }], {});
+
+		expect(namesOf(loaded)).toEqual(['db']);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+});
+
+describe('badly shaped config files', () => {
+	let consoleError: jest.SpyInstance;
+
+	beforeEach(() => {
+		consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleError.mockRestore();
+	});
+
+	test.each([null, [], 'text', 5])('a file containing %j is ignored and logged', (content) => {
+		const config = loadFile(content, envDatabase('from_env'));
+
+		expect(namesOf(config)).toEqual(['from_env']);
+		expect(consoleError).toHaveBeenCalledWith(`Ignoring config file ${configPath}: expected a JSON object.`);
+	});
+
+	test.each([{}, 'text', 5])('databaseConfigs set to %j is ignored and logged', (databaseConfigs) => {
+		const config = loadFile({ databaseConfigs }, envDatabase('from_env'));
+
+		expect(namesOf(config)).toEqual(['from_env']);
+		expect(consoleError).toHaveBeenCalledWith('Ignoring databaseConfigs: expected an array.');
+	});
+
+	test.each([null, [], 'text', 5])('a database config of %j is skipped and logged', (entry) => {
+		const config = loadEntries([entry, makeEntry('ok')], envDatabase('from_env'));
+
+		expect(namesOf(config)).toEqual(['from_env', 'ok']);
+		expect(consoleError).toHaveBeenCalledWith('Skipping database config at index 0: expected an object.');
+	});
+
+	test.each(['exportConfig', 'canvasConfig', 'materializedViewsConfig'] as const)(
+		'a %s that is not an object is replaced by the defaults',
+		(section) => {
+			const defaults = loadFile({}, {}).getConfig()[section];
+			const config = loadFile({ [section]: 'text' }, {});
+
+			expect(config.getConfig()[section]).toEqual(defaults);
+			expect(consoleError).toHaveBeenCalledWith(`Ignoring ${section}: expected an object.`);
+		},
+	);
 });
 
 describe('join settings', () => {
