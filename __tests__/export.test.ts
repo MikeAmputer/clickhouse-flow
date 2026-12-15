@@ -1,5 +1,5 @@
 import { elementToSVG } from 'dom-to-svg';
-import { exportReactFlow } from '@/app/utils/export';
+import { exportReactFlow, type ExportScope } from '@/app/utils/export';
 
 jest.mock('dom-to-svg', () => ({ elementToSVG: jest.fn() }));
 jest.mock('jspdf', () => jest.fn());
@@ -17,7 +17,21 @@ const canvas: string = `
 	</div>
 `;
 
-async function exportedCopy(): Promise<Element> {
+const graph: string = `
+	<div class="react-flow">
+		<div class="react-flow__viewport"></div>
+		<div class="react-flow__node" data-id="a"></div>
+		<div class="react-flow__node" data-id="b"></div>
+		<div class="react-flow__node" data-id="c"></div>
+		<div class="react-flow__edges">
+			<svg class="react-flow__marker"></svg>
+			<svg><g class="react-flow__edge" data-id="a-b"></g></svg>
+			<svg><g class="react-flow__edge" data-id="b-c"></g></svg>
+		</div>
+	</div>
+`;
+
+async function exportedCopy(scope?: ExportScope): Promise<Element> {
 	let copy: Element | null = null;
 
 	jest.mocked(elementToSVG).mockImplementation((element) => {
@@ -26,7 +40,7 @@ async function exportedCopy(): Promise<Element> {
 		return document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg') as XMLDocument;
 	});
 
-	await exportReactFlow({ x: -30, y: -40, width: 100, height: 100 }, 20, 'db', 'SVG');
+	await exportReactFlow({ x: -30, y: -40, width: 100, height: 100 }, 20, 'db', 'SVG', scope);
 
 	return copy as unknown as Element;
 }
@@ -87,5 +101,45 @@ describe('exportReactFlow', () => {
 
 		expect(copy.querySelector('#data')?.getAttribute('marker-end')).toBe('url(#arrow-closed)');
 		expect(copy.querySelector('#distributed')?.hasAttribute('marker-end')).toBe(false);
+	});
+
+	it('exports only the requested nodes and the edges between them', async () => {
+		document.body.innerHTML = graph;
+
+		const copy = await exportedCopy({ nodeIds: new Set(['a', 'b']), edgeIds: new Set(['a-b']) });
+
+		expect([...copy.querySelectorAll('.react-flow__node')].map((node) => node.getAttribute('data-id'))).toEqual([
+			'a',
+			'b',
+		]);
+		expect([...copy.querySelectorAll('.react-flow__edge')].map((edge) => edge.getAttribute('data-id'))).toEqual([
+			'a-b',
+		]);
+		expect(document.querySelectorAll('.react-flow__node')).toHaveLength(3);
+		expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(2);
+	});
+
+	it('exports everything when no scope is given', async () => {
+		document.body.innerHTML = graph;
+
+		const copy = await exportedCopy();
+
+		expect(copy.querySelectorAll('.react-flow__node')).toHaveLength(3);
+		expect(copy.querySelectorAll('.react-flow__edge')).toHaveLength(2);
+	});
+
+	it('stretches each edge box over the exported area so edges far from the origin are not clipped', async () => {
+		document.body.innerHTML = graph;
+
+		const copy = await exportedCopy();
+		const [marker, first, second] = [...copy.querySelectorAll<SVGSVGElement>('.react-flow__edges > svg')];
+
+		expect(first.getAttribute('viewBox')).toBe('-50 -60 140 140');
+		expect(first.style.left).toBe('-50px');
+		expect(first.style.top).toBe('-60px');
+		expect(first.style.width).toBe('140px');
+		expect(first.style.height).toBe('140px');
+		expect(second.getAttribute('viewBox')).toBe('-50 -60 140 140');
+		expect(marker.hasAttribute('viewBox')).toBe(false);
 	});
 });

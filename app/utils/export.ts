@@ -65,11 +65,41 @@ function inlineEdgeStyles(container: HTMLElement) {
 	});
 }
 
+export type ExportScope = {
+	nodeIds: ReadonlySet<string>;
+	edgeIds: ReadonlySet<string>;
+};
+
+export function keepOnly(container: Element, scope: ExportScope): void {
+	container.querySelectorAll('.react-flow__node').forEach((node) => {
+		if (!scope.nodeIds.has(node.getAttribute('data-id') ?? '')) {
+			node.remove();
+		}
+	});
+
+	container.querySelectorAll('.react-flow__edge').forEach((edge) => {
+		if (!scope.edgeIds.has(edge.getAttribute('data-id') ?? '')) {
+			edge.remove();
+		}
+	});
+}
+
+export function spreadEdgeBoxes(container: Element, area: Rect): void {
+	container.querySelectorAll<SVGSVGElement>('.react-flow__edges > svg:not(.react-flow__marker)').forEach((svg) => {
+		svg.setAttribute('viewBox', `${area.x} ${area.y} ${area.width} ${area.height}`);
+		svg.style.left = `${area.x}px`;
+		svg.style.top = `${area.y}px`;
+		svg.style.width = `${area.width}px`;
+		svg.style.height = `${area.height}px`;
+	});
+}
+
 export const exportReactFlow = async (
 	bounds: Rect,
 	padding: number,
 	dbConfigName: string,
 	format: 'PDF' | 'SVG',
+	scope?: ExportScope,
 ): Promise<void> => {
 	const containerQuery = '.react-flow';
 
@@ -88,6 +118,12 @@ export const exportReactFlow = async (
 
 	clone.classList.remove('ch-show-selection');
 	clone.querySelector('.react-flow__controls')?.remove();
+
+	if (scope) {
+		keepOnly(clone, scope);
+	}
+
+	spreadEdgeBoxes(clone, { x: bounds.x - padding, y: bounds.y - padding, width, height });
 
 	const iframe = await createExportFrame(width, height);
 
