@@ -9,6 +9,7 @@ import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
 import { ChModel } from './classes/ChModel';
 import { formatRefreshStrategy } from './classes/ChRefresh';
 import { getEngineRepresentation, stripOuterParentheses } from './utils/engine';
+import { suppressNativeContextMenu } from './utils/contextMenu';
 
 import {
 	getDatabaseInfo,
@@ -42,6 +43,12 @@ export default function Home() {
 
 	const [databases, setDatabases] = useState<string[]>([]);
 	const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+
+	useEffect(() => {
+		document.addEventListener('contextmenu', suppressNativeContextMenu);
+
+		return () => document.removeEventListener('contextmenu', suppressNativeContextMenu);
+	}, []);
 
 	useEffect(() => {
 		(async () => {
