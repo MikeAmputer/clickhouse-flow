@@ -6,7 +6,10 @@ import { statsEdgeStyle } from './ChStatsEdge';
 import { formatTableStats } from '../utils/tableStats';
 import type { EdgeBox } from '../utils/floatingEdge';
 import { findFreeSpot, type BoxSize } from '../utils/freeSpot';
-import { exportReactFlow } from '../utils/export';
+import { exportReactFlow, type ExportScope } from '../utils/export';
+import { flowMenuActions, type ExportFormat, type MenuHandlers } from '../utils/flowMenu';
+import { findBoxAt, type IdBox } from '../utils/hitTest';
+import ChContextMenu, { type ContextMenuState } from './ChContextMenu';
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
 import type { DistributedEdgeStyle } from '../config';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
@@ -24,8 +27,6 @@ import {
 	useNodesState,
 	useEdgesState,
 	useReactFlow,
-	Controls,
-	ControlButton,
 	Panel,
 	useNodesInitialized,
 	MarkerType,
@@ -33,10 +34,7 @@ import {
 
 import '@xyflow/react/dist/style.css';
 
-import PrintIcon from '@mui/icons-material/Print';
-import BarChartIcon from '@mui/icons-material/BarChart';
-import { CircularProgress, ListItemIcon, ListItemText, Menu, MenuItem } from '@mui/material';
-import type { SxProps, Theme } from '@mui/material/styles';
+import { CircularProgress, Stack } from '@mui/material';
 
 const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 
@@ -49,46 +47,11 @@ const distributedStrokes: Record<DistributedEdgeStyle, CSSProperties> = {
 	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round', strokeWidth: 2 },
 };
 
-type TableMenu = {
-	x: number;
-	y: number;
-	tableId: string;
-};
+const keepNodesReachable = (): void => {};
 
-const tableMenuSx: SxProps<Theme> = {
-	'& .MuiPaper-root': {
-		minWidth: 190,
-		marginTop: '4px',
-		borderRadius: '10px',
-		border: '1px solid rgba(0, 0, 0, 0.08)',
-		boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08)',
-	},
-	'& .MuiList-root': {
-		padding: '4px',
-	},
-	'& .MuiMenuItem-root': {
-		minHeight: 30,
-		padding: '4px 10px',
-		borderRadius: '6px',
-		fontSize: 13.5,
-		gap: '10px',
-		'&:hover, &.Mui-focusVisible': {
-			backgroundColor: 'rgba(25, 118, 210, 0.08)',
-		},
-	},
-	'& .MuiListItemIcon-root': {
-		minWidth: 0,
-		color: '#455a64',
-	},
-	'& .MuiListItemIcon-root .MuiSvgIcon-root': {
-		fontSize: 18,
-	},
-	'& .MuiListItemText-primary': {
-		fontSize: 13.5,
-	},
-};
+const statsNodePrefix = 'stats:';
 
-const statsNodeId = (tableId: string): string => `stats:${tableId}`;
+const statsNodeId = (tableId: string): string => `${statsNodePrefix}${tableId}`;
 
 const statsEdgeId = (tableId: string): string => `stats-edge:${tableId}`;
 
@@ -223,6 +186,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	);
 
 	const [isExporting, setIsExporting] = useState<boolean>(false);
+	const [locked, setLocked] = useState<boolean>(false);
 
 	const [searchOpen, setSearchOpen] = useState<boolean>(false);
 	const [searchQuery, setSearchQuery] = useState<string>('');
@@ -359,14 +323,54 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		return () => window.removeEventListener('keydown', onKeyDown, true);
 	}, [reactFlowInstance, closeSearch]);
 
-	const [tableMenu, setTableMenu] = useState<TableMenu | null>(null);
+	const [menu, setMenu] = useState<ContextMenuState | null>(null);
 
-	const openTableMenu = (event: MouseEvent, node: Node): void => {
+	const statsTableIds = useMemo<ReadonlySet<string>>(
+		() => new Set(tableNodes.filter((node) => node.table.hasStats).map((node) => node.table.fullName)),
+		[tableNodes],
+	);
+
+	const openMenu = (event: MouseEvent | globalThis.MouseEvent, nodeId: string | null): void => {
 		event.preventDefault();
 
-		if (node.type === 'ch-table' && findStatsTable(node.id)) {
-			setTableMenu({ x: event.clientX, y: event.clientY, tableId: node.id });
-		}
+		setMenu({
+			x: event.clientX,
+			y: event.clientY,
+			context: {
+				nodeId,
+				tableId: nodeId != null && reactFlowInstance.getNode(nodeId)?.type === 'ch-table' ? nodeId : null,
+				statsOfTableId:
+					nodeId != null && reactFlowInstance.getNode(nodeId)?.type === 'ch-stats'
+						? nodeId.slice(statsNodePrefix.length)
+						: null,
+				selectedStatsOf: reactFlowInstance
+					.getNodes()
+					.filter((node) => node.selected && node.type === 'ch-stats')
+					.map((node) => node.id.slice(statsNodePrefix.length)),
+				selectedIds: reactFlowInstance
+					.getNodes()
+					.filter((node) => node.selected)
+					.map((node) => node.id),
+				statsTableIds,
+				locked,
+			},
+		});
+	};
+
+	const openNodeMenu = (event: MouseEvent, node: Node): void => openMenu(event, node.id);
+
+	const openSelectionMenu = (event: MouseEvent): void => {
+		const point = reactFlowInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+
+		const boxes: IdBox[] = reactFlowInstance.getNodes().map((node) => ({
+			id: node.id,
+			x: node.position.x,
+			y: node.position.y,
+			width: node.measured?.width ?? 250,
+			height: node.measured?.height ?? 100,
+		}));
+
+		openMenu(event, findBoxAt(boxes, point));
 	};
 
 	const findStatsTable = (tableId: string): ChTableProps | undefined =>
@@ -452,10 +456,24 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			});
 	};
 
-	const exportFlow = async (): Promise<void> => {
-		if (!dbConfigName || !appSettings) {
+	const exportFlow = async (format: ExportFormat, nodeIds?: string[]): Promise<void> => {
+		if (!dbConfigName || !appSettings || isExporting) {
 			return;
 		}
+
+		const scopeIds: ReadonlySet<string> | null = nodeIds ? new Set(nodeIds) : null;
+
+		const scope: ExportScope | undefined = scopeIds
+			? {
+					nodeIds: scopeIds,
+					edgeIds: new Set(
+						reactFlowInstance
+							.getEdges()
+							.filter((edge) => scopeIds.has(edge.source) && scopeIds.has(edge.target))
+							.map((edge) => edge.id),
+					),
+				}
+			: undefined;
 
 		setIsExporting(true);
 
@@ -465,10 +483,11 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			flushSync(() => setSearchSuspended(true));
 
 			const exported: Promise<void> = exportReactFlow(
-				reactFlowInstance.getNodesBounds(nodes),
+				reactFlowInstance.getNodesBounds(scopeIds ? nodes.filter((node) => scopeIds.has(node.id)) : nodes),
 				appSettings.exportConfig.padding,
 				dbConfigName,
-				appSettings.exportConfig.format,
+				format,
+				scope,
 			);
 
 			flushSync(() => setSearchSuspended(false));
@@ -477,6 +496,25 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		} finally {
 			setIsExporting(false);
 		}
+	};
+
+	const menuHandlers: MenuHandlers = {
+		showStats: (tableIds) => tableIds.forEach(showStats),
+		fitView: () => {
+			reactFlowInstance.fitView({ duration: 300 });
+		},
+		toggleLock: () => {
+			if (!locked) {
+				reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+			}
+
+			setLocked(!locked);
+		},
+		closeStats: (tableIds) =>
+			reactFlowInstance.deleteElements({ nodes: tableIds.map((id) => ({ id: statsNodeId(id) })) }),
+		exportDiagram: (format, nodeIds) => {
+			exportFlow(format, nodeIds);
+		},
 	};
 
 	return appSettings ? (
@@ -492,19 +530,28 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				onEdgesChange={onEdgesChange}
 				nodeTypes={nodeTypes}
 				edgeTypes={edgeTypes}
-				onNodeContextMenu={openTableMenu}
+				onNodeClick={keepNodesReachable}
+				onNodeContextMenu={openNodeMenu}
+				onSelectionContextMenu={openSelectionMenu}
+				onPaneContextMenu={(event) => openMenu(event, null)}
 				onNodesDelete={removeStatsOfDeletedTables}
 				minZoom={0.1}
 				maxZoom={1}
 				proOptions={{ hideAttribution: true }}
 				snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
 				snapToGrid={appSettings.canvasConfig.snapToGrid}
+				nodesDraggable={!locked}
+				nodesConnectable={!locked}
+				elementsSelectable={!locked}
 			>
-				<Controls style={{ color: '#000' }}>
-					<ControlButton onClick={exportFlow} title="export" disabled={isExporting}>
-						{isExporting ? <CircularProgress size={12} color="inherit" aria-label="Exporting" /> : <PrintIcon />}
-					</ControlButton>
-				</Controls>
+				{isExporting && (
+					<Panel position="bottom-left" export-hide="true">
+						<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
+							<CircularProgress size={14} color="inherit" aria-label="Exporting" />
+							<span>Exporting…</span>
+						</Stack>
+					</Panel>
+				)}
 
 				{searchOpen && (
 					<Panel position="top-right" export-hide="true">
@@ -522,36 +569,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				)}
 			</ReactFlow>
 
-			<Menu
-				open={tableMenu != null}
-				onClose={() => setTableMenu(null)}
-				anchorReference="anchorPosition"
-				anchorPosition={tableMenu ? { top: tableMenu.y, left: tableMenu.x } : undefined}
-				sx={tableMenuSx}
-				slotProps={{
-					root: {
-						onContextMenu: (event: MouseEvent) => {
-							event.preventDefault();
-							setTableMenu(null);
-						},
-					},
-				}}
-			>
-				<MenuItem
-					onClick={() => {
-						if (tableMenu) {
-							showStats(tableMenu.tableId);
-						}
-
-						setTableMenu(null);
-					}}
-				>
-					<ListItemIcon>
-						<BarChartIcon fontSize="small" />
-					</ListItemIcon>
-					<ListItemText>Show stats</ListItemText>
-				</MenuItem>
-			</Menu>
+			<ChContextMenu state={menu} actions={flowMenuActions} handlers={menuHandlers} onClose={() => setMenu(null)} />
 		</SearchContext.Provider>
 	) : (
 		<></>
