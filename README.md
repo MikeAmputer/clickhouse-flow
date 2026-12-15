@@ -23,7 +23,7 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 
 ## Actions
 
-- Right-click a table and choose `Show stats` to open a temporary stats node next to it. It can be dragged around and closed. Times are in UTC; hover one to see it in your browser time zone.
+- Most actions live in the right-click context menu. Its entries differ depending on what you click (the background, a table or a stats node) and on what is selected. Among them are `Show stats`, which opens a temporary stats node next to a table (times are in UTC, hover one to see it in your browser time zone), `Export as` / `Export selected as` (PDF or SVG), `Fit view` and `Lock layout`. See the [wiki](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage) for the full list.
 - `Ctrl+F` (`Cmd+F` on macOS) searches table and column names. Matches are highlighted and other tables are faded.
 - `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
 - `Ctrl+A` (`Cmd+A` on macOS) selects every node on the canvas.
