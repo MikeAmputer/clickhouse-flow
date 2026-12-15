@@ -1,5 +1,5 @@
 import { Select, MenuItem, type SelectChangeEvent } from '@mui/material';
-import React from 'react';
+import React, { useRef } from 'react';
 
 export type DatabaseSelectorProps = {
 	databases: string[];
@@ -8,8 +8,26 @@ export type DatabaseSelectorProps = {
 };
 
 const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
+	const trigger = useRef<HTMLElement | null>(null);
+
 	const handleSelectChange = (event: SelectChangeEvent<string>): void => {
 		props.callback(event.target.value);
+	};
+
+	const handleOpen = (): void => {
+		trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		trigger.current?.blur();
+	};
+
+	const handleClose = (): void => {
+		if (document.activeElement instanceof HTMLElement) {
+			document.activeElement.blur();
+		}
+	};
+
+	const handleMenuExited = (): void => {
+		trigger.current?.focus();
+		trigger.current = null;
 	};
 
 	return (
@@ -18,6 +36,9 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 			name="database-selector"
 			value={props.selected}
 			onChange={handleSelectChange}
+			onOpen={handleOpen}
+			onClose={handleClose}
+			MenuProps={{ slotProps: { transition: { onExited: handleMenuExited } } }}
 			displayEmpty
 			style={{
 				position: 'absolute',
