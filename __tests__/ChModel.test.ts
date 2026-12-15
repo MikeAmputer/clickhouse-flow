@@ -10,6 +10,7 @@ const makeTable = (database: string, name: string, overrides: Partial<ChTable> =
 	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = MergeTree ORDER BY tuple()`,
 	asSelect: null,
 	hasOwnData: true,
+	hasStats: true,
 	partitionKey: '',
 	sortingKey: '',
 	primaryKey: '',
@@ -23,6 +24,7 @@ const makeView = (database: string, name: string, createCommand: string): ChTabl
 		engineFull: '',
 		createCommand,
 		hasOwnData: false,
+		hasStats: false,
 	});
 
 const makeColumn = (database: string, table: string, name: string, position: number): ChColumn => ({

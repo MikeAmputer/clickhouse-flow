@@ -9,6 +9,7 @@ function makeTable(fullName: string, presentationName: string, columnNames: stri
 		engineArguments: [],
 		engineRowArguments: [],
 		hasOwnData: true,
+		hasStats: true,
 		columns: columnNames.map((name, index) => ({
 			position: index + 1,
 			name,

@@ -9,6 +9,7 @@ export type ChTable = {
 	createCommand: string;
 	asSelect: string | null;
 	hasOwnData: boolean;
+	hasStats: boolean;
 	partitionKey: string;
 	sortingKey: string;
 	primaryKey: string;
@@ -39,6 +40,7 @@ select
     create_table_query as createCommand,
     as_select as asSelect,
     has_own_data as hasOwnData,
+    (has_own_data = 1 and total_rows is not null) as hasStats,
     partition_key as partitionKey,
     sorting_key as sortingKey,
     primary_key as primaryKey,

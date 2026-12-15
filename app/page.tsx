@@ -122,6 +122,7 @@ export default function Home() {
 						engineArguments: engine.hiddenArguments,
 						engineRowArguments: engine.rowArguments,
 						hasOwnData: table.hasOwnData,
+						hasStats: Boolean(table.hasStats) || entry.kind === 'refreshable-materialized-view',
 						columns: entry.columns.map((column) => ({
 							position: column.position,
 							name: column.name,

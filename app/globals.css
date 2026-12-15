@@ -6,7 +6,8 @@
   border: 1px dashed #567399;
 }
 
-.ch-show-selection .react-flow__node.selected [aria-label='ch-table-container'] {
+.ch-show-selection .react-flow__node.selected [aria-label='ch-table-container'],
+.ch-show-selection .react-flow__node.selected [aria-label='ch-stats-container'] {
   box-shadow: 0 0 0 3px #1976d2;
 }
 

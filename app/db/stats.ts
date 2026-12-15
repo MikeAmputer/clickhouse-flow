@@ -1,0 +1,145 @@
+import { ClickHouseClient, executeQuery } from '.';
+
+export type ChRefreshStats = {
+	status: string;
+	lastSuccess: string | null;
+	durationMs: number | null;
+	nextRefresh: string | null;
+	rowsRead: number | null;
+	rowsWritten: number | null;
+	retries: number | null;
+	exception: string | null;
+};
+
+export type ChTableStats = {
+	rows: number | null;
+	bytesOnDisk: number | null;
+	uncompressedBytes: number | null;
+	activeParts: number | null;
+	partitions: number | null;
+	lastModified: string | null;
+	refresh: ChRefreshStats | null;
+};
+
+type ChRefreshStatsRow = {
+	status: string;
+	lastSuccess: string | null;
+	durationMs: string | null;
+	nextRefresh: string | null;
+	rowsRead: string | null;
+	rowsWritten: string | null;
+	retries: string | null;
+	exception: string | null;
+};
+
+type ChTableStatsRow = {
+	engine: string;
+	totalRows: string | null;
+	totalBytes: string | null;
+	activeParts: string | null;
+	partitions: string | null;
+	compressedBytes: string | null;
+	uncompressedBytes: string | null;
+	lastModified: string | null;
+};
+
+export const loadTableStats = async (
+	client: ClickHouseClient,
+	databases: string[],
+	fullName: string,
+): Promise<ChTableStats | null> => {
+	const params = { databases: databases, fullName: fullName };
+
+	const [row] = await executeQuery<ChTableStatsRow>(client, getTableStatsSql, params);
+
+	if (!row) {
+		return null;
+	}
+
+	return {
+		rows: toNumber(row.totalRows),
+		bytesOnDisk: toNumber(row.compressedBytes ?? row.totalBytes),
+		uncompressedBytes: toNumber(row.uncompressedBytes),
+		activeParts: toNumber(row.activeParts),
+		partitions: toNumber(row.partitions),
+		lastModified: row.lastModified,
+		refresh: row.engine === 'MaterializedView' ? await loadRefreshStats(client, databases, fullName) : null,
+	};
+};
+
+const loadRefreshStats = async (
+	client: ClickHouseClient,
+	databases: string[],
+	fullName: string,
+): Promise<ChRefreshStats | null> => {
+	const params = { databases: databases, fullName: fullName };
+
+	const [row] = await executeQuery<ChRefreshStatsRow>(client, getRefreshStatsSql, params);
+
+	if (!row) {
+		return null;
+	}
+
+	return {
+		status: row.status,
+		lastSuccess: row.lastSuccess,
+		durationMs: toNumber(row.durationMs),
+		nextRefresh: row.nextRefresh,
+		rowsRead: toNumber(row.rowsRead),
+		rowsWritten: toNumber(row.rowsWritten),
+		retries: toNumber(row.retries),
+		exception: row.exception ? row.exception : null,
+	};
+};
+
+const toNumber = (value: string | number | null): number | null => {
+	if (value == null) {
+		return null;
+	}
+
+	const parsed: number = Number(value);
+
+	return Number.isFinite(parsed) ? parsed : null;
+};
+
+const getRefreshStatsSql: string = `
+select
+    status as status,
+    toString(last_success_time, 'UTC') as lastSuccess,
+    last_success_duration_ms as durationMs,
+    toString(next_refresh_time, 'UTC') as nextRefresh,
+    read_rows as rowsRead,
+    written_rows as rowsWritten,
+    retry as retries,
+    exception as exception
+from system.view_refreshes
+where database in {databases: Array(String)} and concat(database, '.', view) = {fullName: String}
+`;
+
+const getTableStatsSql: string = `
+select
+    t.engine as engine,
+    if(t.has_own_data = 1, t.total_rows, null) as totalRows,
+    if(t.has_own_data = 1, t.total_bytes, null) as totalBytes,
+    p.activeParts as activeParts,
+    p.partitions as partitions,
+    p.compressedBytes as compressedBytes,
+    p.uncompressedBytes as uncompressedBytes,
+    p.lastModified as lastModified
+from system.tables as t
+left join (
+    select
+        database,
+        table,
+        count() as activeParts,
+        uniqExact(partition) as partitions,
+        sum(data_compressed_bytes) as compressedBytes,
+        sum(data_uncompressed_bytes) as uncompressedBytes,
+        toString(max(modification_time), 'UTC') as lastModified
+    from system.parts
+    where active and database in {databases: Array(String)}
+    group by database, table
+) as p on t.database = p.database and t.name = p.table
+where t.database in {databases: Array(String)} and concat(t.database, '.', t.name) = {fullName: String}
+settings join_use_nulls = 1
+`;
