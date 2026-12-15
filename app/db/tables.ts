@@ -4,6 +4,7 @@ import { format } from 'sql-formatter';
 export type ChTable = {
 	database: string;
 	name: string;
+	uuid: string;
 	engine: string;
 	engineFull: string;
 	createCommand: string;
@@ -35,6 +36,7 @@ const getTablesSql: string = `
 select
     database,
     name,
+    toString(uuid) as uuid,
     engine,
     engine_full as engineFull,
     create_table_query as createCommand,
