@@ -323,6 +323,33 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		return () => window.removeEventListener('keydown', onKeyDown, true);
 	}, [reactFlowInstance, closeSearch]);
 
+	useEffect(() => {
+		if (!hasTables || locked) {
+			return;
+		}
+
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'a') {
+				return;
+			}
+
+			if (
+				event.target instanceof Element &&
+				(event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') ||
+					event.target.closest('.MuiModal-root'))
+			) {
+				return;
+			}
+
+			event.preventDefault();
+			reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: true })));
+		};
+
+		window.addEventListener('keydown', onKeyDown);
+
+		return () => window.removeEventListener('keydown', onKeyDown);
+	}, [reactFlowInstance, hasTables, locked]);
+
 	const [menu, setMenu] = useState<ContextMenuState | null>(null);
 
 	const statsTableIds = useMemo<ReadonlySet<string>>(
