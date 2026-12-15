@@ -1,5 +1,7 @@
 import { Select, MenuItem, type SelectChangeEvent } from '@mui/material';
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
+
+const MIN_WIDTH = 150;
 
 export type DatabaseSelectorProps = {
 	databases: string[];
@@ -9,12 +11,15 @@ export type DatabaseSelectorProps = {
 
 const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 	const trigger = useRef<HTMLElement | null>(null);
+	const selectRef = useRef<HTMLDivElement | null>(null);
+	const [menuMinWidth, setMenuMinWidth] = useState<number>(MIN_WIDTH);
 
 	const handleSelectChange = (event: SelectChangeEvent<string>): void => {
 		props.callback(event.target.value);
 	};
 
 	const handleOpen = (): void => {
+		setMenuMinWidth(Math.max(MIN_WIDTH, selectRef.current?.getBoundingClientRect().width ?? 0));
 		trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		trigger.current?.blur();
 	};
@@ -32,13 +37,37 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 
 	return (
 		<Select
+			ref={selectRef}
 			// id='database-selector'
 			name="database-selector"
 			value={props.selected}
 			onChange={handleSelectChange}
 			onOpen={handleOpen}
 			onClose={handleClose}
-			MenuProps={{ slotProps: { transition: { onExited: handleMenuExited } } }}
+			MenuProps={{
+				slotProps: {
+					transition: { onExited: handleMenuExited },
+					paper: {
+						style: { minWidth: menuMinWidth },
+						sx: {
+							whiteSpace: 'nowrap',
+							marginTop: '4px',
+							borderRadius: '4px',
+							border: '1px solid rgba(0, 0, 0, 0.08)',
+							boxShadow: '0 4px 16px rgba(0, 0, 0, 0.12)',
+							'& .MuiList-root': { padding: '3px' },
+							'& .MuiMenuItem-root': {
+								minHeight: 26,
+								padding: '3px 8px',
+								fontSize: 14,
+								borderRadius: '3px',
+								'&.Mui-selected': { backgroundColor: 'rgba(0, 0, 0, 0.06)', fontWeight: 500 },
+								'&.Mui-selected:hover': { backgroundColor: 'rgba(0, 0, 0, 0.1)' },
+							},
+						},
+					},
+				},
+			}}
 			displayEmpty
 			style={{
 				position: 'absolute',
@@ -47,7 +76,7 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 				zIndex: 10,
 				backgroundColor: '#fff',
 				height: 30,
-				minWidth: 120,
+				minWidth: MIN_WIDTH,
 			}}
 			renderValue={(selected) => {
 				if (!selected) {
@@ -56,6 +85,19 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 				return selected;
 			}}
 			sx={{
+				'& .MuiSelect-select.MuiSelect-select': {
+					paddingTop: 0,
+					paddingBottom: 0,
+					paddingLeft: '10px',
+					display: 'flex',
+					alignItems: 'center',
+					height: '100%',
+					boxSizing: 'border-box',
+					fontSize: 14,
+				},
+				'& .MuiSelect-icon': {
+					right: 4,
+				},
 				'& .MuiOutlinedInput-notchedOutline': {
 					borderColor: '#000',
 					borderWidth: 0,
