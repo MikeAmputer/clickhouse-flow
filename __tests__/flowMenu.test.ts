@@ -30,42 +30,42 @@ describe('flow context menu', () => {
 		expect(summary(menu({}))).toEqual([['Export to PDF', true]]);
 	});
 
-	test('background with a selection adds selected-only actions', () => {
+	test('background with a selection adds only the selected export', () => {
 		expect(summary(menu({ selectedIds: ['db.a', 'db.c'] }))).toEqual([
-			['Show stats for selected', true],
 			['Export to PDF', true],
 			['Export selected to PDF', true],
 		]);
 	});
 
-	test('a table offers its own stats next to the export', () => {
-		expect(summary(menu({ tableId: 'db.a' }))).toEqual([
+	test('a table offers only its own stats', () => {
+		expect(summary(menu({ tableId: 'db.a' }))).toEqual([['Show stats', true]]);
+	});
+
+	test('a table with a single selected node does not offer stats for selected', () => {
+		expect(summary(menu({ tableId: 'db.a', selectedIds: ['db.b'] }))).toEqual([
 			['Show stats', true],
-			['Export to PDF', true],
+			['Export selected to PDF', true],
 		]);
 	});
 
-	test('a table with a selection offers both the table and the selected actions', () => {
-		expect(summary(menu({ tableId: 'db.a', selectedIds: ['db.b'] }))).toEqual([
+	test('a table with several selected nodes offers both the table and the selected actions', () => {
+		expect(summary(menu({ tableId: 'db.a', selectedIds: ['db.b', 'db.c'] }))).toEqual([
 			['Show stats', true],
 			['Show stats for selected', true],
-			['Export to PDF', true],
 			['Export selected to PDF', true],
 		]);
 	});
 
 	test('stats actions are grayed out when no table they apply to has stats', () => {
-		expect(summary(menu({ tableId: 'db.c', selectedIds: ['db.c', 'stats:db.a'] }))).toEqual([
+		expect(summary(menu({ tableId: 'db.c', selectedIds: ['db.c', 'db.d'] }))).toEqual([
 			['Show stats', false],
 			['Show stats for selected', false],
-			['Export to PDF', true],
 			['Export selected to PDF', true],
 		]);
 	});
 
 	test('labels follow the configured export format', () => {
 		expect(summary(menu({ exportFormat: 'SVG', selectedIds: ['db.a'] })).map(([label]) => label)).toEqual([
-			'Show stats for selected',
 			'Export to SVG',
 			'Export selected to SVG',
 		]);
@@ -74,10 +74,11 @@ describe('flow context menu', () => {
 	test('actions run against the context they were resolved for', () => {
 		const items: MenuItemModel[] = menu({ tableId: 'db.a', selectedIds: ['db.b', 'db.c', 'stats:db.b'] });
 		const run = (label: string): void => items.find((item) => item.label === label)?.run();
+		const whole: MenuItemModel[] = menu({ selectedIds: ['db.b'] });
 
 		run('Show stats');
 		run('Show stats for selected');
-		run('Export to PDF');
+		whole.find((item) => item.label === 'Export to PDF')?.run();
 		run('Export selected to PDF');
 
 		expect(handlers.showStats).toHaveBeenNthCalledWith(1, ['db.a']);
@@ -87,6 +88,6 @@ describe('flow context menu', () => {
 	});
 
 	test('actions are grouped so the menu can separate stats from export', () => {
-		expect(menu({ tableId: 'db.a' }).map((item) => item.group)).toEqual(['stats', 'export']);
+		expect(menu({ tableId: 'db.a', selectedIds: ['db.b'] }).map((item) => item.group)).toEqual(['stats', 'export']);
 	});
 });

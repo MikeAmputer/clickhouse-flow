@@ -58,7 +58,7 @@ export const flowMenuActions: MenuAction[] = [
 		group: 'stats',
 		icon: BarChartIcon,
 		label: () => 'Show stats for selected',
-		visibleWhen: hasSelection,
+		visibleWhen: (context) => context.tableId != null && context.selectedIds.length > 1,
 		enabledWhen: (context) => selectedStatsTables(context).length > 0,
 		run: (context, handlers) => handlers.showStats(selectedStatsTables(context)),
 	},
@@ -67,6 +67,7 @@ export const flowMenuActions: MenuAction[] = [
 		group: 'export',
 		icon: PrintIcon,
 		label: (context) => `Export to ${context.exportFormat}`,
+		visibleWhen: (context) => context.tableId == null,
 		run: (_, handlers) => handlers.exportDiagram(),
 	},
 	{
