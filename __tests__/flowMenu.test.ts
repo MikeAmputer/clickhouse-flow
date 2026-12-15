@@ -6,13 +6,31 @@ import {
 	type MenuItemModel,
 } from '../app/utils/flowMenu';
 
-const handlers: MenuHandlers = { showStats: jest.fn(), exportDiagram: jest.fn() };
+const handlers: MenuHandlers = { showStats: jest.fn(), closeStats: jest.fn(), exportDiagram: jest.fn() };
 
 const base: MenuContext = {
+	nodeId: null,
 	tableId: null,
+	statsOfTableId: null,
+	selectedStatsOf: [],
 	selectedIds: [],
 	statsTableIds: new Set(['db.a', 'db.b']),
 };
+
+function onTable(id: string): Partial<MenuContext> {
+	return { nodeId: id, tableId: id };
+}
+
+function onStats(tableId: string): Partial<MenuContext> {
+	return { nodeId: `stats:${tableId}`, statsOfTableId: tableId };
+}
+
+function selected(...ids: string[]): Partial<MenuContext> {
+	return {
+		selectedIds: ids,
+		selectedStatsOf: ids.filter((id) => id.startsWith('stats:')).map((id) => id.slice('stats:'.length)),
+	};
+}
 
 function menu(overrides: Partial<MenuContext>): MenuItemModel[] {
 	return resolveMenu(flowMenuActions, { ...base, ...overrides }, handlers);
@@ -47,47 +65,116 @@ describe('flow context menu', () => {
 	});
 
 	test('a table offers only its own stats', () => {
-		expect(summary(menu({ tableId: 'db.a' }))).toEqual([['Show stats', true]]);
+		expect(summary(menu(onTable('db.a')))).toEqual([['Show stats', true]]);
 	});
 
-	test('a table with a single selected node does not offer stats for selected', () => {
-		expect(summary(menu({ tableId: 'db.a', selectedIds: ['db.b'] }))).toEqual([
+	test('a selected table offers the selected export, but no stats for selected while it is alone', () => {
+		expect(summary(menu({ ...onTable('db.a'), ...selected('db.a') }))).toEqual([
 			['Show stats', true],
 			['Export selected as', true],
 		]);
 	});
 
-	test('a table with several selected nodes offers both the table and the selected actions', () => {
-		expect(summary(menu({ tableId: 'db.a', selectedIds: ['db.b', 'db.c'] }))).toEqual([
+	test('a table selected together with other nodes offers both the table and the selected actions', () => {
+		expect(summary(menu({ ...onTable('db.a'), ...selected('db.a', 'db.b', 'db.c') }))).toEqual([
 			['Show stats', true],
 			['Show stats for selected', true],
 			['Export selected as', true],
 		]);
 	});
 
+	test('a table outside the selection offers only its own stats', () => {
+		expect(summary(menu({ ...onTable('db.a'), ...selected('db.b', 'db.c') }))).toEqual([['Show stats', true]]);
+		expect(summary(menu({ ...onStats('db.a'), ...selected('db.b', 'db.c') }))).toEqual([
+			['Reload stats', true],
+			['Close', true],
+		]);
+	});
+
 	test('stats actions are grayed out when no table they apply to has stats', () => {
-		expect(summary(menu({ tableId: 'db.c', selectedIds: ['db.c', 'db.d'] }))).toEqual([
+		expect(summary(menu({ ...onTable('db.c'), ...selected('db.c', 'db.d') }))).toEqual([
 			['Show stats', false],
 			['Show stats for selected', false],
 			['Export selected as', true],
 		]);
 	});
 
+	test('an unselected stats node offers the single reload and close', () => {
+		expect(summary(menu(onStats('db.a')))).toEqual([
+			['Reload stats', true],
+			['Close', true],
+		]);
+		expect(summary(menu({ ...onStats('db.a'), ...selected('db.b', 'db.c') }))).toEqual([
+			['Reload stats', true],
+			['Close', true],
+		]);
+	});
+
+	test('a stats node that is the only selected node offers the single reload and close', () => {
+		expect(summary(menu({ ...onStats('db.a'), ...selected('stats:db.a') }))).toEqual([
+			['Reload stats', true],
+			['Export selected as', true],
+			['Close', true],
+		]);
+	});
+
+	test('a selected stats node with other nodes selected offers reload and close of the selected', () => {
+		expect(summary(menu({ ...onStats('db.a'), ...selected('stats:db.a', 'stats:db.b') }))).toEqual([
+			['Reload selected', true],
+			['Export selected as', true],
+			['Close selected', true],
+		]);
+		expect(summary(menu({ ...onStats('db.a'), ...selected('stats:db.a', 'db.b') }))).toEqual([
+			['Show stats for selected', true],
+			['Reload selected', true],
+			['Export selected as', true],
+			['Close selected', true],
+		]);
+	});
+
+	test('the single reload and close act on the clicked stats node alone', () => {
+		const items: MenuItemModel[] = menu({ ...onStats('db.a'), ...selected('stats:db.b', 'db.c') });
+
+		find(items, 'Reload stats').run();
+		find(items, 'Close').run();
+
+		expect(handlers.showStats).toHaveBeenCalledWith(['db.a']);
+		expect(handlers.closeStats).toHaveBeenCalledWith(['db.a']);
+	});
+
+	test('reload and close of the selected act on every selected stats node', () => {
+		const items: MenuItemModel[] = menu({ ...onStats('db.a'), ...selected('stats:db.a', 'stats:db.b', 'db.c') });
+
+		find(items, 'Reload selected').run();
+		find(items, 'Close selected').run();
+
+		expect(handlers.showStats).toHaveBeenCalledWith(['db.a', 'db.b']);
+		expect(handlers.closeStats).toHaveBeenCalledWith(['db.a', 'db.b']);
+	});
+
+	test('tables and the background offer neither reload nor close', () => {
+		const labels = (items: MenuItemModel[]): string[] => items.map((item) => item.label);
+
+		expect(labels(menu(onTable('db.a')))).not.toContain('Close');
+		expect(labels(menu({ ...onTable('db.a'), ...selected('db.a', 'db.b') }))).not.toContain('Close selected');
+		expect(labels(menu({ selectedIds: ['db.a'] }))).not.toContain('Reload stats');
+	});
+
 	test('exports offer every format and plain actions offer none', () => {
-		const items: MenuItemModel[] = menu({ tableId: 'db.a', selectedIds: ['db.b'] });
+		const items: MenuItemModel[] = menu({ ...onTable('db.a'), ...selected('db.a') });
 
 		expect(find(items, 'Export selected as').choices?.map((choice) => choice.label)).toEqual(['PDF', 'SVG']);
 		expect(find(items, 'Show stats').choices).toBeNull();
 	});
 
 	test('actions run against the context they were resolved for', () => {
-		const items: MenuItemModel[] = menu({ tableId: 'db.a', selectedIds: ['db.b', 'db.c', 'stats:db.b'] });
+		const items: MenuItemModel[] = menu({ ...onTable('db.a'), ...selected('db.a', 'db.b', 'db.c', 'stats:db.b') });
 
 		find(items, 'Show stats').run();
 		find(items, 'Show stats for selected').run();
 
 		expect(handlers.showStats).toHaveBeenNthCalledWith(1, ['db.a']);
-		expect(handlers.showStats).toHaveBeenNthCalledWith(2, ['db.b']);
+		expect(handlers.showStats).toHaveBeenNthCalledWith(2, ['db.a', 'db.b']);
 	});
 
 	test('export choices pass their format, and the selection only for the selected export', () => {
@@ -101,6 +188,6 @@ describe('flow context menu', () => {
 	});
 
 	test('actions are grouped so the menu can separate stats from export', () => {
-		expect(menu({ tableId: 'db.a', selectedIds: ['db.b'] }).map((item) => item.group)).toEqual(['stats', 'export']);
+		expect(menu({ ...onTable('db.a'), ...selected('db.a') }).map((item) => item.group)).toEqual(['stats', 'export']);
 	});
 });

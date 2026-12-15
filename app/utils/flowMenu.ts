@@ -1,19 +1,25 @@
 import type { SvgIconComponent } from '@mui/icons-material';
 import BarChartIcon from '@mui/icons-material/BarChart';
+import CloseIcon from '@mui/icons-material/Close';
 import PrintIcon from '@mui/icons-material/Print';
+import RefreshIcon from '@mui/icons-material/Refresh';
 
 export type ExportFormat = 'PDF' | 'SVG';
 
 export const exportFormats: readonly ExportFormat[] = ['PDF', 'SVG'];
 
 export type MenuContext = {
+	nodeId: string | null;
 	tableId: string | null;
+	statsOfTableId: string | null;
+	selectedStatsOf: readonly string[];
 	selectedIds: readonly string[];
 	statsTableIds: ReadonlySet<string>;
 };
 
 export type MenuHandlers = {
 	showStats: (tableIds: string[]) => void;
+	closeStats: (tableIds: string[]) => void;
 	exportDiagram: (format: ExportFormat, nodeIds?: string[]) => void;
 };
 
@@ -57,7 +63,17 @@ const clickedStatsTables = (context: MenuContext): string[] =>
 const selectedStatsTables = (context: MenuContext): string[] =>
 	context.selectedIds.filter((id) => context.statsTableIds.has(id));
 
-const hasSelection = (context: MenuContext): boolean => context.selectedIds.length > 0;
+const clickedStatsNode = (context: MenuContext): string[] =>
+	context.statsOfTableId != null ? [context.statsOfTableId] : [];
+
+const clickedIsSelected = (context: MenuContext): boolean =>
+	context.nodeId != null && context.selectedIds.includes(context.nodeId);
+
+const inMultiSelection = (context: MenuContext): boolean =>
+	clickedIsSelected(context) && context.selectedIds.length > 1;
+
+const selectionIsTarget = (context: MenuContext): boolean =>
+	context.selectedIds.length > 0 && (context.nodeId == null || clickedIsSelected(context));
 
 const exportChoices = (nodeIds: (context: MenuContext) => string[] | undefined): MenuChoice[] =>
 	exportFormats.map((format): MenuChoice => ({
@@ -81,16 +97,32 @@ export const flowMenuActions: MenuAction[] = [
 		group: 'stats',
 		icon: BarChartIcon,
 		label: () => 'Show stats for selected',
-		visibleWhen: (context) => context.tableId != null && context.selectedIds.length > 1,
+		visibleWhen: (context) => inMultiSelection(context) && context.selectedIds.length > context.selectedStatsOf.length,
 		enabledWhen: (context) => selectedStatsTables(context).length > 0,
 		run: (context, handlers) => handlers.showStats(selectedStatsTables(context)),
+	},
+	{
+		id: 'reload-stats',
+		group: 'stats',
+		icon: RefreshIcon,
+		label: () => 'Reload stats',
+		visibleWhen: (context) => context.statsOfTableId != null && !inMultiSelection(context),
+		run: (context, handlers) => handlers.showStats(clickedStatsNode(context)),
+	},
+	{
+		id: 'reload-stats-selected',
+		group: 'stats',
+		icon: RefreshIcon,
+		label: () => 'Reload selected',
+		visibleWhen: (context) => context.statsOfTableId != null && inMultiSelection(context),
+		run: (context, handlers) => handlers.showStats([...context.selectedStatsOf]),
 	},
 	{
 		id: 'export',
 		group: 'export',
 		icon: PrintIcon,
 		label: () => 'Export as',
-		visibleWhen: (context) => context.tableId == null,
+		visibleWhen: (context) => context.nodeId == null,
 		choices: exportChoices(() => undefined),
 	},
 	{
@@ -98,8 +130,24 @@ export const flowMenuActions: MenuAction[] = [
 		group: 'export',
 		icon: PrintIcon,
 		label: () => 'Export selected as',
-		visibleWhen: hasSelection,
+		visibleWhen: selectionIsTarget,
 		choices: exportChoices((context) => [...context.selectedIds]),
+	},
+	{
+		id: 'close-stats',
+		group: 'close',
+		icon: CloseIcon,
+		label: () => 'Close',
+		visibleWhen: (context) => context.statsOfTableId != null && !inMultiSelection(context),
+		run: (context, handlers) => handlers.closeStats(clickedStatsNode(context)),
+	},
+	{
+		id: 'close-stats-selected',
+		group: 'close',
+		icon: CloseIcon,
+		label: () => 'Close selected',
+		visibleWhen: (context) => context.statsOfTableId != null && inMultiSelection(context),
+		run: (context, handlers) => handlers.closeStats([...context.selectedStatsOf]),
 	},
 ];
 

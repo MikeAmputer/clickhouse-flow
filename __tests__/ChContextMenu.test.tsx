@@ -3,19 +3,33 @@ import '@testing-library/jest-dom';
 import ChContextMenu, { type ContextMenuState } from '@/app/components/ChContextMenu';
 import { flowMenuActions, type MenuHandlers } from '@/app/utils/flowMenu';
 
-const handlers: MenuHandlers = { showStats: jest.fn(), exportDiagram: jest.fn() };
+const handlers: MenuHandlers = { showStats: jest.fn(), closeStats: jest.fn(), exportDiagram: jest.fn() };
 const onClose: jest.Mock = jest.fn();
 
 const background: ContextMenuState = {
 	x: 10,
 	y: 10,
-	context: { tableId: null, selectedIds: ['db.a'], statsTableIds: new Set(['db.a']) },
+	context: {
+		nodeId: null,
+		tableId: null,
+		statsOfTableId: null,
+		selectedStatsOf: [],
+		selectedIds: ['db.a'],
+		statsTableIds: new Set(['db.a']),
+	},
 };
 
 const table: ContextMenuState = {
 	x: 10,
 	y: 10,
-	context: { tableId: 'db.a', selectedIds: ['db.a', 'db.b'], statsTableIds: new Set(['db.a']) },
+	context: {
+		nodeId: 'db.a',
+		tableId: 'db.a',
+		statsOfTableId: null,
+		selectedStatsOf: [],
+		selectedIds: ['db.a', 'db.b'],
+		statsTableIds: new Set(['db.a']),
+	},
 };
 
 const renderMenu = (state: ContextMenuState = background): void => {

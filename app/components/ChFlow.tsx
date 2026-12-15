@@ -50,7 +50,9 @@ const distributedStrokes: Record<DistributedEdgeStyle, CSSProperties> = {
 	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round', strokeWidth: 2 },
 };
 
-const statsNodeId = (tableId: string): string => `stats:${tableId}`;
+const statsNodePrefix = 'stats:';
+
+const statsNodeId = (tableId: string): string => `${statsNodePrefix}${tableId}`;
 
 const statsEdgeId = (tableId: string): string => `stats-edge:${tableId}`;
 
@@ -328,14 +330,23 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		[tableNodes],
 	);
 
-	const openMenu = (event: MouseEvent | globalThis.MouseEvent, tableId: string | null): void => {
+	const openMenu = (event: MouseEvent | globalThis.MouseEvent, nodeId: string | null): void => {
 		event.preventDefault();
 
 		setMenu({
 			x: event.clientX,
 			y: event.clientY,
 			context: {
-				tableId,
+				nodeId,
+				tableId: nodeId != null && reactFlowInstance.getNode(nodeId)?.type === 'ch-table' ? nodeId : null,
+				statsOfTableId:
+					nodeId != null && reactFlowInstance.getNode(nodeId)?.type === 'ch-stats'
+						? nodeId.slice(statsNodePrefix.length)
+						: null,
+				selectedStatsOf: reactFlowInstance
+					.getNodes()
+					.filter((node) => node.selected && node.type === 'ch-stats')
+					.map((node) => node.id.slice(statsNodePrefix.length)),
 				selectedIds: reactFlowInstance
 					.getNodes()
 					.filter((node) => node.selected)
@@ -345,22 +356,18 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		});
 	};
 
-	const openNodeMenu = (event: MouseEvent, node: Node): void =>
-		openMenu(event, node.type === 'ch-table' ? node.id : null);
+	const openNodeMenu = (event: MouseEvent, node: Node): void => openMenu(event, node.id);
 
 	const openSelectionMenu = (event: MouseEvent): void => {
 		const point = reactFlowInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
 
-		const boxes: IdBox[] = reactFlowInstance
-			.getNodes()
-			.filter((node) => node.type === 'ch-table')
-			.map((node) => ({
-				id: node.id,
-				x: node.position.x,
-				y: node.position.y,
-				width: node.measured?.width ?? 250,
-				height: node.measured?.height ?? 100,
-			}));
+		const boxes: IdBox[] = reactFlowInstance.getNodes().map((node) => ({
+			id: node.id,
+			x: node.position.x,
+			y: node.position.y,
+			width: node.measured?.width ?? 250,
+			height: node.measured?.height ?? 100,
+		}));
 
 		openMenu(event, findBoxAt(boxes, point));
 	};
@@ -492,6 +499,8 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	const menuHandlers: MenuHandlers = {
 		showStats: (tableIds) => tableIds.forEach(showStats),
+		closeStats: (tableIds) =>
+			reactFlowInstance.deleteElements({ nodes: tableIds.map((id) => ({ id: statsNodeId(id) })) }),
 		exportDiagram: (format, nodeIds) => {
 			exportFlow(format, nodeIds);
 		},
