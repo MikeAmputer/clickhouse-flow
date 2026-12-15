@@ -2,6 +2,7 @@ import { Divider, ListItemIcon, ListItemText, Menu, MenuItem, MenuList, Paper, P
 import type { SxProps, Theme } from '@mui/material/styles';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import { useEffect, useRef, useState, type MouseEvent, type ReactElement } from 'react';
+import { menuBorderColor, menuHighlightColor } from '../ui/menuColors';
 import {
 	resolveMenu,
 	type MenuAction,
@@ -38,7 +39,7 @@ const menuSx = {
 		minWidth: 190,
 		marginTop: '4px',
 		borderRadius: '10px',
-		border: '1px solid rgba(0, 0, 0, 0.08)',
+		border: `1px solid ${menuBorderColor}`,
 		boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08)',
 	},
 	'& .MuiList-root': {
@@ -51,7 +52,7 @@ const menuSx = {
 		fontSize: 13.5,
 		gap: '10px',
 		'&:hover, &.Mui-focusVisible, &.Mui-selected, &.Mui-selected:hover': {
-			backgroundColor: 'rgba(25, 118, 210, 0.08)',
+			backgroundColor: menuHighlightColor,
 		},
 	},
 	'& .MuiListItemIcon-root': {

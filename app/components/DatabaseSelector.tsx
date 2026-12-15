@@ -1,5 +1,6 @@
 import { Select, MenuItem, type SelectChangeEvent } from '@mui/material';
 import React, { useRef, useState } from 'react';
+import { menuBorderColor, menuHighlightColor, menuSelectedColor, menuSelectedHoverColor } from '../ui/menuColors';
 
 const MIN_WIDTH = 150;
 
@@ -53,7 +54,7 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 							whiteSpace: 'nowrap',
 							marginTop: '4px',
 							borderRadius: '4px',
-							border: '1px solid rgba(0, 0, 0, 0.08)',
+							border: `1px solid ${menuBorderColor}`,
 							boxShadow: '0 4px 16px rgba(0, 0, 0, 0.12)',
 							'& .MuiList-root': { padding: '3px' },
 							'& .MuiMenuItem-root': {
@@ -61,8 +62,9 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 								padding: '3px 8px',
 								fontSize: 14,
 								borderRadius: '3px',
-								'&.Mui-selected': { backgroundColor: 'rgba(0, 0, 0, 0.06)', fontWeight: 500 },
-								'&.Mui-selected:hover': { backgroundColor: 'rgba(0, 0, 0, 0.1)' },
+								'&:hover, &.Mui-focusVisible': { backgroundColor: menuHighlightColor },
+								'&.Mui-selected': { backgroundColor: menuSelectedColor, fontWeight: 500 },
+								'&.Mui-selected:hover, &.Mui-selected.Mui-focusVisible': { backgroundColor: menuSelectedHoverColor },
 							},
 						},
 					},
