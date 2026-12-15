@@ -5,11 +5,13 @@ import type { ChColumn } from '../app/db/columns';
 const makeTable = (database: string, name: string, overrides: Partial<ChTable> = {}): ChTable => ({
 	database,
 	name,
+	uuid: `uuid-of-${name}`,
 	engine: 'MergeTree',
 	engineFull: 'MergeTree ORDER BY tuple()',
 	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = MergeTree ORDER BY tuple()`,
 	asSelect: null,
 	hasOwnData: true,
+	hasStats: true,
 	partitionKey: '',
 	sortingKey: '',
 	primaryKey: '',
@@ -23,6 +25,7 @@ const makeView = (database: string, name: string, createCommand: string): ChTabl
 		engineFull: '',
 		createCommand,
 		hasOwnData: false,
+		hasStats: false,
 	});
 
 const makeColumn = (database: string, table: string, name: string, position: number): ChColumn => ({
@@ -670,6 +673,49 @@ describe('ChModel IN table', () => {
 		const view = makeView('d', 'v', 'CREATE VIEW d.v AS SELECT * FROM d.src WHERE id IN (d.ids, d.src)');
 
 		expect(new ChModel([source, set, view], [], true).getJoinTransitions()).toEqual([]);
+	});
+});
+
+describe('ChModel inner tables', () => {
+	const source = makeTable('d', 'src');
+	const view = makeView(
+		'd',
+		'mv',
+		'CREATE MATERIALIZED VIEW d.mv ENGINE = MergeTree ORDER BY id AS SELECT id FROM d.src',
+	);
+
+	test('links a view without TO to its inner table named after the view uuid', () => {
+		const inner = makeTable('d', `.inner_id.${view.uuid}`);
+
+		expect(transitionsOf([source, view, inner])).toEqual([
+			['d.src', 'd.mv'],
+			['d.mv', `d..inner_id.${view.uuid}`],
+		]);
+	});
+
+	test('links a view in an Ordinary database to its inner table named after the view', () => {
+		const inner = makeTable('d', '.inner.mv');
+
+		expect(transitionsOf([source, view, inner])).toEqual([
+			['d.src', 'd.mv'],
+			['d.mv', 'd..inner.mv'],
+		]);
+	});
+
+	test('does not link a view to the inner table of another view', () => {
+		const other = makeTable('d', '.inner_id.uuid-of-other');
+
+		expect(transitionsOf([source, view, other])).toEqual([['d.src', 'd.mv']]);
+	});
+
+	test('keeps a view with TO linked only to its target', () => {
+		const target = makeTable('d', 'target');
+		const toView = makeView('d', 'mv2', 'CREATE MATERIALIZED VIEW d.mv2 TO d.target AS SELECT id FROM d.src');
+
+		expect(transitionsOf([source, target, toView])).toEqual([
+			['d.mv2', 'd.target'],
+			['d.src', 'd.mv2'],
+		]);
 	});
 });
 

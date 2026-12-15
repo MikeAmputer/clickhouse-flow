@@ -1,9 +1,15 @@
-import { ChTableNodeProps } from './ChTableNode';
-import { nodeTypes, type CustomNodeType } from '../nodes';
+import { ChTableNodeProps, statsHandleId } from './ChTableNode';
+import type { ChTableProps } from './ChTable';
+import { edgeTypes, nodeTypes, type CustomNodeType } from '../nodes';
+import { statsInputHandleId, type ChStatsNodeData } from './ChStatsNode';
+import { statsEdgeStyle } from './ChStatsEdge';
+import { formatTableStats } from '../utils/tableStats';
+import type { EdgeBox } from '../utils/floatingEdge';
+import { findFreeSpot, type BoxSize } from '../utils/freeSpot';
 import { exportReactFlow } from '../utils/export';
-import { type AppSettings } from '../actions';
+import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
 import type { DistributedEdgeStyle } from '../config';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
@@ -28,7 +34,9 @@ import {
 import '@xyflow/react/dist/style.css';
 
 import PrintIcon from '@mui/icons-material/Print';
-import { CircularProgress } from '@mui/material';
+import BarChartIcon from '@mui/icons-material/BarChart';
+import { CircularProgress, ListItemIcon, ListItemText, Menu, MenuItem } from '@mui/material';
+import type { SxProps, Theme } from '@mui/material/styles';
 
 const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 
@@ -40,6 +48,53 @@ const distributedStrokes: Record<DistributedEdgeStyle, CSSProperties> = {
 	DASHED: { strokeDasharray: '6 4' },
 	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round', strokeWidth: 2 },
 };
+
+type TableMenu = {
+	x: number;
+	y: number;
+	tableId: string;
+};
+
+const tableMenuSx: SxProps<Theme> = {
+	'& .MuiPaper-root': {
+		minWidth: 190,
+		marginTop: '4px',
+		borderRadius: '10px',
+		border: '1px solid rgba(0, 0, 0, 0.08)',
+		boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08)',
+	},
+	'& .MuiList-root': {
+		padding: '4px',
+	},
+	'& .MuiMenuItem-root': {
+		minHeight: 30,
+		padding: '4px 10px',
+		borderRadius: '6px',
+		fontSize: 13.5,
+		gap: '10px',
+		'&:hover, &.Mui-focusVisible': {
+			backgroundColor: 'rgba(25, 118, 210, 0.08)',
+		},
+	},
+	'& .MuiListItemIcon-root': {
+		minWidth: 0,
+		color: '#455a64',
+	},
+	'& .MuiListItemIcon-root .MuiSvgIcon-root': {
+		fontSize: 18,
+	},
+	'& .MuiListItemText-primary': {
+		fontSize: 13.5,
+	},
+};
+
+const statsNodeId = (tableId: string): string => `stats:${tableId}`;
+
+const statsEdgeId = (tableId: string): string => `stats-edge:${tableId}`;
+
+const statsNodeGap: number = 40;
+
+const statsNodeSize: BoxSize = { width: 260, height: 140 };
 
 export type ChFlowProps = {
 	tableNodes: ChTableNodeProps[];
@@ -119,6 +174,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	const reactFlowInstance = useReactFlow();
 	const nodesInitialized = useNodesInitialized({ includeHiddenNodes: false });
+	const layoutDone = useRef<boolean>(false);
 
 	const reportLayoutReady = (): void => {
 		if (dbConfigName) {
@@ -129,6 +185,12 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	useEffect(
 		() => {
 			if (nodesInitialized) {
+				if (layoutDone.current) {
+					return;
+				}
+
+				layoutDone.current = true;
+
 				const flowNodes = reactFlowInstance.getNodes();
 
 				const sizes: Map<string, NodeSize> = new Map(
@@ -297,6 +359,99 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		return () => window.removeEventListener('keydown', onKeyDown, true);
 	}, [reactFlowInstance, closeSearch]);
 
+	const [tableMenu, setTableMenu] = useState<TableMenu | null>(null);
+
+	const openTableMenu = (event: MouseEvent, node: Node): void => {
+		event.preventDefault();
+
+		if (node.type === 'ch-table' && findStatsTable(node.id)) {
+			setTableMenu({ x: event.clientX, y: event.clientY, tableId: node.id });
+		}
+	};
+
+	const findStatsTable = (tableId: string): ChTableProps | undefined =>
+		tableNodes.find((node) => node.table.fullName === tableId && node.table.hasStats)?.table;
+
+	const removeStatsOfDeletedTables = (deleted: Node[]): void => {
+		const orphans: { id: string }[] = deleted
+			.filter((node) => node.type === 'ch-table')
+			.map((node) => ({ id: statsNodeId(node.id) }))
+			.filter((orphan) => reactFlowInstance.getNode(orphan.id));
+
+		if (orphans.length > 0) {
+			reactFlowInstance.deleteElements({ nodes: orphans });
+		}
+	};
+
+	const showStats = (tableId: string): void => {
+		const table = findStatsTable(tableId);
+		const tableNode = reactFlowInstance.getNode(tableId);
+
+		if (!dbConfigName || !table || !tableNode) {
+			return;
+		}
+
+		const id: string = statsNodeId(tableId);
+		const loading: ChStatsNodeData = {
+			title: `stats: ${table.presentationName}`,
+			status: 'loading',
+			lines: [],
+			error: null,
+		};
+
+		if (reactFlowInstance.getNode(id)) {
+			reactFlowInstance.updateNodeData(id, loading);
+		} else {
+			const toBox = (node: Node): EdgeBox => ({
+				x: node.position.x,
+				y: node.position.y,
+				width: node.measured?.width ?? 250,
+				height: node.measured?.height ?? 100,
+			});
+
+			reactFlowInstance.addNodes({
+				id,
+				type: 'ch-stats',
+				position: findFreeSpot(toBox(tableNode), statsNodeSize, reactFlowInstance.getNodes().map(toBox), statsNodeGap),
+				data: loading,
+			});
+
+			reactFlowInstance.addEdges({
+				id: statsEdgeId(tableId),
+				type: 'ch-stats',
+				source: tableId,
+				sourceHandle: statsHandleId(tableId),
+				target: id,
+				targetHandle: statsInputHandleId,
+				style: statsEdgeStyle,
+				selectable: false,
+				focusable: false,
+			});
+		}
+
+		const update = (data: Partial<ChStatsNodeData>): void => {
+			if (reactFlowInstance.getNode(id)) {
+				reactFlowInstance.updateNodeData(id, data);
+			}
+		};
+
+		getTableStats(dbConfigName, tableId)
+			.then((result: TableStatsResult) => {
+				if (!result.ok) {
+					update({ status: 'error', error: result.error });
+					return;
+				}
+
+				const lines = result.stats ? formatTableStats(result.stats) : [];
+
+				update(lines.length > 0 ? { status: 'ready', lines } : { status: 'empty' });
+			})
+			.catch((error: unknown) => {
+				console.error(`Failed to load stats of "${tableId}":`, error);
+				update({ status: 'error', error: 'An unexpected error occurred.' });
+			});
+	};
+
 	const exportFlow = async (): Promise<void> => {
 		if (!dbConfigName || !appSettings) {
 			return;
@@ -336,6 +491,9 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				onNodesChange={onNodesChange}
 				onEdgesChange={onEdgesChange}
 				nodeTypes={nodeTypes}
+				edgeTypes={edgeTypes}
+				onNodeContextMenu={openTableMenu}
+				onNodesDelete={removeStatsOfDeletedTables}
 				minZoom={0.1}
 				maxZoom={1}
 				proOptions={{ hideAttribution: true }}
@@ -363,6 +521,37 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 					</Panel>
 				)}
 			</ReactFlow>
+
+			<Menu
+				open={tableMenu != null}
+				onClose={() => setTableMenu(null)}
+				anchorReference="anchorPosition"
+				anchorPosition={tableMenu ? { top: tableMenu.y, left: tableMenu.x } : undefined}
+				sx={tableMenuSx}
+				slotProps={{
+					root: {
+						onContextMenu: (event: MouseEvent) => {
+							event.preventDefault();
+							setTableMenu(null);
+						},
+					},
+				}}
+			>
+				<MenuItem
+					onClick={() => {
+						if (tableMenu) {
+							showStats(tableMenu.tableId);
+						}
+
+						setTableMenu(null);
+					}}
+				>
+					<ListItemIcon>
+						<BarChartIcon fontSize="small" />
+					</ListItemIcon>
+					<ListItemText>Show stats</ListItemText>
+				</MenuItem>
+			</Menu>
 		</SearchContext.Provider>
 	) : (
 		<></>

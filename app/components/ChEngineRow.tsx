@@ -1,5 +1,5 @@
 import React from 'react';
-import { TableCell, TableRow } from '@mui/material';
+import { TableCell, TableRow, Tooltip } from '@mui/material';
 import { styled } from '@mui/material/styles';
 
 const padding = '5px';
@@ -61,6 +61,7 @@ export type ChEngineRowProps = {
 	position: number;
 	name: string;
 	value: string | string[];
+	hint?: string;
 };
 
 const ChEngineRow: React.FC<ChEngineRowProps> = (props) => {
@@ -88,7 +89,15 @@ const ChEngineRow: React.FC<ChEngineRowProps> = (props) => {
 	return (
 		<EngineRow export-trim="true">
 			<EngineRowLeftCell export-trim="true">{props.name}</EngineRowLeftCell>
-			<EngineRowRightCell export-trim="true">{props.value}</EngineRowRightCell>
+			<EngineRowRightCell export-trim="true">
+				{props.hint ? (
+					<Tooltip title={props.hint}>
+						<span style={{ textDecoration: 'underline', cursor: 'help' }}>{props.value}</span>
+					</Tooltip>
+				) : (
+					props.value
+				)}
+			</EngineRowRightCell>
 		</EngineRow>
 	);
 };

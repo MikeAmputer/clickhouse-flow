@@ -36,6 +36,7 @@ export type ChTableProps = {
 	engineArguments: string[];
 	engineRowArguments: string[];
 	hasOwnData: boolean;
+	hasStats: boolean;
 	columns: ChColumnProps[];
 	partitionKey: string;
 	sortingKey: string;

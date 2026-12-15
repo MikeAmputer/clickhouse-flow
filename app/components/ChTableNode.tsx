@@ -10,6 +10,8 @@ export type ChTableNodeProps = {
 
 export type ChTableNode = Node<ChTableNodeProps>;
 
+export const statsHandleId = (tableId: string): string => `${tableId}-stats`;
+
 export default function ChTableNode({ data }: NodeProps<ChTableNode>) {
 	return (
 		<>
@@ -28,6 +30,14 @@ export default function ChTableNode({ data }: NodeProps<ChTableNode>) {
 						isConnectable={false}
 					/>
 				))}
+
+			<Handle
+				id={statsHandleId(data.table.fullName)}
+				type="source"
+				position={Position.Right}
+				style={{ transform: 'scale(0)' }}
+				isConnectable={false}
+			/>
 
 			<ChTable {...data.table} />
 

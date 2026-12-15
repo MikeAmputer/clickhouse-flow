@@ -2,8 +2,9 @@
  * Rewrites the SVG produced by dom-to-svg so that the export looks like the page.
  *
  * dom-to-svg output handled here:
- * - a table is a <g aria-label="ch-table-container" mask="url(#...)"> holding a rounded <rect> inside
- *   <g data-stacking-layer="rootBackgroundAndBorders"> and a square <mask> that clips the table content;
+ * - a table or a stats node is a <g aria-label="ch-table-container|ch-stats-container" mask="url(#...)"> holding a
+ *   rounded <rect> inside <g data-stacking-layer="rootBackgroundAndBorders"> and a square <mask> that clips the
+ *   content;
  * - a text node is a <text dominant-baseline="text-after-edge"> with a <tspan x y textLength> per line,
  *   where y is the bottom edge of the line.
  *
@@ -15,8 +16,10 @@ const svgNamespace = 'http://www.w3.org/2000/svg';
 
 export type FontDescentMeasure = (font: string) => number;
 
+const tableContainerSelector: string = '[aria-label="ch-table-container"], [aria-label="ch-stats-container"]';
+
 export function roundTableCorners(svg: Element): void {
-	svg.querySelectorAll('[aria-label="ch-table-container"]').forEach((table: Element, index: number): void => {
+	svg.querySelectorAll(tableContainerSelector).forEach((table: Element, index: number): void => {
 		const children: Element[] = Array.from(table.children);
 		const background: Element | null =
 			children

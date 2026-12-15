@@ -16,6 +16,7 @@ import { createClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
+import { ChTableStats, loadTableStats } from '@/app/db/stats';
 
 export async function getAvailableDatabases(): Promise<string[]> {
 	return getConfig().databaseConfigs.map((c) => c.name);
@@ -65,6 +66,30 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 		};
 	} finally {
 		await client.close();
+	}
+}
+
+export type TableStatsResult = { ok: true; stats: ChTableStats | null } | { ok: false; error: string };
+
+export async function getTableStats(configName: string, fullName: string): Promise<TableStatsResult> {
+	try {
+		const databaseConfig = getDatabaseConfigs().get(configName);
+
+		if (!databaseConfig) {
+			return { ok: false, error: 'The database configuration was not found.' };
+		}
+
+		const client = createClient(databaseConfig.connectionSettings);
+
+		try {
+			return { ok: true, stats: await loadTableStats(client, databaseConfig.targetDatabases, fullName) };
+		} finally {
+			await client.close();
+		}
+	} catch (error) {
+		console.error(`Failed to load stats of "${fullName}" in "${configName}":`, error);
+
+		return { ok: false, error: describeDatabaseError(error) };
 	}
 }
 

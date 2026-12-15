@@ -12,6 +12,7 @@ describe('ChTable engine details', () => {
 				engineArguments={[]}
 				engineRowArguments={['updated_at']}
 				hasOwnData={true}
+				hasStats={true}
 				columns={[]}
 				partitionKey="toYYYYMM(date)"
 				sortingKey="id"

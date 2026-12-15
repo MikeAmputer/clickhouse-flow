@@ -35,6 +35,7 @@ export class ChModel {
 			const tableTransitions = [
 				...composeTransitions(entry.table.createCommand, key, respectJoins),
 				...composeReferenceTransitions(entry.table, key, respectJoins),
+				...composeInnerTableTransitions(entry.table, key),
 			];
 			tableTransitions.forEach((transition) => {
 				const transitionKey = JSON.stringify([transition.source, transition.target]);
@@ -191,6 +192,18 @@ function composeReferenceTransitions(table: ChTable, fullName: string, respectJo
 	}
 
 	return result;
+}
+
+function composeInnerTableTransitions(table: ChTable, fullName: string): TableTransition[] {
+	if (table.engine !== 'MaterializedView') {
+		return [];
+	}
+
+	return [`.inner_id.${table.uuid}`, `.inner.${table.name}`].map((innerName) => ({
+		source: fullName,
+		target: composeFullTableName(table.database, innerName),
+		isJoin: false,
+	}));
 }
 
 function toTransition(match: RegExpMatchArray, fullName: string, isSource: boolean): TableTransition {

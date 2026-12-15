@@ -8,6 +8,7 @@
 Web service for visualizing ClickHouse data flows. Primarily designed for development environments, it helps developers quickly understand and explore data dependencies and transformation paths in their local or dev setups.
 
 - Renders a directed acyclic graph of tables, views, and materialized views.
+- Shows live table stats on demand: size, rows, parts and last modified, or the refresh state of refreshable materialized views.
 - Supports export to `PDF` and `SVG` formats
 - Supports multiple database configurations
 
@@ -22,6 +23,7 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 
 ## Actions
 
+- Right-click a table and choose `Show stats` to open a temporary stats node next to it. It can be dragged around and closed. Times are in UTC; hover one to see it in your browser time zone.
 - `Ctrl+F` (`Cmd+F` on macOS) searches table and column names. Matches are highlighted and other tables are faded.
 - `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
 - `Esc` clears the table selection. With nothing selected, it closes the search.

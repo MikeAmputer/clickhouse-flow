@@ -5,9 +5,9 @@ function parseSvg(content: string): Element {
 		.documentElement;
 }
 
-function makeTable(id: string): string {
+function makeTable(id: string, label: string = 'ch-table-container'): string {
 	return `
-		<g aria-label="ch-table-container" mask="url(#mask-for-${id})">
+		<g aria-label="${label}" mask="url(#mask-for-${id})">
 			<g data-stacking-layer="rootBackgroundAndBorders">
 				<rect x="10" y="20" width="250" height="100" fill="#fff" rx="4" ry="4"/>
 			</g>
@@ -50,6 +50,19 @@ describe('roundTableCorners', () => {
 		const ids = Array.from(svg.querySelectorAll('clipPath')).map((clipPath) => clipPath.getAttribute('id'));
 
 		expect(new Set(ids).size).toBe(2);
+	});
+
+	test('rounds a stats node the same way as a table', () => {
+		const svg = parseSvg(makeTable('a', 'ch-stats-container'));
+
+		roundTableCorners(svg);
+
+		const stats = svg.querySelector('[aria-label="ch-stats-container"]')!;
+
+		expect(stats.hasAttribute('mask')).toBe(false);
+		expect(svg.querySelector('mask')).toBeNull();
+		expect(stats.querySelector('clipPath > rect')!.getAttribute('rx')).toBe('4');
+		expect(stats.getAttribute('clip-path')).toMatch(/^url\(#table-clip-\d+\)$/);
 	});
 
 	test('keeps the mask of a table without a rounded background', () => {

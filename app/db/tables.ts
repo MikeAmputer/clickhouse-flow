@@ -4,11 +4,13 @@ import { format } from 'sql-formatter';
 export type ChTable = {
 	database: string;
 	name: string;
+	uuid: string;
 	engine: string;
 	engineFull: string;
 	createCommand: string;
 	asSelect: string | null;
 	hasOwnData: boolean;
+	hasStats: boolean;
 	partitionKey: string;
 	sortingKey: string;
 	primaryKey: string;
@@ -34,11 +36,13 @@ const getTablesSql: string = `
 select
     database,
     name,
+    toString(uuid) as uuid,
     engine,
     engine_full as engineFull,
     create_table_query as createCommand,
     as_select as asSelect,
     has_own_data as hasOwnData,
+    (has_own_data = 1 and total_rows is not null) as hasStats,
     partition_key as partitionKey,
     sorting_key as sortingKey,
     primary_key as primaryKey,
