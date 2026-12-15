@@ -1,6 +1,7 @@
-import { Divider, ListItemIcon, ListItemText, Menu, MenuItem } from '@mui/material';
+import { Divider, ListItemIcon, ListItemText, Menu, MenuItem, MenuList, Paper, Popper } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
-import type { MouseEvent, ReactElement } from 'react';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import { useEffect, useRef, useState, type MouseEvent, type ReactElement } from 'react';
 import {
 	resolveMenu,
 	type MenuAction,
@@ -22,7 +23,17 @@ export type ChContextMenuProps = {
 	onClose: () => void;
 };
 
-const menuSx: SxProps<Theme> = {
+type Submenu = {
+	item: MenuItemModel;
+	anchor: HTMLElement;
+	byHover: boolean;
+};
+
+const submenuOpenDelay: number = 300;
+
+const submenuCloseDelay: number = 250;
+
+const menuSx = {
 	'& .MuiPaper-root': {
 		minWidth: 190,
 		marginTop: '4px',
@@ -39,7 +50,7 @@ const menuSx: SxProps<Theme> = {
 		borderRadius: '6px',
 		fontSize: 13.5,
 		gap: '10px',
-		'&:hover, &.Mui-focusVisible': {
+		'&:hover, &.Mui-focusVisible, &.Mui-selected, &.Mui-selected:hover': {
 			backgroundColor: 'rgba(25, 118, 210, 0.08)',
 		},
 	},
@@ -56,10 +67,48 @@ const menuSx: SxProps<Theme> = {
 	'& .MuiDivider-root': {
 		margin: '4px 0',
 	},
-};
+} satisfies SxProps<Theme>;
+
+const submenuSx = {
+	...menuSx,
+	zIndex: 1400,
+	'& .MuiPaper-root': {
+		...menuSx['& .MuiPaper-root'],
+		minWidth: 110,
+		marginTop: 0,
+	},
+} satisfies SxProps<Theme>;
 
 const ChContextMenu: React.FC<ChContextMenuProps> = ({ state, actions, handlers, onClose }) => {
+	const [submenu, setSubmenu] = useState<Submenu | null>(null);
+	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	const cancelTimer = (): void => {
+		if (timer.current != null) {
+			clearTimeout(timer.current);
+			timer.current = null;
+		}
+	};
+
+	const schedule = (action: () => void, delay: number): void => {
+		cancelTimer();
+		timer.current = setTimeout(action, delay);
+	};
+
+	useEffect(() => cancelTimer, []);
+
 	const items: MenuItemModel[] = state ? resolveMenu(actions, state.context, handlers) : [];
+
+	const close = (): void => {
+		cancelTimer();
+		setSubmenu(null);
+		onClose();
+	};
+
+	const closeOnContextMenu = (event: MouseEvent): void => {
+		event.preventDefault();
+		close();
+	};
 
 	const children: ReactElement[] = items.flatMap((item, index): ReactElement[] => {
 		const Icon = item.icon;
@@ -68,8 +117,33 @@ const ChContextMenu: React.FC<ChContextMenuProps> = ({ state, actions, handlers,
 			<MenuItem
 				key={item.id}
 				disabled={!item.enabled}
-				onClick={() => {
-					onClose();
+				selected={submenu?.item.id === item.id}
+				onMouseEnter={(event) => {
+					const anchor: HTMLElement = event.currentTarget;
+
+					if (!item.choices) {
+						if (submenu) {
+							schedule(() => setSubmenu(null), submenuCloseDelay);
+						}
+					} else if (submenu?.item.id === item.id) {
+						cancelTimer();
+					} else {
+						schedule(() => setSubmenu({ item, anchor, byHover: true }), submenuOpenDelay);
+					}
+				}}
+				onMouseLeave={() => {
+					if (item.choices && submenu?.item.id !== item.id) {
+						cancelTimer();
+					}
+				}}
+				onClick={(event) => {
+					if (item.choices) {
+						cancelTimer();
+						setSubmenu({ item, anchor: event.currentTarget, byHover: false });
+						return;
+					}
+
+					close();
 					item.run();
 				}}
 			>
@@ -77,6 +151,7 @@ const ChContextMenu: React.FC<ChContextMenuProps> = ({ state, actions, handlers,
 					<Icon fontSize="small" />
 				</ListItemIcon>
 				<ListItemText>{item.label}</ListItemText>
+				{item.choices && <ChevronRightIcon fontSize="small" sx={{ marginLeft: 'auto', color: '#78909c' }} />}
 			</MenuItem>
 		);
 
@@ -86,23 +161,53 @@ const ChContextMenu: React.FC<ChContextMenuProps> = ({ state, actions, handlers,
 	});
 
 	return (
-		<Menu
-			open={state != null && items.length > 0}
-			onClose={onClose}
-			anchorReference="anchorPosition"
-			anchorPosition={state ? { top: state.y, left: state.x } : undefined}
-			sx={menuSx}
-			slotProps={{
-				root: {
-					onContextMenu: (event: MouseEvent) => {
-						event.preventDefault();
-						onClose();
-					},
-				},
-			}}
-		>
-			{children}
-		</Menu>
+		<>
+			<Menu
+				open={state != null && items.length > 0}
+				onClose={close}
+				anchorReference="anchorPosition"
+				anchorPosition={state ? { top: state.y, left: state.x } : undefined}
+				sx={menuSx}
+				disableEnforceFocus
+				slotProps={{ root: { onContextMenu: closeOnContextMenu } }}
+			>
+				{children}
+			</Menu>
+
+			<Popper
+				open={submenu != null}
+				anchorEl={submenu?.anchor}
+				placement="right-start"
+				modifiers={[{ name: 'offset', options: { offset: [-4, 2] } }]}
+				sx={submenuSx}
+			>
+				<Paper onMouseEnter={cancelTimer} onContextMenu={(event) => event.preventDefault()}>
+					<MenuList
+						autoFocusItem={submenu != null && !submenu.byHover}
+						onKeyDown={(event) => {
+							if (event.key === 'Escape') {
+								close();
+							} else if (event.key === 'ArrowLeft') {
+								submenu?.anchor.focus();
+								setSubmenu(null);
+							}
+						}}
+					>
+						{submenu?.item.choices?.map((choice) => (
+							<MenuItem
+								key={choice.id}
+								onClick={() => {
+									close();
+									choice.run();
+								}}
+							>
+								<ListItemText>{choice.label}</ListItemText>
+							</MenuItem>
+						))}
+					</MenuList>
+				</Paper>
+			</Popper>
+		</>
 	);
 };
 

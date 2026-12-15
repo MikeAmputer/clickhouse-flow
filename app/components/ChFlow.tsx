@@ -7,7 +7,7 @@ import { formatTableStats } from '../utils/tableStats';
 import type { EdgeBox } from '../utils/floatingEdge';
 import { findFreeSpot, type BoxSize } from '../utils/freeSpot';
 import { exportReactFlow, type ExportScope } from '../utils/export';
-import { flowMenuActions, type MenuHandlers } from '../utils/flowMenu';
+import { flowMenuActions, type ExportFormat, type MenuHandlers } from '../utils/flowMenu';
 import { findBoxAt, type IdBox } from '../utils/hitTest';
 import ChContextMenu, { type ContextMenuState } from './ChContextMenu';
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
@@ -341,7 +341,6 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 					.filter((node) => node.selected)
 					.map((node) => node.id),
 				statsTableIds,
-				exportFormat: appSettings?.exportConfig.format ?? 'PDF',
 			},
 		});
 	};
@@ -449,7 +448,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			});
 	};
 
-	const exportFlow = async (nodeIds?: string[]): Promise<void> => {
+	const exportFlow = async (format: ExportFormat, nodeIds?: string[]): Promise<void> => {
 		if (!dbConfigName || !appSettings || isExporting) {
 			return;
 		}
@@ -479,7 +478,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				reactFlowInstance.getNodesBounds(scopeIds ? nodes.filter((node) => scopeIds.has(node.id)) : nodes),
 				appSettings.exportConfig.padding,
 				dbConfigName,
-				appSettings.exportConfig.format,
+				format,
 				scope,
 			);
 
@@ -493,8 +492,8 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	const menuHandlers: MenuHandlers = {
 		showStats: (tableIds) => tableIds.forEach(showStats),
-		exportDiagram: (nodeIds) => {
-			exportFlow(nodeIds);
+		exportDiagram: (format, nodeIds) => {
+			exportFlow(format, nodeIds);
 		},
 	};
 
@@ -522,7 +521,11 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				snapToGrid={appSettings.canvasConfig.snapToGrid}
 			>
 				<Controls style={{ color: '#000' }}>
-					<ControlButton onClick={() => exportFlow()} title="export" disabled={isExporting}>
+					<ControlButton
+						onClick={() => exportFlow(appSettings.exportConfig.format)}
+						title="export"
+						disabled={isExporting}
+					>
 						{isExporting ? <CircularProgress size={12} color="inherit" aria-label="Exporting" /> : <PrintIcon />}
 					</ControlButton>
 				</Controls>

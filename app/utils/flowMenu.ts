@@ -4,16 +4,23 @@ import PrintIcon from '@mui/icons-material/Print';
 
 export type ExportFormat = 'PDF' | 'SVG';
 
+export const exportFormats: readonly ExportFormat[] = ['PDF', 'SVG'];
+
 export type MenuContext = {
 	tableId: string | null;
 	selectedIds: readonly string[];
 	statsTableIds: ReadonlySet<string>;
-	exportFormat: ExportFormat;
 };
 
 export type MenuHandlers = {
 	showStats: (tableIds: string[]) => void;
-	exportDiagram: (nodeIds?: string[]) => void;
+	exportDiagram: (format: ExportFormat, nodeIds?: string[]) => void;
+};
+
+export type MenuChoice = {
+	id: string;
+	label: string;
+	run: (context: MenuContext, handlers: MenuHandlers) => void;
 };
 
 export type MenuAction = {
@@ -23,7 +30,15 @@ export type MenuAction = {
 	label: (context: MenuContext) => string;
 	visibleWhen?: (context: MenuContext) => boolean;
 	enabledWhen?: (context: MenuContext) => boolean;
-	run: (context: MenuContext, handlers: MenuHandlers) => void;
+} & (
+	| { run: (context: MenuContext, handlers: MenuHandlers) => void; choices?: never }
+	| { choices: readonly MenuChoice[]; run?: never }
+);
+
+export type MenuChoiceModel = {
+	id: string;
+	label: string;
+	run: () => void;
 };
 
 export type MenuItemModel = {
@@ -32,6 +47,7 @@ export type MenuItemModel = {
 	icon: SvgIconComponent;
 	label: string;
 	enabled: boolean;
+	choices: MenuChoiceModel[] | null;
 	run: () => void;
 };
 
@@ -42,6 +58,13 @@ const selectedStatsTables = (context: MenuContext): string[] =>
 	context.selectedIds.filter((id) => context.statsTableIds.has(id));
 
 const hasSelection = (context: MenuContext): boolean => context.selectedIds.length > 0;
+
+const exportChoices = (nodeIds: (context: MenuContext) => string[] | undefined): MenuChoice[] =>
+	exportFormats.map((format): MenuChoice => ({
+		id: format,
+		label: format,
+		run: (context, handlers) => handlers.exportDiagram(format, nodeIds(context)),
+	}));
 
 export const flowMenuActions: MenuAction[] = [
 	{
@@ -66,17 +89,17 @@ export const flowMenuActions: MenuAction[] = [
 		id: 'export',
 		group: 'export',
 		icon: PrintIcon,
-		label: (context) => `Export to ${context.exportFormat}`,
+		label: () => 'Export as',
 		visibleWhen: (context) => context.tableId == null,
-		run: (_, handlers) => handlers.exportDiagram(),
+		choices: exportChoices(() => undefined),
 	},
 	{
 		id: 'export-selected',
 		group: 'export',
 		icon: PrintIcon,
-		label: (context) => `Export selected to ${context.exportFormat}`,
+		label: () => 'Export selected as',
 		visibleWhen: hasSelection,
-		run: (context, handlers) => handlers.exportDiagram([...context.selectedIds]),
+		choices: exportChoices((context) => [...context.selectedIds]),
 	},
 ];
 
@@ -93,6 +116,12 @@ export function resolveMenu(
 			icon: action.icon,
 			label: action.label(context),
 			enabled: action.enabledWhen?.(context) ?? true,
-			run: () => action.run(context, handlers),
+			choices:
+				action.choices?.map((choice): MenuChoiceModel => ({
+					id: choice.id,
+					label: choice.label,
+					run: () => choice.run(context, handlers),
+				})) ?? null,
+			run: () => action.run?.(context, handlers),
 		}));
 }
