@@ -27,8 +27,6 @@ import {
 	useNodesState,
 	useEdgesState,
 	useReactFlow,
-	Controls,
-	ControlButton,
 	Panel,
 	useNodesInitialized,
 	MarkerType,
@@ -36,8 +34,7 @@ import {
 
 import '@xyflow/react/dist/style.css';
 
-import PrintIcon from '@mui/icons-material/Print';
-import { CircularProgress } from '@mui/material';
+import { CircularProgress, Stack } from '@mui/material';
 
 const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 
@@ -49,6 +46,8 @@ const distributedStrokes: Record<DistributedEdgeStyle, CSSProperties> = {
 	DASHED: { strokeDasharray: '6 4' },
 	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round', strokeWidth: 2 },
 };
+
+const keepNodesReachable = (): void => {};
 
 const statsNodePrefix = 'stats:';
 
@@ -187,6 +186,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	);
 
 	const [isExporting, setIsExporting] = useState<boolean>(false);
+	const [locked, setLocked] = useState<boolean>(false);
 
 	const [searchOpen, setSearchOpen] = useState<boolean>(false);
 	const [searchQuery, setSearchQuery] = useState<string>('');
@@ -352,6 +352,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 					.filter((node) => node.selected)
 					.map((node) => node.id),
 				statsTableIds,
+				locked,
 			},
 		});
 	};
@@ -499,6 +500,16 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	const menuHandlers: MenuHandlers = {
 		showStats: (tableIds) => tableIds.forEach(showStats),
+		fitView: () => {
+			reactFlowInstance.fitView({ duration: 300 });
+		},
+		toggleLock: () => {
+			if (!locked) {
+				reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+			}
+
+			setLocked(!locked);
+		},
 		closeStats: (tableIds) =>
 			reactFlowInstance.deleteElements({ nodes: tableIds.map((id) => ({ id: statsNodeId(id) })) }),
 		exportDiagram: (format, nodeIds) => {
@@ -519,6 +530,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				onEdgesChange={onEdgesChange}
 				nodeTypes={nodeTypes}
 				edgeTypes={edgeTypes}
+				onNodeClick={keepNodesReachable}
 				onNodeContextMenu={openNodeMenu}
 				onSelectionContextMenu={openSelectionMenu}
 				onPaneContextMenu={(event) => openMenu(event, null)}
@@ -528,16 +540,18 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				proOptions={{ hideAttribution: true }}
 				snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
 				snapToGrid={appSettings.canvasConfig.snapToGrid}
+				nodesDraggable={!locked}
+				nodesConnectable={!locked}
+				elementsSelectable={!locked}
 			>
-				<Controls style={{ color: '#000' }}>
-					<ControlButton
-						onClick={() => exportFlow(appSettings.exportConfig.format)}
-						title="export"
-						disabled={isExporting}
-					>
-						{isExporting ? <CircularProgress size={12} color="inherit" aria-label="Exporting" /> : <PrintIcon />}
-					</ControlButton>
-				</Controls>
+				{isExporting && (
+					<Panel position="bottom-left" export-hide="true">
+						<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
+							<CircularProgress size={14} color="inherit" aria-label="Exporting" />
+							<span>Exporting…</span>
+						</Stack>
+					</Panel>
+				)}
 
 				{searchOpen && (
 					<Panel position="top-right" export-hide="true">

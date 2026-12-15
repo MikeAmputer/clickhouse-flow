@@ -1,6 +1,8 @@
 import type { SvgIconComponent } from '@mui/icons-material';
 import BarChartIcon from '@mui/icons-material/BarChart';
 import CloseIcon from '@mui/icons-material/Close';
+import FitScreenIcon from '@mui/icons-material/FitScreen';
+import LockIcon from '@mui/icons-material/Lock';
 import PrintIcon from '@mui/icons-material/Print';
 import RefreshIcon from '@mui/icons-material/Refresh';
 
@@ -13,6 +15,7 @@ export type MenuContext = {
 	tableId: string | null;
 	statsOfTableId: string | null;
 	selectedStatsOf: readonly string[];
+	locked: boolean;
 	selectedIds: readonly string[];
 	statsTableIds: ReadonlySet<string>;
 };
@@ -20,6 +23,8 @@ export type MenuContext = {
 export type MenuHandlers = {
 	showStats: (tableIds: string[]) => void;
 	closeStats: (tableIds: string[]) => void;
+	fitView: () => void;
+	toggleLock: () => void;
 	exportDiagram: (format: ExportFormat, nodeIds?: string[]) => void;
 };
 
@@ -132,6 +137,22 @@ export const flowMenuActions: MenuAction[] = [
 		label: () => 'Export selected as',
 		visibleWhen: selectionIsTarget,
 		choices: exportChoices((context) => [...context.selectedIds]),
+	},
+	{
+		id: 'fit-view',
+		group: 'view',
+		icon: FitScreenIcon,
+		label: () => 'Fit view',
+		visibleWhen: (context) => context.nodeId == null,
+		run: (_, handlers) => handlers.fitView(),
+	},
+	{
+		id: 'toggle-lock',
+		group: 'view',
+		icon: LockIcon,
+		label: (context) => (context.locked ? 'Unlock layout' : 'Lock layout'),
+		visibleWhen: (context) => context.nodeId == null,
+		run: (_, handlers) => handlers.toggleLock(),
 	},
 	{
 		id: 'close-stats',

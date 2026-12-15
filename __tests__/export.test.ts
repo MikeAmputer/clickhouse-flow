@@ -8,7 +8,6 @@ jest.mock('svg2pdf.js', () => ({ svg2pdf: jest.fn() }));
 const canvas: string = `
 	<div class="react-flow ch-show-selection">
 		<div class="react-flow__viewport" style="transform: translate(5px, 7px) scale(0.5)"></div>
-		<div class="react-flow__controls"></div>
 		<svg>
 			<path class="react-flow__edge-path" id="data" marker-end="url(#arrow)"></path>
 			<path class="react-flow__edge-path" id="distributed"></path>
@@ -87,12 +86,10 @@ describe('exportReactFlow', () => {
 		);
 	});
 
-	it('leaves out controls and selection highlight without touching the canvas', async () => {
+	it('leaves out the selection highlight without touching the canvas', async () => {
 		const copy = await exportedCopy();
 
-		expect(copy.querySelector('.react-flow__controls')).toBeNull();
 		expect(copy.querySelector('.ch-show-selection')).toBeNull();
-		expect(document.querySelector('.react-flow__controls')).not.toBeNull();
 		expect(document.querySelector('.ch-show-selection')).not.toBeNull();
 	});
 

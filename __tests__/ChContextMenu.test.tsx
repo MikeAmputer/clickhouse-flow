@@ -3,7 +3,13 @@ import '@testing-library/jest-dom';
 import ChContextMenu, { type ContextMenuState } from '@/app/components/ChContextMenu';
 import { flowMenuActions, type MenuHandlers } from '@/app/utils/flowMenu';
 
-const handlers: MenuHandlers = { showStats: jest.fn(), closeStats: jest.fn(), exportDiagram: jest.fn() };
+const handlers: MenuHandlers = {
+	showStats: jest.fn(),
+	closeStats: jest.fn(),
+	fitView: jest.fn(),
+	toggleLock: jest.fn(),
+	exportDiagram: jest.fn(),
+};
 const onClose: jest.Mock = jest.fn();
 
 const background: ContextMenuState = {
@@ -14,6 +20,7 @@ const background: ContextMenuState = {
 		tableId: null,
 		statsOfTableId: null,
 		selectedStatsOf: [],
+		locked: false,
 		selectedIds: ['db.a'],
 		statsTableIds: new Set(['db.a']),
 	},
@@ -27,6 +34,7 @@ const table: ContextMenuState = {
 		tableId: 'db.a',
 		statsOfTableId: null,
 		selectedStatsOf: [],
+		locked: false,
 		selectedIds: ['db.a', 'db.b'],
 		statsTableIds: new Set(['db.a']),
 	},
@@ -51,7 +59,18 @@ describe('ChContextMenu', () => {
 		expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
 			'Export as',
 			'Export selected as',
+			'Fit view',
+			'Lock layout',
 		]);
+	});
+
+	it('runs a plain action and closes the menu', () => {
+		renderMenu();
+
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Fit view' }));
+
+		expect(handlers.fitView).toHaveBeenCalledTimes(1);
+		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
 	it('opens the formats of an action instead of running it', () => {

@@ -117,7 +117,6 @@ export const exportReactFlow = async (
 	}
 
 	clone.classList.remove('ch-show-selection');
-	clone.querySelector('.react-flow__controls')?.remove();
 
 	if (scope) {
 		keepOnly(clone, scope);

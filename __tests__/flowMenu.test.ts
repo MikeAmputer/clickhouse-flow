@@ -6,13 +6,20 @@ import {
 	type MenuItemModel,
 } from '../app/utils/flowMenu';
 
-const handlers: MenuHandlers = { showStats: jest.fn(), closeStats: jest.fn(), exportDiagram: jest.fn() };
+const handlers: MenuHandlers = {
+	showStats: jest.fn(),
+	closeStats: jest.fn(),
+	fitView: jest.fn(),
+	toggleLock: jest.fn(),
+	exportDiagram: jest.fn(),
+};
 
 const base: MenuContext = {
 	nodeId: null,
 	tableId: null,
 	statsOfTableId: null,
 	selectedStatsOf: [],
+	locked: false,
 	selectedIds: [],
 	statsTableIds: new Set(['db.a', 'db.b']),
 };
@@ -53,15 +60,43 @@ function find(items: MenuItemModel[], label: string): MenuItemModel {
 beforeEach(() => jest.clearAllMocks());
 
 describe('flow context menu', () => {
-	test('background offers only the whole-diagram export', () => {
-		expect(summary(menu({}))).toEqual([['Export as', true]]);
+	test('background offers the whole-diagram export and the view actions', () => {
+		expect(summary(menu({}))).toEqual([
+			['Export as', true],
+			['Fit view', true],
+			['Lock layout', true],
+		]);
 	});
 
-	test('background with a selection adds only the selected export', () => {
+	test('background with a selection adds the selected export', () => {
 		expect(summary(menu({ selectedIds: ['db.a', 'db.c'] }))).toEqual([
 			['Export as', true],
 			['Export selected as', true],
+			['Fit view', true],
+			['Lock layout', true],
 		]);
+	});
+
+	test('the lock entry follows the lock state', () => {
+		expect(menu({ locked: true }).map((item) => item.label)).toContain('Unlock layout');
+		expect(menu({ locked: true }).map((item) => item.label)).not.toContain('Lock layout');
+	});
+
+	test('fit view and the lock toggle call their handlers', () => {
+		const items: MenuItemModel[] = menu({});
+
+		find(items, 'Fit view').run();
+		find(items, 'Lock layout').run();
+
+		expect(handlers.fitView).toHaveBeenCalledTimes(1);
+		expect(handlers.toggleLock).toHaveBeenCalledTimes(1);
+	});
+
+	test('view actions are left out on any node', () => {
+		const labels = (items: MenuItemModel[]): string[] => items.map((item) => item.label);
+
+		expect(labels(menu(onTable('db.a')))).not.toContain('Fit view');
+		expect(labels(menu(onStats('db.a')))).not.toContain('Lock layout');
 	});
 
 	test('a table offers only its own stats', () => {
