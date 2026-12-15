@@ -26,6 +26,7 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 - Right-click a table and choose `Show stats` to open a temporary stats node next to it. It can be dragged around and closed. Times are in UTC; hover one to see it in your browser time zone.
 - `Ctrl+F` (`Cmd+F` on macOS) searches table and column names. Matches are highlighted and other tables are faded.
 - `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
+- `Ctrl+A` (`Cmd+A` on macOS) selects every node on the canvas.
 - `Esc` clears the table selection. With nothing selected, it closes the search.
 - Hold `Shift` and click tables to select several of them, or hold `Shift` and drag over the canvas to select an area. Selected tables can be dragged together.
 
