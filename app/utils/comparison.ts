@@ -1,5 +1,5 @@
 import type { ComparisonSideInfo } from '@/app/actions';
-import { withoutDatabaseNames } from '@/app/classes/ChDdl';
+import { withoutDatabaseNames } from '@/app/schema/ChDdl';
 import {
 	compareSchemas,
 	type ColumnDiff,
@@ -9,8 +9,8 @@ import {
 	type ObjectDiff,
 	type SchemaDiffResult,
 	type SchemaSide,
-} from '@/app/classes/ChDiff';
-import type { TableEntry } from '@/app/classes/ChModel';
+} from '@/app/schema/ChDiff';
+import type { TableEntry } from '@/app/schema/ChModel';
 import type { ChTableProps, ChTableDefinitions, ChTableDiffProps } from '@/app/components/ChTable';
 import type { ChColumnProps } from '@/app/components/ChColumn';
 import type { ChTableNodeProps } from '@/app/components/ChTableNode';

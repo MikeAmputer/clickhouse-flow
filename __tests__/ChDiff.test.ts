@@ -4,7 +4,7 @@ import {
 	type ObjectDiff,
 	type SchemaDiff,
 	type SchemaSide,
-} from '../app/classes/ChDiff';
+} from '../app/schema/ChDiff';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 

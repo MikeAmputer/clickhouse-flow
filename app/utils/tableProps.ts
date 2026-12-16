@@ -1,6 +1,6 @@
 import type { ChTableProps } from '@/app/components/ChTable';
-import type { TableEntry } from '@/app/classes/ChModel';
-import { formatRefreshStrategy } from '@/app/classes/ChRefresh';
+import type { TableEntry } from '@/app/schema/ChModel';
+import { formatRefreshStrategy } from '@/app/schema/ChRefresh';
 import type { EngineArgumentsStyle, MaterializedViewsConfig } from '@/app/config';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
 

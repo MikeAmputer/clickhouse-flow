@@ -1,4 +1,4 @@
-import { normalizeDdl, type DdlNormalization } from '@/app/classes/ChDdl';
+import { normalizeDdl, type DdlNormalization } from '@/app/schema/ChDdl';
 
 export type DiffSegment = {
 	text: string;

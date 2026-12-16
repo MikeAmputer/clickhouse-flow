@@ -25,7 +25,7 @@ Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — s
 - `app/page.tsx` — single client page. Calls server actions, builds a `ChModel`, maps to node props, renders `ChFlowProvider`.
 - `app/actions.ts` — `'use server'` actions: `getAvailableDatabases`, `getDatabaseInfo(configName)`, `getAppSettings`. Only place the client talks to ClickHouse (via server). Browser never sees connection settings.
 - `app/db/` — ClickHouse client (`createClient`, `executeQuery`) and queries against `system.tables` / `system.columns` (`tables.ts`, `columns.ts`).
-- `app/classes/ChModel.ts` — builds tables/columns map and **table-to-table transitions by regex-parsing `create_table_query`** (`TO`, `FROM`, optionally `JOIN` clauses; also `extractRefreshExpression` for refreshable MVs). Edge detection is regex-based, so changes here need tests.
+- `app/schema/ChModel.ts` — builds tables/columns map and **table-to-table transitions by regex-parsing `create_table_query`** (`TO`, `FROM`, optionally `JOIN` clauses; also `extractRefreshExpression` for refreshable MVs). Edge detection is regex-based, so changes here need tests.
 - `app/components/` — `ChFlow` (React Flow canvas, export), `ChTableNode`/`ChTable*`/`ChEngine*`/`ChColumn` (node rendering), `DatabaseSelector`, `SqlTableInfo`.
 - `app/utils/tableLayout.ts` — table placement: each lineage is laid out on its own and stacked, tables without edges form a grid below. `layerOrder.ts` assigns columns and orders them to reduce edge crossings (a table joined by only one view stays below that view's data sources); `layerPositions.ts` sets vertical positions.
 - `app/nodes/index.ts` — React Flow custom `nodeTypes` (`ch-table`).

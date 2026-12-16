@@ -1,4 +1,4 @@
-import { normalizeDdl, normalizeEngine, withoutDatabaseNames, type DdlNormalization } from '../app/classes/ChDdl';
+import { normalizeDdl, normalizeEngine, withoutDatabaseNames, type DdlNormalization } from '../app/schema/ChDdl';
 
 const options = (database: string, overrides: Partial<DdlNormalization> = {}): DdlNormalization => ({
 	databases: new Set([database]),
