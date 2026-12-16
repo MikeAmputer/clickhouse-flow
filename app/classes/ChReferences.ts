@@ -4,9 +4,16 @@
  *   ENGINE = Distributed('cluster', 'database', 'table'[, sharding_key[, 'policy']])
  *   ENGINE = Dictionary('database.dictionary')
  *   SOURCE(CLICKHOUSE(DB 'database' TABLE 'table' ...))
+ *   SOURCE(CLICKHOUSE(QUERY 'SELECT ...' ...))
  *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...)
  */
 import { ChTable } from '@/app/db/tables';
+import { blankQuoted, unquote as unquoteToken } from './ChQuoting';
+
+export type SourceQuery = {
+	query: string;
+	database: string;
+};
 
 const distributedRegex = /^Distributed\s*\(\s*'(?:[^'\\]|\\.)*'\s*,\s*'((?:[^'\\]|\\.)*)'\s*,\s*'((?:[^'\\]|\\.)*)'/;
 const dictionaryEngineRegex = /^Dictionary\s*\(\s*'((?:[^'\\]|\\.)*)'\s*\)/;
@@ -41,8 +48,22 @@ export function findDictionaryLookups(table: ChTable): string[] {
 		.map((match) => qualify(unescape(match[1]), table.database));
 }
 
+export function findDictionarySourceQuery(table: ChTable): SourceQuery | null {
+	const parameters = parseClickHouseSource(table);
+	const query: string | undefined = parameters?.get('QUERY');
+
+	return query ? { query, database: parameters?.get('DB') || table.database } : null;
+}
+
 function findClickHouseSourceTable(table: ChTable): string | null {
-	const source = table.createCommand.match(clickHouseSourceRegex);
+	const parameters = parseClickHouseSource(table);
+	const name: string | undefined = parameters?.get('TABLE');
+
+	return name ? `${parameters?.get('DB') || table.database}.${name}` : null;
+}
+
+function parseClickHouseSource(table: ChTable): Map<string, string> | null {
+	const source = blankQuoted(table.createCommand).match(clickHouseSourceRegex);
 
 	if (!source) {
 		return null;
@@ -54,21 +75,16 @@ function findClickHouseSourceTable(table: ChTable): string | null {
 	let parameter: RegExpExecArray | null = sourceParameterRegex.exec(table.createCommand);
 
 	while (parameter) {
-		parameters.set(parameter[1].toUpperCase(), unquote(parameter[2]));
+		const value = parameter[2];
+		parameters.set(parameter[1].toUpperCase(), value.startsWith("'") ? unquoteToken(value) : value);
 		parameter = sourceParameterRegex.exec(table.createCommand);
 	}
 
-	const name: string | undefined = parameters.get('TABLE');
-
-	return name ? `${parameters.get('DB') || table.database}.${name}` : null;
+	return parameters;
 }
 
 function qualify(name: string, database: string): string {
 	return name.includes('.') ? name : `${database}.${name}`;
-}
-
-function unquote(value: string): string {
-	return value.startsWith("'") ? unescape(value.slice(1, -1)) : value;
 }
 
 function unescape(value: string): string {

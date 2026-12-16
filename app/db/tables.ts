@@ -29,8 +29,18 @@ export const getTables = async (client: ClickHouseClient, databases: string[]): 
 	}));
 };
 
-const formatSql = (sql: string | null): string | null =>
-	sql ? format(sql, { language: 'clickhouse', expressionWidth: 40 }) : null;
+const formatSql = (sql: string | null): string | null => {
+	if (!sql) {
+		return null;
+	}
+
+	try {
+		return format(sql, { language: 'clickhouse', expressionWidth: 40 });
+	} catch (error) {
+		console.warn('Failed to format a statement, using it as is:', error);
+		return sql;
+	}
+};
 
 const getTablesSql: string = `
 select

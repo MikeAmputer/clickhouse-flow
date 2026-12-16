@@ -578,15 +578,270 @@ describe('ChModel known limitations', () => {
 
 		expect(transitionsOf([source, view])).toEqual([['d.src', 'd.mv']]);
 	});
+});
 
-	test('a subquery in a comma-separated FROM list hides the tables after it', () => {
+describe('ChModel quoted text', () => {
+	const events = makeTable('d', 'events');
+	const users = makeTable('d', 'users');
+
+	test.each([
+		['an alias that mentions FROM', 'SELECT id AS `copied from d.users today` FROM d.events'],
+		['an alias that mentions TO', 'SELECT id AS `sent to d.users today` FROM d.events'],
+		['an alias that mentions JOIN', 'SELECT id AS `left join d.users here` FROM d.events'],
+		['an alias that mentions IN', 'SELECT id AS `found in d.users today` FROM d.events'],
+		['a double-quoted alias', 'SELECT id AS "copied from d.users today" FROM d.events'],
+	])('%s is not a reference', (_, query) => {
+		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
+
+		expect(transitionsOf([events, users, view], true)).toEqual([['d.events', 'd.mv']]);
+	});
+
+	test('a column name that mentions TO is not a reference', () => {
+		const table = makeTable('d', 't', {
+			createCommand: 'CREATE TABLE d.t (`moved to d.users today` UInt8) ENGINE = MergeTree ORDER BY tuple()',
+		});
+
+		expect(transitionsOf([table, users])).toEqual([]);
+	});
+
+	test.each([
+		['a backtick', 'odd`name', '`odd\\`name`'],
+		['a doubled backtick', 'odd`name', '`odd``name`'],
+		['a backslash', 'odd\\name', '`odd\\\\name`'],
+	])('a table with %s in its name is still linked', (_, name, quoted) => {
+		const odd = makeTable('d', name);
+		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS SELECT 1 FROM d.${quoted} WHERE 1`);
+
+		expect(transitionsOf([odd, view])).toEqual([[`d.${name}`, 'd.mv']]);
+	});
+
+	test('a comment that mentions a dictionary source is not a reference', () => {
+		const table = makeTable('d', 't', {
+			createCommand:
+				"CREATE TABLE d.t (id UInt64) ENGINE = MergeTree ORDER BY id COMMENT 'was SOURCE(CLICKHOUSE(TABLE users)) before'",
+		});
+
+		expect(transitionsOf([table, users])).toEqual([]);
+	});
+});
+
+describe('ChModel clauses that look like table references', () => {
+	const events = makeTable('d', 'events');
+	const users = makeTable('d', 'users');
+
+	test.each([
+		'ARRAY JOIN d.users',
+		'LEFT ARRAY JOIN d.users',
+		'array join d.users',
+		'ARRAY JOIN\n  d.users',
+		'WHERE id IS DISTINCT FROM d.users',
+		'WHERE id IS NOT DISTINCT FROM d.users',
+		'WHERE id is distinct from d.users',
+	])('%s', (clause) => {
+		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS SELECT id FROM d.events ${clause}`);
+
+		expect(transitionsOf([events, users, view], true)).toEqual([['d.events', 'd.mv']]);
+	});
+
+	test.each([
+		['a table named array', 'SELECT 1 FROM d.array JOIN d.users USING id', 'array'],
+		['an alias named array', 'SELECT 1 FROM d.events AS array JOIN d.users USING id', 'events'],
+	])('a JOIN after %s is still a reference', (_, query, first) => {
+		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
+
+		expect(transitionsOf([makeTable('d', first), users, view], true)).toEqual([
+			[`d.${first}`, 'd.mv'],
+			['d.users', 'd.mv'],
+		]);
+	});
+
+	test('a JOIN after an ARRAY JOIN is still a reference', () => {
 		const view = makeView(
 			'd',
 			'mv',
-			'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.src AS a, (SELECT 1) AS s, d.other AS c WHERE 1',
+			'CREATE MATERIALIZED VIEW d.mv AS SELECT id FROM d.events ARRAY JOIN tags AS tag JOIN d.users USING id',
 		);
 
-		expect(transitionsOf([source, other, view], true)).toEqual([['d.src', 'd.mv']]);
+		expect(transitionsOf([events, users, view], true)).toEqual([
+			['d.events', 'd.mv'],
+			['d.users', 'd.mv'],
+		]);
+	});
+});
+
+describe('ChModel comma joins after other FROM items', () => {
+	const events = makeTable('d', 'events');
+	const users = makeTable('d', 'users');
+	const other = makeTable('d', 'other');
+	const viewOf = (query: string): ChTable => makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
+
+	test.each([
+		['a subquery', 'SELECT 1 FROM (SELECT id FROM d.events) AS s, d.users AS u'],
+		['SAMPLE', 'SELECT 1 FROM d.events AS e SAMPLE 5 / 10, d.users AS u'],
+		['SAMPLE with OFFSET', 'SELECT 1 FROM d.events AS e SAMPLE 1 / 10 OFFSET 1 / 2, d.users AS u'],
+		['FINAL and SAMPLE', 'SELECT 1 FROM d.events AS e FINAL SAMPLE 0.5, d.users'],
+	])('after %s', (_, query) => {
+		expect(transitionsOf([events, users, viewOf(query)], true)).toEqual([
+			['d.events', 'd.mv'],
+			['d.users', 'd.mv'],
+		]);
+	});
+
+	test('after a table function', () => {
+		expect(transitionsOf([users, viewOf('SELECT 1 FROM numbers(10) AS n, d.users AS u')], true)).toEqual([
+			['d.users', 'd.mv'],
+		]);
+	});
+
+	test('after a subquery in the middle of the list', () => {
+		expect(
+			transitionsOf(
+				[events, other, viewOf('SELECT 1 FROM d.events AS a, (SELECT 1) AS s, d.other AS c WHERE 1')],
+				true,
+			),
+		).toEqual([
+			['d.events', 'd.mv'],
+			['d.other', 'd.mv'],
+		]);
+	});
+
+	test('they are join transitions', () => {
+		const model = new ChModel(
+			[events, users, viewOf('SELECT 1 FROM (SELECT id FROM d.events) AS s, d.users AS u')],
+			[],
+			true,
+		);
+
+		expect(model.getJoinTransitions()).toEqual([['d.users', 'd.mv']]);
+	});
+
+	test('and are left out when joins are not respected', () => {
+		expect(
+			transitionsOf([events, users, viewOf('SELECT 1 FROM (SELECT id FROM d.events) AS s, d.users AS u')]),
+		).toEqual([['d.events', 'd.mv']]);
+	});
+
+	test.each([
+		'WHERE has([1], id), d.users',
+		'GROUP BY id, d.users',
+		'ORDER BY id, d.users',
+		'LIMIT 1, d.users',
+		'SETTINGS a = 1, d.users',
+		'JOIN d.events AS x ON x.id = id WHERE f(1), d.users',
+	])('a comma after the FROM list is over is not a join: %s', (tail) => {
+		expect(transitionsOf([events, users, viewOf(`SELECT 1 FROM d.events ${tail}`)], true)).toEqual([
+			['d.events', 'd.mv'],
+		]);
+	});
+});
+
+describe('ChModel dictionary() table function', () => {
+	const users = makeTable('d', 'users');
+	const dictionary = makeTable('d', 'dict', { engine: 'Dictionary', engineFull: '', createCommand: '' });
+	const viewOf = (query: string): ChTable => makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
+
+	test.each(["dictionary('d.dict')", "dictionary('dict')", "dictionary ('d.dict')", 'dictionary(d.dict)'])(
+		'FROM %s',
+		(call) => {
+			expect(transitionsOf([dictionary, viewOf(`SELECT id FROM ${call}`)])).toEqual([['d.dict', 'd.mv']]);
+		},
+	);
+
+	test('JOIN dictionary() is a join transition', () => {
+		const model = new ChModel(
+			[users, dictionary, viewOf("SELECT id FROM d.users JOIN dictionary('d.dict') AS x USING id")],
+			[],
+			true,
+		);
+
+		expect(model.getJoinTransitions()).toEqual([['d.dict', 'd.mv']]);
+	});
+
+	test('dictionary() after a comma is a join transition', () => {
+		const model = new ChModel(
+			[users, dictionary, viewOf("SELECT id FROM d.users AS u, dictionary('d.dict') AS x")],
+			[],
+			true,
+		);
+
+		expect(model.getJoinTransitions()).toEqual([['d.dict', 'd.mv']]);
+	});
+
+	test('the text inside a string literal is not a call', () => {
+		expect(transitionsOf([dictionary, viewOf("SELECT 'from dictionary(\\'d.dict\\')' AS note")])).toEqual([]);
+	});
+});
+
+describe('ChModel dictionary source queries', () => {
+	const events = makeTable('d', 'events');
+	const users = makeTable('d', 'users');
+	const dictionary = (query: string): ChTable =>
+		makeTable('d', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand: `CREATE DICTIONARY d.dict (id UInt64) PRIMARY KEY id SOURCE (CLICKHOUSE (QUERY '${query}')) LAYOUT (HASHED ())`,
+		});
+
+	test.each([
+		['on one line', 'SELECT id, name FROM d.events'],
+		['on several lines', 'SELECT id, name\\nFROM\\nd.events'],
+		['with a string inside', "SELECT id FROM d.events WHERE kind = \\'from d.users \\'"],
+		['with quoted names', 'SELECT id FROM `d`.`events`'],
+	])('links the table a query reads from: %s', (_, query) => {
+		expect(transitionsOf([events, users, dictionary(query)], true)).toEqual([['d.events', 'd.dict']]);
+	});
+
+	test('tables joined in the query are join transitions', () => {
+		const model = new ChModel(
+			[events, users, dictionary('SELECT id FROM d.events AS e JOIN d.users AS u USING id')],
+			[],
+			true,
+		);
+
+		expect(model.getTransitions()).toEqual([
+			['d.events', 'd.dict'],
+			['d.users', 'd.dict'],
+		]);
+		expect(model.getJoinTransitions()).toEqual([['d.users', 'd.dict']]);
+	});
+
+	test('joined tables are left out when joins are not respected', () => {
+		expect(
+			transitionsOf([events, users, dictionary('SELECT id FROM d.events AS e JOIN d.users AS u USING id')]),
+		).toEqual([['d.events', 'd.dict']]);
+	});
+
+	test.each([
+		['an unqualified name', 'SELECT id FROM events'],
+		['an unqualified name before a clause', 'SELECT id FROM events WHERE id > 1'],
+		['a line comment with an apostrophe', "SELECT id -- don\\'t touch\\nFROM events"],
+	])('resolves %s against the database of the dictionary', (_, query) => {
+		expect(transitionsOf([events, users, dictionary(query)], true)).toEqual([['d.events', 'd.dict']]);
+	});
+
+	test('resolves unqualified names against the DB of the source when it names one', () => {
+		const table = makeTable('d', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand:
+				"CREATE DICTIONARY d.dict (id UInt64) SOURCE (CLICKHOUSE (DB 'raw' QUERY 'SELECT id FROM events'))",
+		});
+
+		expect(transitionsOf([events, makeTable('raw', 'events'), table])).toEqual([['raw.events', 'd.dict']]);
+	});
+
+	test('a table function in a query is not a table', () => {
+		expect(transitionsOf([makeTable('d', 'numbers'), dictionary('SELECT number FROM numbers (10)')], true)).toEqual([]);
+	});
+
+	test('a query of an external source is not read', () => {
+		const table = makeTable('d', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand: "CREATE DICTIONARY d.dict (id UInt64) SOURCE (POSTGRESQL(QUERY 'SELECT id FROM d.events'))",
+		});
+
+		expect(transitionsOf([events, table], true)).toEqual([]);
 	});
 });
 
