@@ -100,6 +100,18 @@ describe('exportReactFlow', () => {
 		expect(copy.querySelector('#distributed')?.hasAttribute('marker-end')).toBe(false);
 	});
 
+	it('gives a colored edge an arrow of the same color', async () => {
+		const edge = document.querySelector<SVGPathElement>('#data') as SVGPathElement;
+		edge.style.stroke = 'rgb(46, 125, 50)';
+
+		const copy = await exportedCopy();
+		const marker = copy.querySelector('#arrow-closed-rgb4612550');
+
+		expect(copy.querySelector('#data')?.getAttribute('stroke')).toBe('rgb(46, 125, 50)');
+		expect(copy.querySelector('#data')?.getAttribute('marker-end')).toBe('url(#arrow-closed-rgb4612550)');
+		expect(marker?.querySelector('path')?.getAttribute('fill')).toBe('rgb(46, 125, 50)');
+	});
+
 	it('exports only the requested nodes and the edges between them', async () => {
 		document.body.innerHTML = graph;
 

@@ -10,10 +10,14 @@ import { exportReactFlow, type ExportScope } from '../utils/export';
 import { flowMenuActions, type ExportFormat, type MenuHandlers } from '../utils/flowMenu';
 import { findBoxAt, type IdBox } from '../utils/hitTest';
 import ChContextMenu, { type ContextMenuState } from './ChContextMenu';
+import ChDiffPanel, { DiffPanelContext, type ComparedNames } from './ChDiffPanel';
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
 import type { DistributedEdgeStyle } from '../config';
+import { diffColors } from '../ui/diffColors';
+import type { ComparisonStatus, ComparisonSummary as ComparisonSummaryData, EdgeStatus } from '../utils/comparison';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
+import ComparisonSummary from './ComparisonSummary';
 import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
 import { assignHandles, layoutTables, type NodeBox, type NodeSize } from '../utils/tableLayout';
@@ -47,6 +51,13 @@ const distributedStrokes: Record<DistributedEdgeStyle, CSSProperties> = {
 	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round', strokeWidth: 2 },
 };
 
+const edgeColors: Record<EdgeStatus, string> = {
+	added: diffColors.added.strong,
+	removed: diffColors.removed.strong,
+	changed: diffColors.changed.strong,
+	same: '#000',
+};
+
 const keepNodesReachable = (): void => {};
 
 const statsNodePrefix = 'stats:';
@@ -66,13 +77,24 @@ export type ChFlowProps = {
 	distributedTransitions: [source: string, target: string][];
 	dashJoins: boolean;
 	distributedEdgeStyle: DistributedEdgeStyle;
+	edgeStatuses?: ReadonlyMap<string, EdgeStatus>;
+	comparedNames?: ComparedNames;
+	summary?: ComparisonSummaryData;
 	appSettings: AppSettings | null;
 	dbConfigName: string | null;
 };
 
 export type ChFlowProviderProps = ChFlowProps & {
+	summarySlot?: HTMLElement | null;
 	onLayoutReady: (dbConfigName: string) => void;
 };
+
+function findTablesWithStatus(tableNodes: ChTableNodeProps[], status: ComparisonStatus): SearchMatches {
+	return {
+		tables: new Set(tableNodes.filter((node) => node.table.diff?.status === status).map((node) => node.table.fullName)),
+		columns: new Map(),
+	};
+}
 
 const ChFlow: React.FC<ChFlowProviderProps> = ({
 	tableNodes,
@@ -81,6 +103,10 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	distributedTransitions,
 	dashJoins,
 	distributedEdgeStyle,
+	edgeStatuses,
+	comparedNames,
+	summary,
+	summarySlot,
 	appSettings,
 	dbConfigName,
 	onLayoutReady,
@@ -114,6 +140,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		return assignHandles(boxes, transitions).map(({ source, target, sourceIndex, targetIndex }, index) => {
 			const key: string = JSON.stringify([source, target]);
 			const isDistributed: boolean = distributedKeys.has(key);
+			const color: string = edgeColors[edgeStatuses?.get(key) ?? 'same'];
 
 			return {
 				id: `edge-${index}`,
@@ -123,11 +150,11 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				targetHandle: `${target}-in-${targetIndex}`,
 				animated: false,
 				style: {
-					stroke: '#000',
+					stroke: color,
 					strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
 					...(isDistributed ? distributedStrokes[distributedEdgeStyle] : {}),
 				},
-				markerEnd: isDistributed ? undefined : arrowMarker,
+				markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
 			};
 		});
 	};
@@ -190,6 +217,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	const [searchOpen, setSearchOpen] = useState<boolean>(false);
 	const [searchQuery, setSearchQuery] = useState<string>('');
+	const [focusedStatus, setFocusedStatus] = useState<ComparisonStatus | null>(null);
 	const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
 	const [searchSuspended, setSearchSuspended] = useState<boolean>(false);
 	const searchInputRef = useRef<HTMLInputElement>(null);
@@ -199,11 +227,13 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	const matches = useMemo<SearchMatches | null>(
 		() =>
-			findMatches(
-				tableNodes.map((node) => node.table),
-				searchQuery,
-			),
-		[tableNodes, searchQuery],
+			focusedStatus
+				? findTablesWithStatus(tableNodes, focusedStatus)
+				: findMatches(
+						tableNodes.map((node) => node.table),
+						searchQuery,
+					),
+		[tableNodes, searchQuery, focusedStatus],
 	);
 
 	const matchIds = useMemo<string[]>(
@@ -246,27 +276,32 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	const closeSearch = useCallback((): void => {
 		setSearchOpen(false);
 		setSearchQuery('');
+		setFocusedStatus(null);
 		setActiveMatchIndex(0);
 	}, []);
 
-	const changeSearchQuery = (query: string): void => {
-		const nextMatches: SearchMatches | null = findMatches(
-			tableNodes.map((node) => node.table),
-			query,
-		);
-
+	const centerOnFirst = (nextMatches: SearchMatches | null): void => {
 		const positions: Map<string, NodePosition> = new Map(
 			reactFlowInstance.getNodes().map((node): [string, NodePosition] => [node.id, node.position]),
 		);
 
 		const ids = sortByLineage(nextMatches?.tables ?? [], positions, transitions);
 
-		setSearchQuery(query);
 		setActiveMatchIndex(0);
 
 		if (ids.length > 0) {
 			centerOnTable(ids[0]);
 		}
+	};
+
+	const changeSearchQuery = (query: string): void => {
+		setSearchQuery(query);
+		centerOnFirst(
+			findMatches(
+				tableNodes.map((node) => node.table),
+				query,
+			),
+		);
 	};
 
 	const stepMatch = (delta: number): void => {
@@ -280,14 +315,30 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		centerOnTable(matchIds[next]);
 	};
 
+	const focusStatus = (status: ComparisonStatus): void => {
+		if (status === focusedStatus) {
+			stepMatch(1);
+			return;
+		}
+
+		closeSearch();
+		setFocusedStatus(status);
+		centerOnFirst(findTablesWithStatus(tableNodes, status));
+	};
+
 	useEffect(() => {
 		if (!hasSettings || !hasTables) {
 			return;
 		}
 
 		const onKeyDown = (event: KeyboardEvent): void => {
+			if (event.target instanceof Element && event.target.closest('.MuiModal-root')) {
+				return;
+			}
+
 			if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
 				event.preventDefault();
+				setFocusedStatus(null);
 				setSearchOpen(true);
 
 				requestAnimationFrame(() => {
@@ -351,6 +402,9 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	}, [reactFlowInstance, hasTables, locked]);
 
 	const [menu, setMenu] = useState<ContextMenuState | null>(null);
+
+	const [diffTableId, setDiffTableId] = useState<string | null>(null);
+	const diffTable: ChTableProps | undefined = tableNodes.find((node) => node.table.fullName === diffTableId)?.table;
 
 	const statsTableIds = useMemo<ReadonlySet<string>>(
 		() => new Set(tableNodes.filter((node) => node.table.hasStats).map((node) => node.table.fullName)),
@@ -546,55 +600,82 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	return appSettings ? (
 		<SearchContext.Provider value={searchContextValue}>
-			<ReactFlow
-				id="clickhouse-dag-flow"
-				className="ch-show-selection"
-				multiSelectionKeyCode={multiSelectionKeys}
-				style={{ background: appSettings.canvasConfig.backgroundColor }}
-				nodes={nodes}
-				edges={edges}
-				onNodesChange={onNodesChange}
-				onEdgesChange={onEdgesChange}
-				nodeTypes={nodeTypes}
-				edgeTypes={edgeTypes}
-				onNodeClick={keepNodesReachable}
-				onNodeContextMenu={openNodeMenu}
-				onSelectionContextMenu={openSelectionMenu}
-				onPaneContextMenu={(event) => openMenu(event, null)}
-				onNodesDelete={removeStatsOfDeletedTables}
-				minZoom={0.1}
-				maxZoom={1}
-				proOptions={{ hideAttribution: true }}
-				snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
-				snapToGrid={appSettings.canvasConfig.snapToGrid}
-				nodesDraggable={!locked}
-				nodesConnectable={!locked}
-				elementsSelectable={!locked}
-			>
-				{isExporting && (
-					<Panel position="bottom-left" export-hide="true">
-						<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
-							<CircularProgress size={14} color="inherit" aria-label="Exporting" />
-							<span>Exporting…</span>
-						</Stack>
-					</Panel>
-				)}
+			<DiffPanelContext.Provider value={comparedNames ? setDiffTableId : null}>
+				<ReactFlow
+					id="clickhouse-dag-flow"
+					className="ch-show-selection"
+					multiSelectionKeyCode={multiSelectionKeys}
+					style={{ background: appSettings.canvasConfig.backgroundColor }}
+					nodes={nodes}
+					edges={edges}
+					onNodesChange={onNodesChange}
+					onEdgesChange={onEdgesChange}
+					nodeTypes={nodeTypes}
+					edgeTypes={edgeTypes}
+					onNodeClick={keepNodesReachable}
+					onNodeContextMenu={openNodeMenu}
+					onSelectionContextMenu={openSelectionMenu}
+					onPaneContextMenu={(event) => openMenu(event, null)}
+					onNodesDelete={removeStatsOfDeletedTables}
+					minZoom={0.1}
+					maxZoom={1}
+					proOptions={{ hideAttribution: true }}
+					snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
+					snapToGrid={appSettings.canvasConfig.snapToGrid}
+					nodesDraggable={!locked}
+					nodesConnectable={!locked}
+					elementsSelectable={!locked}
+				>
+					{isExporting && (
+						<Panel position="bottom-left" export-hide="true">
+							<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
+								<CircularProgress size={14} color="inherit" aria-label="Exporting" />
+								<span>Exporting…</span>
+							</Stack>
+						</Panel>
+					)}
 
-				{searchOpen && (
-					<Panel position="top-right" export-hide="true">
-						<ChSearch
-							query={searchQuery}
-							onQueryChange={changeSearchQuery}
-							matchCount={matchIds.length}
-							activeIndex={activeMatchIndex}
-							onNext={() => stepMatch(1)}
-							onPrevious={() => stepMatch(-1)}
-							onClose={closeSearch}
-							inputRef={searchInputRef}
-						/>
-					</Panel>
+					{searchOpen && (
+						<Panel position="top-right" export-hide="true">
+							<ChSearch
+								query={searchQuery}
+								onQueryChange={changeSearchQuery}
+								matchCount={matchIds.length}
+								activeIndex={activeMatchIndex}
+								onNext={() => stepMatch(1)}
+								onPrevious={() => stepMatch(-1)}
+								onClose={closeSearch}
+								inputRef={searchInputRef}
+							/>
+						</Panel>
+					)}
+				</ReactFlow>
+			</DiffPanelContext.Provider>
+
+			{comparedNames && diffTable?.diff?.definitions && (
+				<ChDiffPanel
+					table={diffTable}
+					definitions={diffTable.diff.definitions}
+					names={comparedNames}
+					onClose={() => setDiffTableId(null)}
+				/>
+			)}
+
+			{summary &&
+				summarySlot &&
+				createPortal(
+					<ComparisonSummary
+						summary={summary}
+						focusedStatus={focusedStatus}
+						matchCount={matchIds.length}
+						activeIndex={activeMatchIndex}
+						onSelect={focusStatus}
+						onNext={() => stepMatch(1)}
+						onPrevious={() => stepMatch(-1)}
+						onClose={closeSearch}
+					/>,
+					summarySlot,
 				)}
-			</ReactFlow>
 
 			<ChContextMenu state={menu} actions={flowMenuActions} handlers={menuHandlers} onClose={() => setMenu(null)} />
 		</SearchContext.Provider>

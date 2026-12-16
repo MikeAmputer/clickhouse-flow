@@ -69,6 +69,49 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	}
 }
 
+export type ComparisonSideInfo = {
+	databases: string[];
+	info: DatabaseInfo;
+};
+
+export type ComparisonInfoResult =
+	{ ok: true; base: ComparisonSideInfo; target: ComparisonSideInfo } | { ok: false; error: string };
+
+type ComparisonSideResult = { ok: true; side: ComparisonSideInfo } | { ok: false; error: string };
+
+export async function getComparisonInfo(baseName: string, targetName: string): Promise<ComparisonInfoResult> {
+	const [base, target] = await Promise.all([loadComparisonSide(baseName), loadComparisonSide(targetName)]);
+
+	if (!base.ok) {
+		return base;
+	}
+
+	if (!target.ok) {
+		return target;
+	}
+
+	return { ok: true, base: base.side, target: target.side };
+}
+
+async function loadComparisonSide(configName: string): Promise<ComparisonSideResult> {
+	try {
+		const databaseConfig = getDatabaseConfigs().get(configName);
+
+		if (!databaseConfig) {
+			return { ok: false, error: `The database configuration "${configName}" was not found.` };
+		}
+
+		return {
+			ok: true,
+			side: { databases: databaseConfig.targetDatabases, info: await loadDatabaseInfo(configName) },
+		};
+	} catch (error) {
+		console.error(`Failed to load database "${configName}" for comparison:`, error);
+
+		return { ok: false, error: `Could not load "${configName}". ${describeDatabaseError(error)}` };
+	}
+}
+
 export type TableStatsResult = { ok: true; stats: ChTableStats | null } | { ok: false; error: string };
 
 export async function getTableStats(configName: string, fullName: string): Promise<TableStatsResult> {

@@ -7,10 +7,12 @@ const MIN_WIDTH = 150;
 export type DatabaseSelectorProps = {
 	databases: string[];
 	selected: string;
+	placeholder?: string;
 	callback: (dbConfigName: string) => void;
 };
 
 const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
+	const placeholder: string = props.placeholder ?? 'Database';
 	const trigger = useRef<HTMLElement | null>(null);
 	const selectRef = useRef<HTMLDivElement | null>(null);
 	const [menuMinWidth, setMenuMinWidth] = useState<number>(MIN_WIDTH);
@@ -71,18 +73,15 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 				},
 			}}
 			displayEmpty
+			SelectDisplayProps={{ 'aria-label': placeholder }}
 			style={{
-				position: 'absolute',
-				top: 10,
-				left: 10,
-				zIndex: 10,
 				backgroundColor: '#fff',
 				height: 30,
 				minWidth: MIN_WIDTH,
 			}}
 			renderValue={(selected) => {
 				if (!selected) {
-					return <span style={{ color: 'gray', fontStyle: 'italic' }}>Database</span>;
+					return <span style={{ color: 'gray', fontStyle: 'italic' }}>{placeholder}</span>;
 				}
 				return selected;
 			}}
@@ -115,7 +114,7 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 			}}
 		>
 			<MenuItem value="" style={{ display: 'none' }}>
-				Database
+				{placeholder}
 			</MenuItem>
 
 			{props.databases.map((db) => (

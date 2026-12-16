@@ -13,6 +13,34 @@
         "joinEdgeStyle": "DASHED",
         "engineArgumentsStyle": "SHORTEN_LONG"
       }
+    },
+    {
+      "name": "flow_compare_prod",
+      "config": {
+        "connectionSettings": {
+          "url": "http://localhost:44123",
+          "username": "developer",
+          "password": "developer"
+        },
+        "targetDatabases": ["flow_compare_prod"],
+        "presentationDatabase": "flow_compare_prod",
+        "joinEdgeStyle": "DASHED",
+        "engineArgumentsStyle": "SHORTEN_LONG"
+      }
+    },
+    {
+      "name": "flow_compare_dev",
+      "config": {
+        "connectionSettings": {
+          "url": "http://localhost:44123",
+          "username": "developer",
+          "password": "developer"
+        },
+        "targetDatabases": ["flow_compare_dev"],
+        "presentationDatabase": "flow_compare_dev",
+        "joinEdgeStyle": "DASHED",
+        "engineArgumentsStyle": "SHORTEN_LONG"
+      }
     }
   ],
   "exportConfig": {

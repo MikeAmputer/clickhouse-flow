@@ -11,6 +11,7 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 - Shows live table stats on demand: size, rows, parts and last modified, or the refresh state of refreshable materialized views.
 - Supports export to `PDF` and `SVG` formats
 - Supports multiple database configurations
+- Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. See [Database comparison](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison).
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/57b19456-3363-4c41-8306-2bf2ecc1e66f" alt="Example flow" width="75%"/>
@@ -28,6 +29,7 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 - `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
 - `Ctrl+A` (`Cmd+A` on macOS) selects every node on the canvas.
 - `Esc` clears the table selection. With nothing selected, it closes the search.
+- To compare two databases, open one, click `Add to comparison` next to the dropdown and pick the second. Click a count such as `12 changed` to step through those tables, and `view diff` on a table to compare its definitions.
 - Hold `Shift` and click tables to select several of them, or hold `Shift` and drag over the canvas to select an area. Selected tables can be dragged together.
 
 ## Quick Setup

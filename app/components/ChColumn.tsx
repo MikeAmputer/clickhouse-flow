@@ -2,6 +2,7 @@ import React from 'react';
 import { TableCell, TableRow, Tooltip } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import { HighlightedText } from './ChSearch';
+import { diffColors } from '../ui/diffColors';
 
 const padding = '5px';
 const horizontalPadding = '8px';
@@ -58,12 +59,19 @@ const EvenTypeTableCell = styled(TableCell)(() => ({
 	paddingRight: horizontalPadding,
 }));
 
+export type ChColumnDiffProps = {
+	status: 'added' | 'removed' | 'changed';
+	previousType: string | null;
+	hint: string | null;
+};
+
 export type ChColumnProps = {
 	position: number;
 	name: string;
 	type: string;
 	defaultKind: string;
 	defaultExpression: string;
+	diff?: ChColumnDiffProps;
 };
 
 export type ChColumnViewProps = ChColumnProps & {
@@ -79,22 +87,42 @@ const ChColumn: React.FC<ChColumnViewProps> = ({ highlight, flat, ...column }) =
 	const NameCell = isOdd ? OddNameTableCell : EvenNameTableCell;
 	const TypeCell = isOdd ? OddTypeTableCell : EvenTypeTableCell;
 
-	const hasDefault = column.defaultKind || column.defaultExpression;
+	const { diff } = column;
+	const tooltip: string =
+		diff?.hint ??
+		(column.defaultKind || column.defaultExpression ? `${column.defaultKind} ${column.defaultExpression}` : '');
 	const cellSx = highlight ? highlightedCellStyle : flat ? flatCellStyle : undefined;
 	const rowSx = cellSx ? { '&&&': cellSx } : undefined;
+	const textDecoration: string | undefined = diff?.status === 'removed' ? 'line-through' : undefined;
+	const typeText: string = diff?.previousType ? `${diff.previousType} → ${column.type}` : column.type;
 
 	return (
-		<StyledTableRow export-trim="true" sx={rowSx}>
-			<NameCell export-trim="true" sx={cellSx}>
+		<StyledTableRow export-trim="true" sx={rowSx} data-diff={diff?.status}>
+			<NameCell export-trim="true" sx={cellSx} style={{ textDecoration, position: diff ? 'relative' : undefined }}>
+				{diff && (
+					<span
+						aria-hidden="true"
+						data-diff-ribbon={diff.status}
+						style={{
+							position: 'absolute',
+							left: 2,
+							top: 8,
+							bottom: 8,
+							width: 3,
+							borderRadius: 2,
+							backgroundColor: diffColors[diff.status].strong,
+						}}
+					/>
+				)}
 				<HighlightedText text={column.name} query={highlight ?? null} />
 			</NameCell>
-			<TypeCell export-trim="true" sx={cellSx}>
-				{hasDefault ? (
-					<Tooltip title={`${column.defaultKind} ${column.defaultExpression}`}>
-						<span style={{ textDecoration: 'underline', cursor: 'help' }}>{column.type}</span>
+			<TypeCell export-trim="true" sx={cellSx} style={{ textDecoration }}>
+				{tooltip ? (
+					<Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{tooltip}</span>}>
+						<span style={{ textDecoration: 'underline', cursor: 'help' }}>{typeText}</span>
 					</Tooltip>
 				) : (
-					<span>{column.type}</span>
+					<span>{typeText}</span>
 				)}
 			</TypeCell>
 		</StyledTableRow>
