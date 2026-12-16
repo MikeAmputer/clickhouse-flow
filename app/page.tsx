@@ -10,7 +10,7 @@ import DatabaseSelector from './components/DatabaseSelector';
 import LoadingOverlay from './components/LoadingOverlay';
 import ToolbarButton from './components/ToolbarButton';
 import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
-import { ChModel } from './classes/ChModel';
+import { ChModel } from './schema/ChModel';
 import { suppressNativeContextMenu } from './utils/contextMenu';
 import { toTableProps } from './utils/tableProps';
 import { buildComparisonFlow, type ComparisonFlowResult } from './utils/comparison';

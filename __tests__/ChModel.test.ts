@@ -1,4 +1,4 @@
-import { ChModel } from '../app/classes/ChModel';
+import { ChModel } from '../app/schema/ChModel';
 import type { ChTable } from '../app/db/tables';
 import type { ChColumn } from '../app/db/columns';
 

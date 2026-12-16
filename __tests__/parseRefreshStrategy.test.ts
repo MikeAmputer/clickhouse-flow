@@ -1,4 +1,4 @@
-import { parseRefreshStrategy, formatRefreshStrategy, intervalUnits } from '../app/classes/ChRefresh';
+import { parseRefreshStrategy, formatRefreshStrategy, intervalUnits } from '../app/schema/ChRefresh';
 
 const parse = (sql: string) => parseRefreshStrategy(sql, 'db');
 
