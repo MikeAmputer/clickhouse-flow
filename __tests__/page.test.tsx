@@ -135,6 +135,35 @@ describe('Home comparison', () => {
 		await select('Compare with', 'dev');
 	};
 
+	describe('when cancelling fails', () => {
+		beforeEach(async () => {
+			await startComparison();
+			jest.mocked(getDatabaseInfo).mockResolvedValueOnce(failure);
+			await click('Cancel comparison');
+		});
+
+		test('reports the error', () => {
+			expect(screen.getByRole('alert').textContent).toContain('Could not load "prod"');
+		});
+
+		test('keeps both databases selected', () => {
+			expect(screen.getByRole('combobox', { name: 'Database' }).textContent).toBe('prod');
+			expect(screen.getByRole('combobox', { name: 'Compare with' }).textContent).toBe('dev');
+		});
+
+		test('keeps the summary of the comparison that is still shown', () => {
+			expect(screen.getByLabelText('comparison-summary')).toBeTruthy();
+		});
+
+		test('can be retried', async () => {
+			await click('Cancel comparison');
+
+			expect(screen.queryByRole('combobox', { name: 'Compare with' })).toBeNull();
+			expect(screen.queryByLabelText('comparison-summary')).toBeNull();
+			expect(screen.getByRole('button', { name: 'Add to comparison' })).toBeTruthy();
+		});
+	});
+
 	beforeEach(() => {
 		jest.mocked(getAvailableDatabases).mockResolvedValue(['prod', 'dev', 'staging']);
 		jest.mocked(getAppSettings).mockResolvedValue({

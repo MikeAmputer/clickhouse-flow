@@ -79,6 +79,7 @@ type PreparedEdge = {
 	kind: EdgeKind;
 };
 
+const compositeTypeRegex = /\b(?:Nested|Tuple|JSON|Object)\b/;
 const temporaryInnerTableRegex = /^\.tmp\.inner(?:_id)?\./;
 
 export function compareSchemas(base: SchemaSide, target: SchemaSide, options: DiffOptions): SchemaDiffResult {
@@ -145,6 +146,11 @@ function prepareSide(side: SchemaSide, singleDatabase: boolean, options: DiffOpt
 		normalization: {
 			databases: new Set(singleDatabase ? side.databases : []),
 			tableNames: new Set(tables.map((table) => table.name)),
+			columnNames: new Set(
+				side.columns
+					.filter((column) => column.name.includes('.') || compositeTypeRegex.test(column.type))
+					.map((column) => column.name),
+			),
 			objectNames: innerNames,
 			maskEnvironment: false,
 			ignoreReplication: options.ignoreReplication,
@@ -274,7 +280,10 @@ function findChanges(
 		changes.push('ttl');
 	}
 
-	if (differs(base.table.asSelect, target.table.asSelect)) {
+	if (
+		normalizeDdl(base.table.asSelect ?? '', { ...baseNormalization, maskEnvironment: false }) !==
+		normalizeDdl(target.table.asSelect ?? '', { ...targetNormalization, maskEnvironment: false })
+	) {
 		changes.push('query');
 	}
 

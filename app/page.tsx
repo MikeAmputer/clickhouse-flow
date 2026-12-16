@@ -169,7 +169,7 @@ export default function Home() {
 		};
 	};
 
-	const show = (source: CanvasSource): void => {
+	const show = (source: CanvasSource, onLoaded?: () => void): void => {
 		if (!appSettings) {
 			return;
 		}
@@ -199,6 +199,7 @@ export default function Home() {
 			setFlowProps(result.flowProps);
 			setShown(source);
 			setCurrentDb(JSON.stringify(source));
+			onLoaded?.();
 		});
 	};
 
@@ -219,12 +220,12 @@ export default function Home() {
 	};
 
 	const cancelComparison = (): void => {
-		setComparing(false);
 		setLoadError(null);
 
 		if (shown?.target) {
-			show({ base: shown.base, target: null });
+			show({ base: shown.base, target: null }, () => setComparing(false));
 		} else {
+			setComparing(false);
 			latestRequest.current++;
 			setRequest(null);
 		}

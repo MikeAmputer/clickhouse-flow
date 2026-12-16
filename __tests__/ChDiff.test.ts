@@ -966,3 +966,194 @@ describe('edges', () => {
 		expect(compare(distributed('prod'), distributed('dev'), { linkDistributed: false }).edges).toEqual([]);
 	});
 });
+
+describe('environment masking scope', () => {
+	const compareView = (header: (db: string) => string, base: string, target: string): ObjectDiff => {
+		const view = (database: string, condition: string): Partial<ChTable> => {
+			const asSelect = `SELECT id FROM ${database}.t WHERE ${condition}`;
+
+			return {
+				engine: 'View',
+				engineFull: '',
+				createCommand: `CREATE VIEW ${database}.t (\`id\` UInt64)${header(database)} AS ${asSelect}`,
+				asSelect,
+				hasOwnData: false,
+				sortingKey: '',
+				primaryKey: '',
+			};
+		};
+
+		return compareTable(view('prod', base), view('dev', target));
+	};
+
+	const definer = (db: string): string => ` DEFINER = ${db}_user SQL SECURITY DEFINER`;
+
+	test.each(['definer', 'DEFINER', 'kafka_group_name', 'kafka_broker_list'])(
+		'a changed condition on a column named %s is a query change',
+		(column) => {
+			const diff = compareView(() => '', `${column} = 'alice'`, `${column} = 'bob'`);
+
+			expect(diff.status).toBe('changed');
+			expect(changesOf(diff)).toEqual(['query']);
+		},
+	);
+
+	test('a changed condition is a query change next to a different definer', () => {
+		const diff = compareView(definer, "definer = 'alice'", "definer = 'bob'");
+
+		expect(diff.status).toBe('changed');
+		expect(changesOf(diff)).toEqual(['query']);
+	});
+
+	test('a different definer alone is still environment only', () => {
+		expect(compareView(definer, "definer = 'alice'", "definer = 'alice'").status).toBe('environment');
+	});
+
+	test.each(['definer', 'kafka_group_name', 'kafka_broker_list'])(
+		'a changed sorting key on %s is a change',
+		(column) => {
+			const diff = compareTable({ sortingKey: `${column} = 'alice'` }, { sortingKey: `${column} = 'bob'` });
+
+			expect(diff.status).toBe('changed');
+			expect(changesOf(diff)).toContain('sortingKey');
+		},
+	);
+
+	test.each(['definer', 'kafka_group_name', 'kafka_broker_list'])(
+		'a changed table clause on a column named %s is a change',
+		(column) => {
+			const create = (database: string, value: string): Partial<ChTable> => ({
+				createCommand: `CREATE TABLE ${database}.t (id UInt64) ENGINE = MergeTree ORDER BY ${column} = '${value}'`,
+			});
+
+			expect(compareTable(create('prod', 'alice'), create('dev', 'bob')).status).toBe('changed');
+		},
+	);
+
+	test.each(['kafka_group_name', 'kafka_broker_list'])(
+		'a different %s setting is still environment only',
+		(setting) => {
+			const create = (database: string): Partial<ChTable> => ({
+				engine: 'Kafka',
+				engineFull: `Kafka SETTINGS ${setting} = '${database}'`,
+				createCommand: `CREATE TABLE ${database}.t (id UInt64) ENGINE = Kafka SETTINGS ${setting} = '${database}'`,
+				sortingKey: '',
+				primaryKey: '',
+			});
+
+			expect(compareTable(create('prod'), create('dev')).status).toBe('environment');
+		},
+	);
+});
+
+describe('columns named like the database', () => {
+	const compareView = (query: (db: string) => string, columns: [name: string, type: string][]): ObjectDiff => {
+		const schema = (database: string): SchemaSide => {
+			const asSelect: string = query(database);
+
+			return side(
+				database,
+				[
+					makeTable(database, 'events'),
+					makeTable(database, 'clicks'),
+					makeTable(database, 'v', {
+						engine: 'View',
+						engineFull: '',
+						createCommand: `CREATE VIEW ${database}.v AS ${asSelect}`,
+						asSelect,
+						hasOwnData: false,
+						sortingKey: '',
+						primaryKey: '',
+					}),
+				],
+				makeColumns(database, 'events', columns),
+			);
+		};
+
+		return compare(schema('analytics'), schema('analytics_dev')).objects.find(
+			(object) => object.key === 'v',
+		) as ObjectDiff;
+	};
+
+	const flattened: [string, string][] = [['analytics.clicks', 'Array(UInt32)']];
+	const nested: [string, string][] = [['analytics', 'Nested(clicks UInt32)']];
+	const tuple: [string, string][] = [['analytics', 'Tuple(clicks UInt32)']];
+
+	test.each<[string, (db: string) => string, [string, string][]]>([
+		['a flattened Nested column', (db) => `SELECT analytics.clicks FROM ${db}.events`, flattened],
+		['an unflattened Nested column', (db) => `SELECT analytics.clicks FROM ${db}.events`, nested],
+		['a Tuple column', (db) => `SELECT analytics.clicks FROM ${db}.events`, tuple],
+		['a later item of the select list', (db) => `SELECT id, analytics.clicks FROM ${db}.events`, flattened],
+		['ARRAY JOIN', (db) => `SELECT c FROM ${db}.events ARRAY JOIN analytics.clicks AS c`, flattened],
+		['LEFT ARRAY JOIN', (db) => `SELECT c FROM ${db}.events LEFT ARRAY JOIN analytics.clicks AS c`, flattened],
+		['a subcolumn', (db) => `SELECT analytics.clicks.size0 FROM ${db}.events`, flattened],
+	])('%s is the same on both sides', (_, query, columns) => {
+		expect(compareView(query, columns).status).toBe('same');
+	});
+
+	test.each<[string, (db: string) => string]>([
+		['FROM', (db) => `SELECT id FROM ${db}.clicks`],
+		['JOIN', (db) => `SELECT id FROM ${db}.events INNER JOIN ${db}.clicks USING (id)`],
+		['IN', (db) => `SELECT id FROM ${db}.events WHERE id IN ${db}.events`],
+	])('a table after %s is still qualified by the database', (_, query) => {
+		expect(compareView(query, flattened).status).toBe('same');
+	});
+});
+
+describe('aliases named like the database', () => {
+	const compareView = (base: (db: string) => string, target: (db: string) => string = base): ObjectDiff => {
+		const schema = (database: string, query: (db: string) => string): SchemaSide => {
+			const asSelect: string = query(database);
+
+			return side(database, [
+				makeTable(database, 'events'),
+				makeTable(database, 'id'),
+				makeTable(database, 'v', {
+					engine: 'View',
+					engineFull: '',
+					createCommand: `CREATE VIEW ${database}.v AS ${asSelect}`,
+					asSelect,
+					hasOwnData: false,
+					sortingKey: '',
+					primaryKey: '',
+				}),
+			]);
+		};
+
+		return compare(schema('analytics', base), schema('analytics_dev', target)).objects.find(
+			(object) => object.key === 'v',
+		) as ObjectDiff;
+	};
+
+	test.each<[string, (db: string) => string]>([
+		['a table alias', (db) => `SELECT analytics.id FROM ${db}.events AS analytics`],
+		['a quoted table alias', (db) => `SELECT analytics.id FROM ${db}.events AS \`analytics\``],
+		['a subquery alias', (db) => `SELECT analytics.id FROM (SELECT id FROM ${db}.events) AS analytics`],
+		[
+			'a join alias',
+			(db) => `SELECT e.id FROM ${db}.events AS e INNER JOIN ${db}.events AS analytics ON e.id = analytics.id`,
+		],
+		['a CTE', (db) => `WITH analytics AS (SELECT id FROM ${db}.events) SELECT analytics.id FROM analytics`],
+		[
+			'a second CTE',
+			(db) => `WITH a AS (SELECT 1), analytics AS (SELECT id FROM ${db}.events) SELECT analytics.id FROM analytics`,
+		],
+	])('a column qualified by %s is the same on both sides', (_, query) => {
+		expect(compareView(query).status).toBe('same');
+	});
+
+	test('a table is still qualified by the database next to such an alias', () => {
+		expect(
+			compareView((db) => `SELECT analytics.id FROM ${db}.events AS analytics JOIN ${db}.id USING (id)`).status,
+		).toBe('same');
+	});
+
+	test('a change to a column qualified by the alias is a query change', () => {
+		const diff = compareView(
+			(db) => `SELECT analytics.id FROM ${db}.events AS analytics`,
+			(db) => `SELECT analytics.ts FROM ${db}.events AS analytics`,
+		);
+
+		expect(changesOf(diff)).toEqual(['query']);
+	});
+});

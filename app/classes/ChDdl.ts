@@ -3,7 +3,9 @@
  * Whitespace and identifier quoting never matter. The name of the compared database is replaced
  * wherever ClickHouse stores it:
  *
- *   database.name
+ *   database.name, but a column of the same shape (a Nested or Tuple column named like the database,
+ *   or a column qualified by an `AS database` alias or a `WITH database AS (...)` query)
+ *   is told apart by its position: a table follows FROM, JOIN (not ARRAY JOIN), IN, TO, ...
  *   merge('database', 'regexp')
  *   ENGINE = Distributed('cluster', 'database', 'table', ...)
  *   ENGINE = Buffer('database', 'table', ...), ENGINE = Merge('database', 'regexp')
@@ -15,9 +17,9 @@
  *
  * With `maskEnvironment`, values that normally differ between deployments of one schema are masked too:
  *
- *   DEFINER = user
+ *   DEFINER = user SQL SECURITY ..., before the query of a view
  *   ENGINE = Distributed('cluster', ...)
- *   ENGINE = Kafka('brokers', 'topic', 'group', ...), SETTINGS kafka_broker_list, kafka_group_name
+ *   ENGINE = Kafka('brokers', 'topic', 'group', ...), SETTINGS kafka_broker_list, kafka_group_name of a table
  *   ENGINE = PostgreSQL|MySQL('host:port', 'database', 'table', 'user', 'password', ...)
  *   ENGINE = URL('scheme://host:port/path', ...), except the path
  *   SOURCE(<type>(HOST ... PORT ... USER ... PASSWORD ...)), and DB for sources other than CLICKHOUSE
@@ -31,6 +33,7 @@
 export type DdlNormalization = {
 	databases: ReadonlySet<string>;
 	tableNames?: ReadonlySet<string>;
+	columnNames?: ReadonlySet<string>;
 	objectNames: ReadonlyMap<string, string>;
 	maskEnvironment: boolean;
 	ignoreReplication: boolean;
@@ -68,6 +71,19 @@ type TokenRange = {
 	end: number;
 };
 
+const tablePositionWords: ReadonlySet<string> = new Set([
+	'FROM',
+	'JOIN',
+	'IN',
+	'TO',
+	'INTO',
+	'TABLE',
+	'VIEW',
+	'DICTIONARY',
+	'EXISTS',
+	'AS',
+]);
+const environmentSettings: ReadonlySet<string> = new Set(['kafka_broker_list', 'kafka_group_name']);
 const databasePlaceholder = '{compared_database}';
 const maskedValue: Token = { kind: 'symbol', value: '?' };
 
@@ -419,11 +435,11 @@ function normalizeTokens(input: Token[], options: DdlNormalization): Token[] {
 		if (isWord(token, 'SOURCE') && isSymbol(tokens[index + 1], '(') && isSymbol(tokens[index + 3], '(')) {
 			normalizeSource(tokens, index + 2, options);
 		}
-
-		if (options.maskEnvironment) {
-			maskAssignment(tokens, index);
-		}
 	});
+
+	if (options.maskEnvironment) {
+		maskHeaderAssignments(tokens);
+	}
 
 	return tokens;
 }
@@ -498,13 +514,34 @@ function replaceQualifiersInText(sql: string, options: DdlNormalization): string
 	);
 }
 
-function maskAssignment(tokens: Token[], index: number): void {
-	const token: Token = tokens[index];
-	const masked: boolean =
-		isWord(token, 'DEFINER') || token.value === 'kafka_broker_list' || token.value === 'kafka_group_name';
+function maskHeaderAssignments(tokens: Token[]): void {
+	const queryStart: number = findQueryStart(tokens);
+	const end: number = queryStart < 0 ? tokens.length : queryStart;
+	let depth: number = 0;
+	let clause: string | null = null;
 
-	if (token.kind === 'word' && masked && isSymbol(tokens[index + 1], '=') && index + 2 < tokens.length) {
-		tokens[index + 2] = maskedValue;
+	for (let index = 0; index < end; index++) {
+		const token: Token = tokens[index];
+
+		if (isSymbol(token, '(')) {
+			depth++;
+		} else if (isSymbol(token, ')')) {
+			depth--;
+		}
+
+		if (depth !== 0 || token.kind !== 'word') {
+			continue;
+		}
+
+		clause = clauseAt(tokens, index) ?? clause;
+
+		const isDefiner: boolean =
+			isWord(token, 'DEFINER') && isWord(tokens[index + 3], 'SQL') && isWord(tokens[index + 4], 'SECURITY');
+		const isSetting: boolean = clause === 'SETTINGS' && environmentSettings.has(token.value);
+
+		if ((isDefiner || isSetting) && isSymbol(tokens[index + 1], '=') && index + 2 < end) {
+			tokens[index + 2] = maskedValue;
+		}
 	}
 }
 
@@ -634,11 +671,63 @@ function isDatabaseQualifier(tokens: Token[], index: number, options: DdlNormali
 		return false;
 	}
 
+	const mayBeColumn: boolean =
+		options.columnNames?.has(name) ||
+		options.columnNames?.has(`${name}.${tokens[index + 2].value}`) ||
+		declaresAlias(tokens, name);
+
+	if (mayBeColumn && !isTablePosition(tokens, index)) {
+		return false;
+	}
+
 	return (
 		!options.tableNames?.has(name) ||
 		options.tableNames.has(tokens[index + 2].value) ||
 		isSymbol(tokens[index + 3], '.')
 	);
+}
+
+function declaresAlias(tokens: Token[], name: string): boolean {
+	return tokens.some((token, index) => {
+		if (!isName(token) || token.value !== name || isSymbol(tokens[index + 1], '.')) {
+			return false;
+		}
+
+		const previous: Token | undefined = tokens[index - 1];
+
+		return (
+			isWord(previous, 'AS') ||
+			(isWord(tokens[index + 1], 'AS') &&
+				isSymbol(tokens[index + 2], '(') &&
+				(isWord(previous, 'WITH') || isSymbol(previous, ',')))
+		);
+	});
+}
+
+function isTablePosition(tokens: Token[], index: number): boolean {
+	let first: number = index;
+
+	while (isSymbol(tokens[first - 1], ',') && isSymbol(tokens[first - 3], '.')) {
+		first -= 4;
+	}
+
+	const previous: Token | undefined = tokens[first - 1];
+
+	if (previous?.kind !== 'word') {
+		return false;
+	}
+
+	const word: string = previous.value.toUpperCase();
+
+	if (word === 'JOIN') {
+		return !isWord(tokens[first - 2], 'ARRAY');
+	}
+
+	if (word === 'ON') {
+		return isWord(tokens[first - 2], 'DEPENDS');
+	}
+
+	return tablePositionWords.has(word);
 }
 
 function isQualifier(tokens: Token[], index: number): boolean {

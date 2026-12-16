@@ -143,7 +143,7 @@ describe('table labels', () => {
 
 	test('an environment difference', () => {
 		const definer = (database: string, user: string): ChTable =>
-			makeTable(database, 't', { createCommand: `CREATE TABLE ${database}.t DEFINER = ${user}` });
+			makeTable(database, 't', { createCommand: `CREATE TABLE ${database}.t DEFINER = ${user} SQL SECURITY DEFINER` });
 		const flow = build(side('prod', [definer('prod', 'admin')]), side('dev', [definer('dev', 'developer')]));
 
 		expect(tableOf(flow, 't').diff).toEqual(
