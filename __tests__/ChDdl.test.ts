@@ -1,0 +1,331 @@
+import { normalizeDdl, normalizeEngine, withoutDatabaseNames, type DdlNormalization } from '../app/classes/ChDdl';
+
+const options = (database: string, overrides: Partial<DdlNormalization> = {}): DdlNormalization => ({
+	databases: new Set([database]),
+	objectNames: new Map(),
+	maskEnvironment: false,
+	ignoreReplication: false,
+	...overrides,
+});
+
+const masked = (database: string): DdlNormalization => options(database, { maskEnvironment: true });
+
+const unreplicated = (database: string): DdlNormalization => options(database, { ignoreReplication: true });
+
+const expectEqual = (prod: string, dev: string): void => {
+	expect(normalizeDdl(dev, options('dev'))).toBe(normalizeDdl(prod, options('prod')));
+};
+
+const expectDifferent = (prod: string, dev: string): void => {
+	expect(normalizeDdl(dev, options('dev'))).not.toBe(normalizeDdl(prod, options('prod')));
+};
+
+const expectEnvironmentOnly = (prod: string, dev: string): void => {
+	expectDifferent(prod, dev);
+	expect(normalizeDdl(dev, masked('dev'))).toBe(normalizeDdl(prod, masked('prod')));
+};
+
+const expectDifferentWhenMasked = (prod: string, dev: string): void => {
+	expect(normalizeDdl(dev, masked('dev'))).not.toBe(normalizeDdl(prod, masked('prod')));
+};
+
+describe('formatting', () => {
+	test('whitespace and line breaks do not matter', () => {
+		expectEqual('SELECT a, b FROM t', 'SELECT\n  a,\n  b\nFROM\n  t');
+	});
+
+	test('quoting of identifiers does not matter', () => {
+		expectEqual('CREATE TABLE t (`id` UInt64)', 'CREATE TABLE t (id UInt64)');
+	});
+
+	test('whitespace inside string literals matters', () => {
+		expectDifferent("SELECT 'a b'", "SELECT 'a  b'");
+	});
+
+	test('a string is not the same as an identifier', () => {
+		expectDifferent("SELECT 'id'", 'SELECT id');
+	});
+
+	test('escaped quotes stay inside their literal', () => {
+		expectEqual("SELECT 'it\\'s prod.t', x FROM prod.t", "SELECT 'it\\'s prod.t', x FROM dev.t");
+	});
+});
+
+describe('database name', () => {
+	test.each([
+		['qualified name', 'SELECT id FROM prod.orders', 'SELECT id FROM dev.orders'],
+		['backquoted qualifier', 'SELECT id FROM `prod`.`orders`', 'SELECT id FROM dev.orders'],
+		['view target', 'CREATE MATERIALIZED VIEW prod.mv TO prod.t', 'CREATE MATERIALIZED VIEW dev.mv TO dev.t'],
+		['set in IN', 'WHERE id IN (prod.blocked)', 'WHERE id IN (dev.blocked)'],
+		['refresh dependency', 'REFRESH DEPENDS ON prod.a, prod.b', 'REFRESH DEPENDS ON dev.a, dev.b'],
+		[
+			'Distributed',
+			"ENGINE = Distributed('default', 'prod', 'events', rand())",
+			"ENGINE = Distributed('default', 'dev', 'events', rand())",
+		],
+		['Buffer', "ENGINE = Buffer('prod', 'events', 1)", "ENGINE = Buffer('dev', 'events', 1)"],
+		['Merge', "ENGINE = Merge('prod', '^events')", "ENGINE = Merge('dev', '^events')"],
+		['Dictionary engine', "ENGINE = Dictionary('prod.countries')", "ENGINE = Dictionary('dev.countries')"],
+		['dictGet', "SELECT dictGet('prod.countries', 'name', id)", "SELECT dictGet('dev.countries', 'name', id)"],
+		[
+			'dictGetOrDefault',
+			"SELECT dictGetOrDefault('prod.c', 'n', id, '')",
+			"SELECT dictGetOrDefault('dev.c', 'n', id, '')",
+		],
+		['dictHas', "WHERE dictHas('prod.countries', id)", "WHERE dictHas('dev.countries', id)"],
+		['joinGet', "SELECT joinGet('prod.rates', 'x', id)", "SELECT joinGet('dev.rates', 'x', id)"],
+		[
+			'ClickHouse dictionary source',
+			"SOURCE(CLICKHOUSE(DB 'prod' TABLE 'countries' USER 'u'))",
+			"SOURCE(CLICKHOUSE(DB 'dev' TABLE 'countries' USER 'u'))",
+		],
+		[
+			'replication path',
+			"ENGINE = ReplicatedMergeTree('/tables/{shard}/prod/events', '{replica}')",
+			"ENGINE = ReplicatedMergeTree('/tables/{shard}/dev/events', '{replica}')",
+		],
+		[
+			'replication path of a specialized engine',
+			"ENGINE = ReplicatedReplacingMergeTree('/tables/prod/users', '{replica}', ts)",
+			"ENGINE = ReplicatedReplacingMergeTree('/tables/dev/users', '{replica}', ts)",
+		],
+		['file path', "ENGINE = File('CSV', 'prod/export.csv')", "ENGINE = File('CSV', 'dev/export.csv')"],
+	])('is ignored in a %s', (_, prod, dev) => {
+		expectEqual(prod, dev);
+	});
+
+	test.each([
+		['string compared with a column', "WHERE env = 'prod'", "WHERE env = 'dev'"],
+		['comment', "COMMENT 'copied from prod.events'", "COMMENT 'copied from dev.events'"],
+		['Distributed table argument', "Distributed('c', 'x', 'prod')", "Distributed('c', 'x', 'dev')"],
+		[
+			'part of a path segment',
+			"ReplicatedMergeTree('/tables/prod_eu/t', '{r}')",
+			"ReplicatedMergeTree('/tables/dev_eu/t', '{r}')",
+		],
+		['later dictGet argument', "dictGet('other.d', 'prod.x', id)", "dictGet('other.d', 'dev.x', id)"],
+	])('is kept in a %s', (_, prod, dev) => {
+		expectDifferent(prod, dev);
+	});
+
+	test('a reference to the other database is a difference', () => {
+		expectDifferent('SELECT id FROM prod.orders', 'SELECT id FROM prod.orders');
+	});
+
+	test('references to different third databases are a difference', () => {
+		expectDifferent('SELECT id FROM shared.orders', 'SELECT id FROM staging.orders');
+	});
+
+	test('a column qualified by a table alias is untouched', () => {
+		expectDifferent('SELECT a.id', 'SELECT b.id');
+	});
+});
+
+describe('object names', () => {
+	test('listed identifiers are renamed', () => {
+		const rename = (database: string, from: string): DdlNormalization =>
+			options(database, { objectNames: new Map([[from, '.inner.daily']]) });
+
+		expect(normalizeDdl('CREATE TABLE dev.`.inner_id.bbb` (x Date)', rename('dev', '.inner_id.bbb'))).toBe(
+			normalizeDdl('CREATE TABLE prod.`.inner_id.aaa` (x Date)', rename('prod', '.inner_id.aaa')),
+		);
+	});
+});
+
+describe('environment values', () => {
+	test.each([
+		['definer', 'DEFINER = admin SQL SECURITY DEFINER', 'DEFINER = developer SQL SECURITY DEFINER'],
+		[
+			'Distributed cluster',
+			"ENGINE = Distributed('prod_cluster', 'prod', 'events')",
+			"ENGINE = Distributed('default', 'dev', 'events')",
+		],
+		[
+			'Kafka brokers and group arguments',
+			"ENGINE = Kafka('kafka-1:9092', 'clicks', 'ch-prod', 'JSONEachRow')",
+			"ENGINE = Kafka('localhost:9092', 'clicks', 'ch-dev', 'JSONEachRow')",
+		],
+		[
+			'Kafka brokers and group settings',
+			"ENGINE = Kafka SETTINGS kafka_broker_list = 'kafka-1:9092', kafka_group_name = 'ch-prod'",
+			"ENGINE = Kafka SETTINGS kafka_broker_list = 'localhost:9092', kafka_group_name = 'ch-dev'",
+		],
+		[
+			'PostgreSQL connection',
+			"ENGINE = PostgreSQL('pg-prod:5432', 'shop', 'customers', 'reader', '[HIDDEN]')",
+			"ENGINE = PostgreSQL('localhost:5432', 'shop_dev', 'customers', 'developer', '[HIDDEN]')",
+		],
+		[
+			'MySQL connection',
+			"ENGINE = MySQL('mysql-prod:3306', 'shop', 'customers', 'reader', '[HIDDEN]')",
+			"ENGINE = MySQL('localhost:3306', 'shop_dev', 'customers', 'developer', '[HIDDEN]')",
+		],
+		['URL host', "ENGINE = URL('https://api.prod/rates', 'CSV')", "ENGINE = URL('http://localhost:8080/rates', 'CSV')"],
+		[
+			'ClickHouse source connection',
+			"SOURCE(CLICKHOUSE(HOST 'ch-prod' PORT 9000 DB 'prod' TABLE 't' USER 'reader'))",
+			"SOURCE(CLICKHOUSE(HOST 'localhost' PORT 9001 DB 'dev' TABLE 't' USER 'developer'))",
+		],
+		[
+			'PostgreSQL source connection',
+			"SOURCE(POSTGRESQL(HOST 'pg-prod' PORT 5432 DB 'shop' TABLE 'customers' USER 'reader'))",
+			"SOURCE(POSTGRESQL(HOST 'localhost' PORT 5433 DB 'shop_dev' TABLE 'customers' USER 'developer'))",
+		],
+	])('%s is a difference until masked', (_, prod, dev) => {
+		expectEnvironmentOnly(prod, dev);
+	});
+
+	test.each([
+		[
+			'Kafka topic',
+			"ENGINE = Kafka('k:9092', 'clicks', 'group', 'JSONEachRow')",
+			"ENGINE = Kafka('k:9092', 'views', 'group', 'JSONEachRow')",
+		],
+		[
+			'Kafka topic setting',
+			"ENGINE = Kafka SETTINGS kafka_topic_list = 'clicks'",
+			"ENGINE = Kafka SETTINGS kafka_topic_list = 'views'",
+		],
+		[
+			'PostgreSQL table',
+			"ENGINE = PostgreSQL('pg:5432', 'shop', 'customers', 'u', 'p')",
+			"ENGINE = PostgreSQL('pg:5432', 'shop', 'clients', 'u', 'p')",
+		],
+		['URL path', "ENGINE = URL('https://api/rates', 'CSV')", "ENGINE = URL('https://api/prices', 'CSV')"],
+		[
+			'ClickHouse source table',
+			"SOURCE(CLICKHOUSE(DB 'prod' TABLE 'countries'))",
+			"SOURCE(CLICKHOUSE(DB 'dev' TABLE 'regions'))",
+		],
+		['ClickHouse source foreign database', "SOURCE(CLICKHOUSE(DB 'a'))", "SOURCE(CLICKHOUSE(DB 'b'))"],
+		['SQL security mode', 'DEFINER = admin SQL SECURITY DEFINER', 'DEFINER = admin SQL SECURITY INVOKER'],
+	])('%s stays a difference when masked', (_, prod, dev) => {
+		expectDifferentWhenMasked(prod, dev);
+	});
+});
+
+describe('replication', () => {
+	test.each([
+		[
+			'engine without own arguments',
+			"ENGINE = ReplicatedMergeTree('/tables/{shard}/t', '{replica}') ORDER BY id",
+			'ENGINE = MergeTree ORDER BY id',
+		],
+		[
+			'engine with empty parentheses on the plain side',
+			'ENGINE = ReplicatedMergeTree ORDER BY id',
+			'ENGINE = MergeTree ORDER BY id',
+		],
+		[
+			'engine with own arguments',
+			"ENGINE = ReplicatedReplacingMergeTree('/tables/{shard}/t', '{replica}', updated_at) ORDER BY id",
+			'ENGINE = ReplacingMergeTree(updated_at) ORDER BY id',
+		],
+		[
+			'shared engine',
+			"ENGINE = SharedSummingMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}') ORDER BY id",
+			'ENGINE = SummingMergeTree ORDER BY id',
+		],
+	])('is ignored for an %s', (_, prod, dev) => {
+		expect(normalizeDdl(dev, unreplicated('dev'))).toBe(normalizeDdl(prod, unreplicated('prod')));
+		expectDifferent(prod, dev);
+	});
+
+	test('arguments of the base engine still matter', () => {
+		expect(
+			normalizeDdl("ENGINE = ReplicatedReplacingMergeTree('/t', '{replica}', updated_at)", unreplicated('prod')),
+		).not.toBe(normalizeDdl('ENGINE = ReplacingMergeTree(created_at)', unreplicated('dev')));
+	});
+
+	test('the base engine still matters', () => {
+		expect(normalizeDdl("ENGINE = ReplicatedSummingMergeTree('/t', '{replica}')", unreplicated('prod'))).not.toBe(
+			normalizeDdl('ENGINE = MergeTree', unreplicated('dev')),
+		);
+	});
+});
+
+describe('withoutDatabaseNames', () => {
+	test.each([
+		['drops a qualifier', 'SELECT id FROM prod.orders', 'SELECT id FROM orders'],
+		['drops a backquoted qualifier', 'SELECT id FROM `prod`.`orders`', 'SELECT id FROM `orders`'],
+		[
+			'drops every qualifier',
+			'CREATE VIEW prod.v AS SELECT 1 FROM prod.a JOIN prod.b',
+			'CREATE VIEW v AS SELECT 1 FROM a JOIN b',
+		],
+		['keeps another database', 'SELECT id FROM shared.orders', 'SELECT id FROM shared.orders'],
+		['keeps a value that equals the name', "WHERE env = 'prod'", "WHERE env = 'prod'"],
+		['keeps formatting', 'SELECT\n  id\nFROM\n  prod.orders', 'SELECT\n  id\nFROM\n  orders'],
+		['replaces a Distributed argument', "Distributed('c', 'prod', 't')", "Distributed('c', '{db}', 't')"],
+		['replaces a dictGet prefix', "dictGet('prod.countries', 'name', id)", "dictGet('{db}.countries', 'name', id)"],
+		[
+			'replaces a dictionary source',
+			"SOURCE(CLICKHOUSE(DB 'prod' TABLE 't'))",
+			"SOURCE(CLICKHOUSE(DB '{db}' TABLE 't'))",
+		],
+		[
+			'replaces a path segment',
+			"ReplicatedMergeTree('/t/{shard}/prod/users', '{replica}')",
+			"ReplicatedMergeTree('/t/{shard}/{db}/users', '{replica}')",
+		],
+		[
+			'keeps environment values',
+			"Kafka('kafka-prod:9092', 'clicks', 'ch-prod', 'JSONEachRow')",
+			"Kafka('kafka-prod:9092', 'clicks', 'ch-prod', 'JSONEachRow')",
+		],
+	])('%s', (_, sql, expected) => {
+		expect(withoutDatabaseNames(sql, options('prod'))).toBe(expected);
+	});
+
+	test('keeps environment values and replication even when asked to normalize them away', () => {
+		const sql = "ENGINE = ReplicatedMergeTree('/t/a', '{replica}') DEFINER = admin";
+
+		expect(withoutDatabaseNames(sql, options('prod', { maskEnvironment: true, ignoreReplication: true }))).toBe(sql);
+	});
+
+	test('renames listed identifiers', () => {
+		expect(
+			withoutDatabaseNames(
+				'CREATE TABLE prod.`.inner_id.aaa` (x Date)',
+				options('prod', { objectNames: new Map([['.inner_id.aaa', '.inner.daily']]) }),
+			),
+		).toBe('CREATE TABLE `.inner.daily` (x Date)');
+	});
+});
+
+describe('withoutDatabaseNames in unusual places', () => {
+	test.each([
+		['a merge() table function', "FROM merge('prod', '^events$')", "FROM merge('{db}', '^events$')"],
+		['a merge() with only a regexp', "FROM merge('prod')", "FROM merge('prod')"],
+		[
+			'the query of a dictionary source',
+			"SOURCE(CLICKHOUSE(QUERY 'SELECT id, name FROM prod.events'))",
+			"SOURCE(CLICKHOUSE(QUERY 'SELECT id, name FROM {db}.events'))",
+		],
+	])('%s', (_, sql, expected) => {
+		expect(withoutDatabaseNames(sql, options('prod'))).toBe(expected);
+	});
+
+	test('a table named like its database keeps its column qualifiers', () => {
+		expect(
+			withoutDatabaseNames('SELECT shop.id FROM shop.shop', {
+				...options('shop'),
+				tableNames: new Set(['shop']),
+			}),
+		).toBe('SELECT shop.id FROM shop');
+	});
+});
+
+describe('normalizeEngine', () => {
+	test.each([
+		['', ''],
+		['MergeTree ORDER BY id SETTINGS index_granularity = 8192', 'MergeTree'],
+		['ReplacingMergeTree(updated_at) ORDER BY id', 'ReplacingMergeTree ( updated_at )'],
+		[
+			"Distributed('c', 'prod', 't', cityHash64(id))",
+			"Distributed ( 'c' , '{compared_database}' , 't' , cityHash64 ( id ) )",
+		],
+	])('takes the engine and its arguments from "%s"', (engineFull, expected) => {
+		expect(normalizeEngine(engineFull, options('prod'))).toBe(expected);
+	});
+});

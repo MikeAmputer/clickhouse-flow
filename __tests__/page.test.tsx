@@ -1,5 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { getAppSettings, getAvailableDatabases, getDatabaseInfo, type DatabaseInfoResult } from '../app/actions';
+import {
+	getAppSettings,
+	getAvailableDatabases,
+	getComparisonInfo,
+	getDatabaseInfo,
+	type ComparisonInfoResult,
+	type ComparisonSideInfo,
+	type DatabaseInfoResult,
+} from '../app/actions';
 import type { ChFlowProviderProps } from '../app/components/ChFlow';
 import Home from '../app/page';
 
@@ -7,16 +15,31 @@ jest.mock('../app/actions', () => ({
 	getAppSettings: jest.fn(),
 	getAvailableDatabases: jest.fn(),
 	getDatabaseInfo: jest.fn(),
+	getComparisonInfo: jest.fn(),
 }));
 
-jest.mock('../app/components/ChFlow', () => ({
-	__esModule: true,
-	default: ({ dbConfigName, onLayoutReady }: ChFlowProviderProps) => (
-		<div data-testid="flow" onClick={() => onLayoutReady(dbConfigName!)}>
-			{dbConfigName ?? 'empty'}
-		</div>
-	),
-}));
+jest.mock('../app/components/ChFlow', () => {
+	const { createPortal } = jest.requireActual<typeof import('react-dom')>('react-dom');
+
+	return {
+		__esModule: true,
+		default: ({ dbConfigName, summary, summarySlot, onLayoutReady }: ChFlowProviderProps) => (
+			<>
+				<div data-testid="flow" onClick={() => onLayoutReady(dbConfigName!)}>
+					{dbConfigName ?? 'empty'}
+				</div>
+				{summary &&
+					summarySlot &&
+					createPortal(
+						<div aria-label="comparison-summary">
+							{`${summary.added} added${summary.removed} removed${summary.changed} changed`}
+						</div>,
+						summarySlot,
+					)}
+			</>
+		),
+	};
+});
 
 const success: DatabaseInfoResult = {
 	ok: true,
@@ -48,6 +71,230 @@ const renderHome = async (): Promise<void> => {
 		render(<Home />);
 	});
 };
+
+describe('Home comparison', () => {
+	const side = (database: string, tableNames: string[]): ComparisonSideInfo => ({
+		databases: [database],
+		info: {
+			...(success as Extract<DatabaseInfoResult, { ok: true }>).info,
+			tables: tableNames.map((name) => ({
+				database,
+				name,
+				uuid: '',
+				engine: 'MergeTree',
+				engineFull: 'MergeTree ORDER BY id',
+				createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = MergeTree ORDER BY id`,
+				asSelect: null,
+				hasOwnData: true,
+				hasStats: false,
+				partitionKey: '',
+				sortingKey: 'id',
+				primaryKey: 'id',
+				samplingKey: '',
+			})),
+		},
+	});
+
+	const compared = (base: string, target: string): ComparisonInfoResult => ({
+		ok: true,
+		base: side(base, ['orders', 'legacy']),
+		target: side(target, ['orders', 'clicks', 'views']),
+	});
+
+	const select = async (label: string, name: string): Promise<void> => {
+		fireEvent.mouseDown(screen.getByRole('combobox', { name: label }));
+
+		await act(async () => {
+			fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name }));
+		});
+	};
+
+	const optionsOf = (label: string): string[] => {
+		fireEvent.mouseDown(screen.getByRole('combobox', { name: label }));
+
+		const listbox = screen.getByRole('listbox');
+		const names: string[] = within(listbox)
+			.getAllByRole('option')
+			.map((option) => option.textContent ?? '');
+
+		fireEvent.keyDown(listbox, { key: 'Escape' });
+
+		return names;
+	};
+
+	const click = async (name: string): Promise<void> => {
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name }));
+		});
+	};
+
+	const startComparison = async (): Promise<void> => {
+		await renderHome();
+		await select('Database', 'prod');
+		await click('Add to comparison');
+		await select('Compare with', 'dev');
+	};
+
+	beforeEach(() => {
+		jest.mocked(getAvailableDatabases).mockResolvedValue(['prod', 'dev', 'staging']);
+		jest.mocked(getAppSettings).mockResolvedValue({
+			exportConfig: { format: 'PDF', padding: 20 },
+			canvasConfig: { snapToGrid: true, gridSize: 15, backgroundColor: '#e0e0dc', autoFitView: true },
+			materializedViewsConfig: { renderMode: 'AS_SELECT' },
+		});
+		jest.mocked(getDatabaseInfo).mockResolvedValue(success);
+		jest
+			.mocked(getComparisonInfo)
+			.mockImplementation(async (base: string, target: string): Promise<ComparisonInfoResult> =>
+				compared(base, target),
+			);
+	});
+
+	afterEach(() => {
+		cleanup();
+		jest.restoreAllMocks();
+	});
+
+	test('the button is hidden until a database is selected', async () => {
+		await renderHome();
+
+		expect(screen.queryByRole('button', { name: 'Add to comparison' })).toBeNull();
+
+		await select('Database', 'prod');
+
+		expect(screen.getByRole('button', { name: 'Add to comparison' })).toBeTruthy();
+	});
+
+	test('the button is hidden when there is nothing to compare with', async () => {
+		jest.mocked(getAvailableDatabases).mockResolvedValue(['prod']);
+
+		await renderHome();
+		await select('Database', 'prod');
+
+		expect(screen.queryByRole('button', { name: 'Add to comparison' })).toBeNull();
+	});
+
+	test('the button adds a second selector and turns into a cancel button', async () => {
+		await renderHome();
+		await select('Database', 'prod');
+		await click('Add to comparison');
+
+		expect(screen.getByRole('combobox', { name: 'Compare with' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Cancel comparison' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Add to comparison' })).toBeNull();
+		expect(getComparisonInfo).not.toHaveBeenCalled();
+	});
+
+	test('the second selector leaves out the selected database', async () => {
+		await renderHome();
+		await select('Database', 'prod');
+		await click('Add to comparison');
+
+		expect(optionsOf('Compare with')).toEqual(['dev', 'staging']);
+	});
+
+	test('selecting the second database starts the comparison', async () => {
+		await startComparison();
+
+		expect(getComparisonInfo).toHaveBeenCalledWith('prod', 'dev');
+		await waitFor(() => expect(screen.getByTestId('flow').textContent).toBe('prod vs dev'));
+		expect(screen.getByLabelText('comparison-summary').textContent).toBe('2 added1 removed0 changed');
+	});
+
+	test('changing the first database compares it with the same second one', async () => {
+		await startComparison();
+		await select('Database', 'staging');
+
+		expect(getComparisonInfo).toHaveBeenLastCalledWith('staging', 'dev');
+		expect(screen.getByTestId('flow').textContent).toBe('staging vs dev');
+	});
+
+	test('changing the second database compares with the new one', async () => {
+		await startComparison();
+		await select('Compare with', 'staging');
+
+		expect(getComparisonInfo).toHaveBeenLastCalledWith('prod', 'staging');
+		expect(screen.getByTestId('flow').textContent).toBe('prod vs staging');
+	});
+
+	test('cancelling returns to the first database alone', async () => {
+		await startComparison();
+		await click('Cancel comparison');
+
+		expect(screen.getByTestId('flow').textContent).toBe('prod');
+		expect(screen.queryByRole('combobox', { name: 'Compare with' })).toBeNull();
+		expect(screen.queryByLabelText('comparison-summary')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Add to comparison' })).toBeTruthy();
+	});
+
+	test('cancelling before a second database is selected loads nothing', async () => {
+		await renderHome();
+		await select('Database', 'prod');
+		await click('Add to comparison');
+		await click('Cancel comparison');
+
+		expect(getDatabaseInfo).toHaveBeenCalledTimes(1);
+		expect(screen.getByTestId('flow').textContent).toBe('prod');
+	});
+
+	test('flipping swaps the two databases and compares them again', async () => {
+		await startComparison();
+		await click('Flip databases');
+
+		expect(getComparisonInfo).toHaveBeenLastCalledWith('dev', 'prod');
+
+		await click('Flip databases');
+
+		expect(getComparisonInfo).toHaveBeenLastCalledWith('prod', 'dev');
+	});
+
+	test('flipping is disabled until the second database is selected', async () => {
+		await startComparison();
+		await click('Cancel comparison');
+		await click('Add to comparison');
+
+		expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Flip databases' }).disabled).toBe(true);
+	});
+
+	test('there is no flip button outside of a comparison', async () => {
+		await startComparison();
+		await click('Cancel comparison');
+
+		expect(screen.queryByRole('button', { name: 'Flip databases' })).toBeNull();
+	});
+
+	test('a comparison that finishes after being cancelled is discarded', async () => {
+		let resolve: (result: ComparisonInfoResult) => void = () => {};
+		jest.mocked(getComparisonInfo).mockReturnValue(
+			new Promise<ComparisonInfoResult>((done) => {
+				resolve = done;
+			}),
+		);
+
+		await startComparison();
+		await click('Cancel comparison');
+		await act(async () => {
+			resolve(compared('prod', 'dev'));
+		});
+
+		expect(screen.getByTestId('flow').textContent).toBe('prod');
+		expect(screen.queryByLabelText('comparison-summary')).toBeNull();
+	});
+
+	test('a failed comparison shows why and keeps the first database on the canvas', async () => {
+		jest
+			.mocked(getComparisonInfo)
+			.mockResolvedValue({ ok: false, error: 'Could not load "dev". The database server refused the connection.' });
+
+		await startComparison();
+
+		expect(screen.getByRole('alert').textContent).toBe(
+			'Could not compare "prod" with "dev". Could not load "dev". The database server refused the connection.',
+		);
+		expect(screen.getByTestId('flow').textContent).toBe('prod');
+		expect(screen.getByRole('combobox', { name: 'Compare with' }).textContent).toBe('Compare with');
+	});
+});
 
 describe('Home', () => {
 	beforeEach(() => {

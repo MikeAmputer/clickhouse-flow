@@ -2,7 +2,7 @@ import type { Rect } from '@xyflow/react';
 import { elementToSVG } from 'dom-to-svg';
 import jsPDF from 'jspdf';
 import { svg2pdf } from 'svg2pdf.js';
-import { adaptTextForPdf, createFontDescentMeasure, roundTableCorners } from '@/app/utils/exportSvg';
+import { adaptOpacityForPdf, adaptTextForPdf, createTextMeasure, roundTableCorners } from '@/app/utils/exportSvg';
 
 const jbMonoRegularFamily = 'JetBrainsMonoRegular';
 const jbMonoRegularPath = '/fonts/JetBrainsMono-Regular.ttf';
@@ -26,7 +26,9 @@ function inlineEdgeStyles(container: HTMLElement) {
 	const edgePaths = container.querySelectorAll<SVGPathElement>('.react-flow__edge-path');
 
 	edgePaths.forEach((path) => {
-		path.setAttribute('stroke', '#000');
+		const color: string = path.style.stroke || '#000';
+
+		path.setAttribute('stroke', color);
 		path.setAttribute('stroke-width', '1');
 		path.setAttribute('fill', 'none');
 
@@ -34,7 +36,8 @@ function inlineEdgeStyles(container: HTMLElement) {
 			return;
 		}
 
-		const markerId = 'arrow-closed';
+		const isBlack: boolean = ['#000', 'rgb(0, 0, 0)'].includes(color);
+		const markerId: string = isBlack ? 'arrow-closed' : `arrow-closed-${color.replace(/[^a-zA-Z0-9]/g, '')}`;
 		path.setAttribute('marker-end', `url(#${markerId})`);
 
 		const svg = path.closest('svg');
@@ -51,8 +54,8 @@ function inlineEdgeStyles(container: HTMLElement) {
 
 			const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'path');
 			arrow.setAttribute('d', 'M-5,-4 L0,0 L-5,4 Z');
-			arrow.setAttribute('fill', '#000');
-			arrow.setAttribute('stroke', '#000');
+			arrow.setAttribute('fill', color);
+			arrow.setAttribute('stroke', color);
 			arrow.setAttribute('stroke-width', '1');
 			arrow.setAttribute('stroke-linejoin', 'round');
 
@@ -218,7 +221,8 @@ export const exportReactFlow = async (
 
 		const parser = new DOMParser();
 		const svgElement = parser.parseFromString(svgString, 'image/svg+xml').documentElement;
-		adaptTextForPdf(svgElement, createFontDescentMeasure());
+		adaptOpacityForPdf(svgElement, getComputedStyle(container).backgroundColor);
+		adaptTextForPdf(svgElement, createTextMeasure(), jbMonoRegularFamily);
 
 		await svg2pdf(svgElement, pdf, {
 			x: 0,
