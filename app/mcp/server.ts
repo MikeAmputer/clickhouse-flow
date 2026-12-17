@@ -367,11 +367,15 @@ function searchUsages(schema: Schema, identifier: string): UsageResult {
 
 	const qualifier: string = name.slice(0, dot);
 	const last: string = name.slice(dot + 1);
-	const searchLast = (note: string): UsageResult => ({
-		searchedFor: last,
-		note,
-		matches: findUsages(schema, last),
-	});
+	const searchLast = (note: string): UsageResult => {
+		const asWritten: Set<string> = new Set(findUsages(schema, name).map((match) => match.table));
+
+		return {
+			searchedFor: last,
+			note,
+			matches: findUsages(schema, last).sort((a, b) => Number(asWritten.has(b.table)) - Number(asWritten.has(a.table))),
+		};
+	};
 
 	if (schema.entries.has(name)) {
 		return searchLast(
@@ -591,7 +595,11 @@ async function getStats(connectionName: string, name: string): Promise<object> {
 	return withConnection(connectionName, async (client, databases) => {
 		const schema: Schema = await readSchema(client, databases);
 		const entry: TableEntry = resolveTable(schema, name);
-		const stats: ChTableStats | null = await loadTableStats(client, databases, entry.fullName);
+		const refreshErrors: unknown[] = [];
+		const stats: ChTableStats | null = await loadTableStats(client, databases, entry.fullName, (error) => {
+			console.error('MCP: failed to read system.view_refreshes:', error);
+			refreshErrors.push(error);
+		});
 
 		if (!stats) {
 			throw new ToolError(`No stats are available for "${entry.fullName}".`);
@@ -605,6 +613,11 @@ async function getStats(connectionName: string, name: string): Promise<object> {
 			serverTime: await loadServerTime(client),
 			...(await describeStats(client, stats)),
 			...(storedIn && { storedIn }),
+			...(refreshErrors.length > 0 &&
+				entry.kind === 'refreshable-materialized-view' && {
+					refreshNote:
+						'The refresh state could not be read from system.view_refreshes, so this says nothing about whether the refresh is failing.',
+				}),
 			note: 'Read from the system tables of the one server this connection points at: on a cluster, other shards are not included. A materialized view stores its data in another table, described in storedIn. If the view writes through a Distributed table, that is the local table. null means not available for this engine. Times are in UTC. Error messages are withheld because they can contain row values.',
 		};
 	});

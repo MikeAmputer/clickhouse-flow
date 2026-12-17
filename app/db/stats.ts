@@ -54,6 +54,7 @@ export const loadTableStats = async (
 	client: ClickHouseClient,
 	databases: string[],
 	fullName: string,
+	onRefreshError?: (error: unknown) => void,
 ): Promise<ChTableStats | null> => {
 	const params = { databases: databases, fullName: fullName };
 
@@ -63,10 +64,21 @@ export const loadTableStats = async (
 		return null;
 	}
 
-	return toTableStats(
-		row,
-		row.engine === 'MaterializedView' ? await loadRefreshStats(client, databases, fullName) : null,
-	);
+	let refresh: ChRefreshStats | null = null;
+
+	if (row.engine === 'MaterializedView') {
+		try {
+			refresh = await loadRefreshStats(client, databases, fullName);
+		} catch (error) {
+			if (!onRefreshError) {
+				throw error;
+			}
+
+			onRefreshError(error);
+		}
+	}
+
+	return toTableStats(row, refresh);
 };
 
 export const loadAllTableStats = async (client: ClickHouseClient, databases: string[]): Promise<AllTableStats> => {

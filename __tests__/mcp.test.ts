@@ -659,7 +659,7 @@ describe('find_usages with a qualified name', () => {
 		expect(await find('flow.old')).toMatchObject({
 			searchedFor: 'old',
 			total: 3,
-			matches: [{ table: 'flow.old_all' }, { table: 'flow.old_dict' }, { table: 'flow.old_mv' }],
+			matches: [{ table: 'flow.old_mv' }, { table: 'flow.old_all' }, { table: 'flow.old_dict' }],
 		});
 	});
 
@@ -677,6 +677,19 @@ describe('find_usages with a qualified name', () => {
 
 		expect(result).toMatchObject({ total: 1, matches: [{ table: 'flow.tagged' }] });
 		expect(result).not.toHaveProperty('searchedFor');
+	});
+
+	test('lists definitions that contain the name as written first', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('a_unrelated', 'View', 'CREATE VIEW flow.a_unrelated AS SELECT created FROM flow.events'),
+				makeTable('z_topic', 'View', "CREATE VIEW flow.z_topic AS SELECT 'orders.created' AS topic"),
+			]);
+
+		expect(await callJson('find_usages', { connection: 'flow', identifier: 'orders.created', limit: 1 })).toMatchObject(
+			{ searchedFor: 'created', total: 2, matches: [{ table: 'flow.z_topic' }] },
+		);
 	});
 
 	test('searches by the last part when the qualifier is unknown', async () => {
@@ -941,23 +954,21 @@ describe('get_table_stats', () => {
 
 		jest.mocked(loadTableStats).mockClear();
 		jest.mocked(loadTableStats).mockResolvedValue(stats);
-		jest
-			.mocked(getTables)
-			.mockResolvedValue([
-				...tables,
-				...(hasLocal
-					? [makeTable('hits_local', 'MergeTree', 'CREATE TABLE flow.hits_local (id String) ENGINE = MergeTree')]
-					: []),
-				{
-					...makeTable('hits', 'Distributed', `CREATE TABLE flow.hits (id String) ENGINE = ${engineFull}`),
-					engineFull,
-				},
-				makeTable(
-					'hits_mv',
-					'MaterializedView',
-					'CREATE MATERIALIZED VIEW flow.hits_mv TO flow.hits AS SELECT id FROM flow.events',
-				),
-			]);
+		jest.mocked(getTables).mockResolvedValue([
+			...tables,
+			...(hasLocal
+				? [makeTable('hits_local', 'MergeTree', 'CREATE TABLE flow.hits_local (id String) ENGINE = MergeTree')]
+				: []),
+			{
+				...makeTable('hits', 'Distributed', `CREATE TABLE flow.hits (id String) ENGINE = ${engineFull}`),
+				engineFull,
+			},
+			makeTable(
+				'hits_mv',
+				'MaterializedView',
+				'CREATE MATERIALIZED VIEW flow.hits_mv TO flow.hits AS SELECT id FROM flow.events',
+			),
+		]);
 
 		const result = await callJson('get_table_stats', { connection: 'flow', table: 'hits_mv' });
 
@@ -981,7 +992,38 @@ describe('get_table_stats', () => {
 			...expected,
 			note: expect.stringContaining('one server'),
 		});
-		expect(jest.mocked(loadTableStats).mock.calls[0].slice(1)).toEqual([['flow'], 'flow.events']);
+		expect(jest.mocked(loadTableStats).mock.calls[0].slice(1, 3)).toEqual([['flow'], 'flow.events']);
+	});
+
+	test.each<[string, string, boolean]>([
+		['says the refresh state is unknown for a refreshable view', 'REFRESH EVERY 1 HOUR ', true],
+		['says nothing about refreshes for an ordinary view', '', false],
+	])('when system.view_refreshes cannot be read, %s', async (_, clause, hasNote) => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				makeTable(
+					'some_mv',
+					'MaterializedView',
+					`CREATE MATERIALIZED VIEW flow.some_mv ${clause}TO flow.daily AS SELECT id FROM flow.events`,
+				),
+			]);
+		jest.mocked(loadTableStats).mockImplementation(async (_client, _databases, _fullName, onRefreshError) => {
+			onRefreshError?.(new Error('Unknown table system.view_refreshes'));
+
+			return stats;
+		});
+
+		const result = await callJson('get_table_stats', { connection: 'flow', table: 'some_mv' });
+
+		expect(result).toMatchObject({ rows: 42 });
+
+		if (hasNote) {
+			expect(result).toHaveProperty('refreshNote', expect.stringContaining('could not be read'));
+		} else {
+			expect(result).not.toHaveProperty('refreshNote');
+		}
 	});
 
 	test('returns the refresh state with the error code and name, without the message', async () => {
