@@ -1059,6 +1059,35 @@ describe('ChModel unresolved references', () => {
 		).toEqual([{ table: 'db.all', reference: 'db.gone', direction: 'reads', type: 'distributed' }]);
 	});
 
+	const dictionary = (source: string): ChTable =>
+		makeTable('db', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand: `CREATE DICTIONARY db.dict (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source}))`,
+		});
+
+	test.each([
+		['a table on another server', "HOST 'other.internal' PORT 9000 DB 'db' TABLE 'gone'"],
+		['a query on another server', "HOST '10.0.0.7' QUERY 'SELECT id FROM db.gone'"],
+	])('a dictionary that loads from %s has no missing references', (_, source) => {
+		expect(referencesOf([dictionary(source)])).toEqual([]);
+	});
+
+	test.each(["DB 'db' TABLE 'gone'", "HOST 'localhost' DB 'db' TABLE 'gone'", "HOST '127.0.0.1' DB 'db' TABLE 'gone'"])(
+		'a dictionary that loads from this server reports its missing source: %s',
+		(source) => {
+			expect(referencesOf([dictionary(source)])).toEqual([
+				{ table: 'db.dict', reference: 'db.gone', direction: 'reads', type: 'data' },
+			]);
+		},
+	);
+
+	test('a dictionary that loads from another server keeps its edge when the table also exists here', () => {
+		expect(transitionsOf([makeTable('db', 'src'), dictionary("HOST 'other.internal' DB 'db' TABLE 'src'")])).toEqual([
+			['db.src', 'db.dict'],
+		]);
+	});
+
 	test.each([
 		['a column of an aliased table', 'CREATE VIEW db.v AS SELECT * FROM db.src AS s WHERE 1 IN s.ids'],
 		['a column in parentheses', 'CREATE VIEW db.v AS SELECT * FROM db.src AS s WHERE 1 IN (s.ids)'],

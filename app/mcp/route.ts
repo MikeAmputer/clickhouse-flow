@@ -11,7 +11,7 @@ function hasToken(request: Request, token: string): boolean {
 	const provided: string | undefined = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
 	const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 
-	return provided !== undefined && timingSafeEqual(digest(provided), digest(token));
+	return provided !== undefined && timingSafeEqual(digest(provided), digest(token.trim()));
 }
 
 function isUsableToken(token: unknown): token is string {

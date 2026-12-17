@@ -4,9 +4,17 @@ import { version } from '@/package.json';
 import { getDatabaseConfigs, type DatabaseConfig } from '@/app/config';
 import { createClient, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
-import { loadAllTableStats, loadServerTime, loadTableStats, type ChTableStats } from '@/app/db/stats';
+import {
+	loadAllTableStats,
+	loadServerTime,
+	loadTableStats,
+	type AllTableStats,
+	type ChTableStats,
+} from '@/app/db/stats';
 import { getTables, type ChTable } from '@/app/db/tables';
 import { getColumns, type ChColumn } from '@/app/db/columns';
+import { loadRemoteClusters } from '@/app/db/clusters';
+import { findDistributedCluster, findDistributedLocalTable } from '@/app/schema/ChReferences';
 import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
@@ -111,7 +119,7 @@ For questions about a whole database, such as the biggest tables, failing refres
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
 
 const edgeTypes =
-	'Edge types: "data" is a main source or a materialized view writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON.';
+	'Edge types: "data" is a main source or a materialized view writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources.';
 
 const unresolvedReferences =
 	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection.';
@@ -179,8 +187,38 @@ function toSchema({ databases, tables, columns }: SchemaSide): Schema {
 	};
 }
 
+async function withoutRemoteLocalTables(client: ClickHouseClient, schema: Schema): Promise<Schema> {
+	if (!schema.unresolved.some((item) => item.type === 'distributed')) {
+		return schema;
+	}
+
+	let remoteClusters: Set<string>;
+
+	try {
+		remoteClusters = await loadRemoteClusters(client);
+	} catch (error) {
+		console.error('MCP: failed to check which clusters are remote:', error);
+
+		return schema;
+	}
+
+	return {
+		...schema,
+		unresolved: schema.unresolved.filter((item) => {
+			const entry: TableEntry | undefined = schema.entries.get(item.table);
+			const cluster: string | null = entry ? findDistributedCluster(entry.table) : null;
+
+			return item.type !== 'distributed' || cluster === null || !remoteClusters.has(cluster);
+		}),
+	};
+}
+
+async function readSchema(client: ClickHouseClient, databases: string[]): Promise<Schema> {
+	return withoutRemoteLocalTables(client, toSchema(await readSide(client, databases)));
+}
+
 async function loadSchema(connectionName: string): Promise<Schema> {
-	return toSchema(await withConnection(connectionName, readSide));
+	return withConnection(connectionName, readSchema);
 }
 
 function resolveTable(schema: Schema, name: string): TableEntry {
@@ -275,15 +313,15 @@ function describeWalk(
 	direction: UnresolvedReference['direction'],
 	{ limit, offset }: Page,
 ): LineageSide {
-	const names: string[] = [start, ...result.tables.map((reached) => reached.table)];
-	const unresolved: DescribedReference[] = findUnresolved(schema, names, direction);
-
 	const page = result.tables.slice(offset, offset + limit);
 	const onPage: Set<string> = new Set(page.map((reached) => reached.table));
 
 	if (offset === 0) {
 		onPage.add(start);
 	}
+
+	const names: string[] = [...onPage].filter((name) => !result.waitedOn.has(name));
+	const unresolved: DescribedReference[] = findUnresolved(schema, names, direction);
 
 	const far: 'from' | 'to' = direction === 'writes' ? 'to' : 'from';
 	const next: number = offset + page.length;
@@ -353,11 +391,17 @@ function searchUsages(schema: Schema, identifier: string): UsageResult {
 		);
 	}
 
-	const literal: UsageMatch[] = findUsages(schema, name);
+	const isDottedColumn: boolean = [...schema.entries.values()].some((entry) =>
+		entry.columns.some((column) => column.name.toLowerCase() === name.toLowerCase()),
+	);
 
-	return literal.length > 0
-		? { matches: literal }
-		: searchLast(`Nothing mentions "${name}" as written, so this searched for "${last}".`);
+	if (isDottedColumn) {
+		return { matches: findUsages(schema, name) };
+	}
+
+	return searchLast(
+		`Searched for "${last}", because definitions can refer to a table or column without its qualifier, for example in the arguments of a Distributed table or the source of a dictionary. Matches can include other objects with that name.`,
+	);
 }
 
 function searchTables(schema: Schema, query: string): SearchMatch[] {
@@ -380,6 +424,24 @@ function searchTables(schema: Schema, query: string): SearchMatch[] {
 		.map(({ match }) => match);
 }
 
+function findStoringTable(
+	schema: Schema,
+	entry: TableEntry | undefined,
+	seen: Set<string> = new Set(),
+): TableEntry | null {
+	if (!entry || seen.has(entry.fullName) || enginesWithoutStorage.has(entry.table.engine)) {
+		return null;
+	}
+
+	if (entry.table.engine !== 'Distributed') {
+		return entry;
+	}
+
+	const local: string | null = findDistributedLocalTable(entry.table);
+
+	return local ? findStoringTable(schema, schema.entries.get(local), seen.add(entry.fullName)) : null;
+}
+
 function findStorage(schema: Schema, entry: TableEntry): TableEntry | null {
 	if (entry.table.engine !== 'MaterializedView') {
 		return null;
@@ -390,10 +452,10 @@ function findStorage(schema: Schema, entry: TableEntry): TableEntry | null {
 			continue;
 		}
 
-		const target: TableEntry | undefined = schema.entries.get(edge.to);
+		const storage: TableEntry | null = findStoringTable(schema, schema.entries.get(edge.to));
 
-		if (target && !enginesWithoutStorage.has(target.table.engine)) {
-			return target;
+		if (storage) {
+			return storage;
 		}
 	}
 
@@ -473,7 +535,7 @@ function sortBySize(
 
 async function listTables(connectionName: string, options: ListOptions): Promise<object> {
 	return withConnection(connectionName, async (client, databases) => {
-		const schema: Schema = toSchema(await readSide(client, databases));
+		const schema: Schema = await readSchema(client, databases);
 		const selected: TableEntry[] = selectTables(schema, options);
 		const pageOf = (entries: TableEntry[]): TableEntry[] =>
 			entries.slice(options.offset, options.offset + options.limit);
@@ -485,13 +547,16 @@ async function listTables(connectionName: string, options: ListOptions): Promise
 			};
 		}
 
-		const stats: Map<string, ChTableStats> = await loadAllTableStats(client, databases);
+		const { tables: stats, refreshAvailable }: AllTableStats = await loadAllTableStats(client, databases);
 		const serverTime: string | null = await loadServerTime(client);
 		const page: TableEntry[] = pageOf(sortBySize(schema, selected, stats, options.sortBy));
 
 		return {
 			total: selected.length,
 			serverTime,
+			...(!refreshAvailable && {
+				note: 'The refresh state could not be read from system.view_refreshes, so this says nothing about whether refreshes are failing.',
+			}),
 			tables: await Promise.all(
 				page.map(async (entry) => ({
 					...describeListed(schema, entry, options),
@@ -524,7 +589,7 @@ async function describeStorage(
 
 async function getStats(connectionName: string, name: string): Promise<object> {
 	return withConnection(connectionName, async (client, databases) => {
-		const schema: Schema = toSchema(await readSide(client, databases));
+		const schema: Schema = await readSchema(client, databases);
 		const entry: TableEntry = resolveTable(schema, name);
 		const stats: ChTableStats | null = await loadTableStats(client, databases, entry.fullName);
 
@@ -540,7 +605,7 @@ async function getStats(connectionName: string, name: string): Promise<object> {
 			serverTime: await loadServerTime(client),
 			...(await describeStats(client, stats)),
 			...(storedIn && { storedIn }),
-			note: 'Read from the system tables of the one server this connection points at: on a cluster, other shards are not included. A materialized view stores its data in another table, described in storedIn. null means not available for this engine. Times are in UTC. Error messages are withheld because they can contain row values.',
+			note: 'Read from the system tables of the one server this connection points at: on a cluster, other shards are not included. A materialized view stores its data in another table, described in storedIn. If the view writes through a Distributed table, that is the local table. null means not available for this engine. Times are in UTC. Error messages are withheld because they can contain row values.',
 		};
 	});
 }

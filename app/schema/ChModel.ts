@@ -7,6 +7,7 @@ import {
 	findDictionarySource,
 	findDictionarySourceQuery,
 	findDistributedLocalTable,
+	loadsFromAnotherServer,
 	SourceQuery,
 } from './ChReferences';
 
@@ -48,7 +49,7 @@ export class ChModel {
 			const tableTransitions = [...declaredTransitions, ...composeInnerTableTransitions(entry.table, key)];
 
 			declaredTransitions.forEach((transition) => {
-				if (transition.mayBeColumn) {
+				if (transition.mayBeColumn || transition.mayBeRemote) {
 					return;
 				}
 
@@ -195,6 +196,7 @@ type TableTransition = {
 	target: string;
 	isJoin: boolean;
 	mayBeColumn?: boolean;
+	mayBeRemote?: boolean;
 };
 
 function composeFullTableName(database: string, table: string): string {
@@ -306,12 +308,17 @@ function composeReadTransitions(
 }
 
 function composeReferenceTransitions(table: ChTable, fullName: string, respectJoins: boolean): TableTransition[] {
+	const mayBeRemote: boolean = loadsFromAnotherServer(table);
 	const source: string | null = findDictionarySource(table);
-	const result: TableTransition[] = source ? [{ source, target: fullName, isJoin: false }] : [];
+	const result: TableTransition[] = source ? [{ source, target: fullName, isJoin: false, mayBeRemote }] : [];
 	const sourceQuery: SourceQuery | null = findDictionarySourceQuery(table);
 
 	if (sourceQuery) {
-		result.push(...composeReadTransitions(maskSql(sourceQuery.query), fullName, respectJoins, sourceQuery.database));
+		result.push(
+			...composeReadTransitions(maskSql(sourceQuery.query), fullName, respectJoins, sourceQuery.database).map(
+				(transition) => ({ ...transition, mayBeRemote }),
+			),
+		);
 	}
 
 	if (respectJoins) {

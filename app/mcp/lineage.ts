@@ -20,6 +20,7 @@ export type Walk = {
 	tables: ReachedTable[];
 	edges: Edge[];
 	truncated: boolean;
+	waitedOn: Set<string>;
 };
 
 export function getEdges(model: ChModel): Edge[] {
@@ -81,17 +82,26 @@ export function walk(edges: Edge[], start: string, direction: Direction, maxDept
 		adjacent.set(edge[near], list);
 	});
 
+	const continuesPast = (edge: Edge): boolean => direction === 'downstream' || edge.type !== 'refresh';
+
 	const depths: Map<string, number> = new Map([[start, 0]]);
+	const expandAt: Map<string, number> = new Map([[start, 0]]);
 	const walked: Edge[] = [];
 	const queue: string[] = [start];
 	let truncated = false;
 
+	const leadsFurther = (edge: Edge): boolean =>
+		!depths.has(edge[far]) ||
+		(continuesPast(edge) &&
+			!expandAt.has(edge[far]) &&
+			(adjacent.get(edge[far]) ?? []).some((beyond) => !depths.has(beyond[far])));
+
 	for (const current of queue) {
-		const depth = depths.get(current) as number;
+		const depth = expandAt.get(current) as number;
 		const next: Edge[] = adjacent.get(current) ?? [];
 
 		if (depth >= maxDepth) {
-			truncated ||= next.some((edge) => !depths.has(edge[far]));
+			truncated ||= next.some(leadsFurther);
 			continue;
 		}
 
@@ -100,14 +110,21 @@ export function walk(edges: Edge[], start: string, direction: Direction, maxDept
 
 			if (!depths.has(edge[far])) {
 				depths.set(edge[far], depth + 1);
+			}
+
+			if (continuesPast(edge) && !expandAt.has(edge[far])) {
+				expandAt.set(edge[far], depth + 1);
 				queue.push(edge[far]);
 			}
 		});
 	}
 
+	const reached: string[] = [...depths.keys()].slice(1);
+
 	return {
-		tables: queue.slice(1).map((table) => ({ table, depth: depths.get(table) as number })),
+		tables: reached.map((table) => ({ table, depth: depths.get(table) as number })),
 		edges: walked,
 		truncated,
+		waitedOn: new Set(reached.filter((table) => !expandAt.has(table))),
 	};
 }

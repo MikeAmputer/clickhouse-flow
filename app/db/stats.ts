@@ -21,6 +21,11 @@ export type ChTableStats = {
 	refresh: ChRefreshStats | null;
 };
 
+export type AllTableStats = {
+	tables: Map<string, ChTableStats>;
+	refreshAvailable: boolean;
+};
+
 type ChRefreshStatsRow = {
 	fullName: string;
 	status: string;
@@ -64,20 +69,28 @@ export const loadTableStats = async (
 	);
 };
 
-export const loadAllTableStats = async (
-	client: ClickHouseClient,
-	databases: string[],
-): Promise<Map<string, ChTableStats>> => {
+export const loadAllTableStats = async (client: ClickHouseClient, databases: string[]): Promise<AllTableStats> => {
 	const params = { databases: databases };
 
 	const rows: ChTableStatsRow[] = await executeQuery<ChTableStatsRow>(client, getAllTableStatsSql, params);
-	const refreshRows: ChRefreshStatsRow[] = rows.some((row) => row.engine === 'MaterializedView')
-		? await executeQuery<ChRefreshStatsRow>(client, getAllRefreshStatsSql, params)
-		: [];
+	let refreshRows: ChRefreshStatsRow[] = [];
+	let refreshAvailable = true;
+
+	if (rows.some((row) => row.engine === 'MaterializedView')) {
+		try {
+			refreshRows = await executeQuery<ChRefreshStatsRow>(client, getAllRefreshStatsSql, params);
+		} catch (error) {
+			console.error('Failed to read system.view_refreshes:', error);
+			refreshAvailable = false;
+		}
+	}
 
 	const refreshes: Map<string, ChRefreshStats> = new Map(refreshRows.map((row) => [row.fullName, toRefreshStats(row)]));
 
-	return new Map(rows.map((row) => [row.fullName, toTableStats(row, refreshes.get(row.fullName) ?? null)]));
+	return {
+		tables: new Map(rows.map((row) => [row.fullName, toTableStats(row, refreshes.get(row.fullName) ?? null)])),
+		refreshAvailable,
+	};
 };
 
 export const loadServerTime = async (client: ClickHouseClient): Promise<string | null> => {

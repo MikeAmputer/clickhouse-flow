@@ -16,6 +16,8 @@ export type SourceQuery = {
 };
 
 const distributedRegex = /^Distributed\s*\(\s*'(?:[^'\\]|\\.)*'\s*,\s*'((?:[^'\\]|\\.)*)'\s*,\s*'((?:[^'\\]|\\.)*)'/;
+const distributedClusterRegex = /^Distributed\s*\(\s*'((?:[^'\\]|\\.)*)'/;
+const loopbackHostRegex = /^(?:localhost|127(?:\.\d+){3}|::1)$/i;
 const dictionaryEngineRegex = /^Dictionary\s*\(\s*'((?:[^'\\]|\\.)*)'\s*\)/;
 const clickHouseSourceRegex = /\bSOURCE\s*\(\s*CLICKHOUSE\s*\(/i;
 const sourceParameterRegex = /\s*([a-z_]+)\s+('(?:[^'\\]|\\.|'')*'|[\w.]+)/iy;
@@ -30,6 +32,18 @@ export function findDistributedLocalTable(table: ChTable): string | null {
 	}
 
 	return `${unescape(match[1]) || table.database}.${unescape(match[2])}`;
+}
+
+export function findDistributedCluster(table: ChTable): string | null {
+	const match = table.engineFull.match(distributedClusterRegex);
+
+	return match ? unescape(match[1]) : null;
+}
+
+export function loadsFromAnotherServer(table: ChTable): boolean {
+	const host: string | undefined = parseClickHouseSource(table)?.get('HOST');
+
+	return host !== undefined && !loopbackHostRegex.test(host);
 }
 
 export function findDictionarySource(table: ChTable): string | null {
