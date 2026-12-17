@@ -1011,3 +1011,90 @@ describe('ChModel Distributed links', () => {
 		expect(new ChModel([local, distributed], [], false, false).getTransitions()).toEqual([]);
 	});
 });
+
+describe('ChModel unresolved references', () => {
+	const referencesOf = (tables: ChTable[], respectJoins: boolean = true): unknown =>
+		new ChModel(tables, [], respectJoins).getUnresolvedReferences();
+
+	const view = (createCommand: string): ChTable => makeTable('db', 'v', { engine: 'View', createCommand });
+
+	test('there are none when every reference exists', () => {
+		expect(referencesOf([makeTable('db', 'src'), view('CREATE VIEW db.v AS SELECT * FROM db.src')])).toEqual([]);
+	});
+
+	test('a missing source is a read', () => {
+		expect(referencesOf([view('CREATE VIEW db.v AS SELECT * FROM db.gone')])).toEqual([
+			{ table: 'db.v', reference: 'db.gone', direction: 'reads', type: 'data' },
+		]);
+	});
+
+	test('a missing TO target is a write', () => {
+		expect(
+			referencesOf([
+				makeTable('db', 'src'),
+				makeTable('db', 'mv', {
+					engine: 'MaterializedView',
+					createCommand: 'CREATE MATERIALIZED VIEW db.mv TO db.gone AS SELECT * FROM db.src',
+				}),
+			]),
+		).toEqual([{ table: 'db.mv', reference: 'db.gone', direction: 'writes', type: 'data' }]);
+	});
+
+	test('a missing joined table is a join, unless joins are ignored', () => {
+		const tables = [makeTable('db', 'src'), view('CREATE VIEW db.v AS SELECT * FROM db.src JOIN db.gone USING id')];
+
+		expect(referencesOf(tables)).toEqual([{ table: 'db.v', reference: 'db.gone', direction: 'reads', type: 'join' }]);
+		expect(referencesOf(tables, false)).toEqual([]);
+	});
+
+	test('a source that is also joined is reported once, as data', () => {
+		expect(referencesOf([view('CREATE VIEW db.v AS SELECT * FROM db.gone JOIN db.gone USING id')])).toEqual([
+			{ table: 'db.v', reference: 'db.gone', direction: 'reads', type: 'data' },
+		]);
+	});
+
+	test('a missing local table of a Distributed table is reported', () => {
+		expect(
+			referencesOf([makeTable('db', 'all', { engine: 'Distributed', engineFull: "Distributed('c', 'db', 'gone')" })]),
+		).toEqual([{ table: 'db.all', reference: 'db.gone', direction: 'reads', type: 'distributed' }]);
+	});
+
+	test.each([
+		['a column of an aliased table', 'CREATE VIEW db.v AS SELECT * FROM db.src AS s WHERE 1 IN s.ids'],
+		['a column in parentheses', 'CREATE VIEW db.v AS SELECT * FROM db.src AS s WHERE 1 IN (s.ids)'],
+		['a negated IN', 'CREATE VIEW db.v AS SELECT * FROM db.src AS s WHERE 1 NOT IN s.ids'],
+		['a column qualified by the table name', 'CREATE VIEW db.v AS SELECT * FROM db.src WHERE 1 IN src.ids'],
+		['a quoted alias', 'CREATE VIEW db.v AS SELECT * FROM db.src AS `s` WHERE 1 IN `s`.ids'],
+		['a column of a CTE', 'CREATE VIEW db.v AS WITH c AS (SELECT ids FROM db.src) SELECT * FROM c WHERE 1 IN c.ids'],
+		['an element of an aliased tuple', 'CREATE VIEW db.v AS SELECT payload AS p FROM db.src WHERE 1 IN p.ids'],
+	])('%s after IN is not a reference', (_, createCommand) => {
+		expect(referencesOf([makeTable('db', 'src'), view(createCommand)])).toEqual([]);
+	});
+
+	test.each([
+		['IN', 'CREATE VIEW db.v AS SELECT * FROM db.src AS s WHERE s.id IN db.gone'],
+		['IN with parentheses', 'CREATE VIEW db.v AS SELECT * FROM db.src AS s WHERE s.id IN (db.gone)'],
+	])('a missing table after %s is still reported', (_, createCommand) => {
+		expect(referencesOf([makeTable('db', 'src'), view(createCommand)])).toEqual([
+			{ table: 'db.v', reference: 'db.gone', direction: 'reads', type: 'join' },
+		]);
+	});
+
+	test('a missing table after FROM is reported even if an alias has the name of its database', () => {
+		expect(referencesOf([view('CREATE VIEW db.v AS SELECT count() AS other FROM other.gone')])).toEqual([
+			{ table: 'db.v', reference: 'other.gone', direction: 'reads', type: 'data' },
+		]);
+	});
+
+	test('the candidate names of an inner table are not references', () => {
+		expect(
+			referencesOf([
+				makeTable('db', 'src'),
+				makeTable('db', 'mv', {
+					engine: 'MaterializedView',
+					createCommand: 'CREATE MATERIALIZED VIEW db.mv ENGINE = MergeTree ORDER BY id AS SELECT * FROM db.src',
+				}),
+			]),
+		).toEqual([]);
+	});
+});

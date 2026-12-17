@@ -4,7 +4,7 @@ ch-flow: a Next.js (App Router) web app that visualizes ClickHouse data flows (t
 
 ## Stack
 
-Next.js 15 (App Router, `output: 'standalone'`), React 19, TypeScript (strict), `@xyflow/react` (graph canvas; the layered layout is our own), MUI 7 + Tailwind 4, `@clickhouse/client`, `znv`/`zod` (env parsing), `jspdf`/`svg2pdf.js`/`dom-to-svg` (export), Jest 30 + Testing Library (jsdom).
+Next.js 15 (App Router, `output: 'standalone'`), React 19, TypeScript (strict), `@xyflow/react` (graph canvas; the layered layout is our own), MUI 7 + Tailwind 4, `@clickhouse/client`, `@modelcontextprotocol/server`, `znv`/`zod` (env parsing), `jspdf`/`svg2pdf.js`/`dom-to-svg` (export), Jest 30 + Testing Library (jsdom).
 
 ## Commands
 
@@ -30,11 +30,32 @@ Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — s
 - `app/utils/tableLayout.ts` — table placement: each lineage is laid out on its own and stacked, tables without edges form a grid below. `layerOrder.ts` assigns columns and orders them to reduce edge crossings (a table joined by only one view stays below that view's data sources); `layerPositions.ts` sets vertical positions.
 - `app/nodes/index.ts` — React Flow custom `nodeTypes` (`ch-table`).
 - `app/utils/export.ts` — PDF/SVG export.
+- `app/mcp/` — MCP endpoint for AI agents at `/mcp` (off by default, enabled in the dev config). `route.ts` handles access, `server.ts` defines the tools, `lineage.ts` traverses the edges of `ChModel`, `compare.ts` and `stats.ts` shape the output of those tools.
 - `app/config/` — config loading. `env.ts` validates `CHF_*` env vars with zod; `index.ts` merges config file + env vars + defaults. Precedence: **env var > config file > default**. A single DB can be defined purely via `CHF_DB_*` env vars and is prepended to `databaseConfigs`. Config file path: `app/config/dev-config.json` when `NODE_ENV !== 'production'`, else `CHF_CONFIG_PATH` (default `/app/config/config.json`). Config is cached unless `CHF_CACHE_CONFIG=false`.
+
+## MCP
+
+The MCP tools are built on the same queries and `ChModel` as the canvas, so they are also the quickest way to check schema loading and edge detection against the dev ClickHouse, without a browser. With `npm run dev` running (if a dev server is already up on :3000, use it and don't stop it):
+
+```bash
+curl -s http://localhost:3000/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_lineage","arguments":{"connection":"flow_test","table":"long_edge_events","direction":"downstream"}}}'
+```
+
+Tools: `list_databases`, `list_tables`, `search`, `find_usages`, `get_table`, `get_lineage`, `get_table_stats`, `compare`; `"method":"tools/list"` returns their schemas. The endpoint rejects requests with an `Origin` header, so call it from a shell and not from a page.
+
+When developing the app:
+
+- Consider whether a change should be reflected in MCP. New object kinds, edge types or table metadata usually should; canvas-only features usually not.
+- Changes to `ChModel`, `app/db/tables.ts` or `app/db/columns.ts` change MCP output too. Verify both.
+- Display settings must not affect MCP results. Add new ones to the `display settings` tests in `__tests__/mcp.test.ts`.
+- MCP exposes schema, lineage and table stats only: read-only, never table rows or connection settings. ClickHouse error messages can quote row values, so don't return them.
+- Tool names, parameters and result shapes are user-facing. Update `MCP-Server.md` in the wiki when they change.
 
 ## Wiki
 
-User-facing docs (config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Config-File.md`, `Environment-Variables.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
+User-facing docs (config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Config-File.md`, `Environment-Variables.md`, `MCP-Server.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
 
 Wikis have no pull requests and only `master` is published, so review happens before the push. When a code change needs a docs update, draft it in the local clone (uncommitted or on a local branch) and show the diff alongside the code PR. Merge into `master` and push only when asked, ideally after the release containing the feature is out.
 
@@ -47,7 +68,7 @@ Wikis have no pull requests and only `master` is published, so review happens be
 - Scope: keep changes limited to what was asked. Don't refactor, reformat, rename, or restyle code unrelated to the task, and don't retrofit existing code to newer conventions, unless asked. Mention such opportunities instead of acting on them. The conventions below apply to code you write or modify.
 - Types: be explicit. Every function (declarations, arrow functions assigned to variables, methods, exported or not) declares parameter types and an explicit return type; inline callbacks passed to `map`/`filter`/etc. may rely on inference. Annotate variables whenever the type isn't plain from the initializer (empty arrays/objects, `null` initial values, results of untyped calls) and model data with named `type`s rather than inline shapes. Never annotate types that are trivially inferable (`const n: number = 0`, `const s: string = 'a'`, `const x: Foo = new Foo()`, default parameters like `flag: boolean = false`) — it's noise and ESLint's `no-inferrable-types` flags the primitive cases. Never use `any` as a shortcut even though the lint rule is off.
 - Comments: write none by default. No `//` comments, and no one-line `/** ... */` comments on fields, types, or functions — names and types should carry the meaning. The only allowed comment is a multi-line block at the top of a file that documents an external syntax or format the file handles (e.g. the grammar of the ClickHouse clause a parser targets). Don't restate what the code does, add `@param`/`@returns` tags, or document obvious behavior.
-- Adding a new setting: add the type + default + env substitution in `app/config/index.ts`, the env var in `app/config/env.ts`, and expose it through `AppSettings` in `app/actions.ts`. Env vars are documented in the project wiki, so note user-facing additions in the PR.
+- Adding a new setting: add the type + default + env substitution in `app/config/index.ts`, the env var in `app/config/env.ts`, and, if the client needs it, expose it through `AppSettings` in `app/actions.ts`. `AppSettings` is sent to the browser, so server-only settings and secrets (such as `mcpConfig`) stay out of it. Env vars are documented in the project wiki, so note user-facing additions in the PR.
 - Server-only code (config, db, ENV) must stay out of client components; reach it through server actions.
 
 ## Release

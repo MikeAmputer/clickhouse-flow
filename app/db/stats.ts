@@ -67,6 +67,12 @@ export const loadTableStats = async (
 	};
 };
 
+export const loadErrorName = async (client: ClickHouseClient, code: number): Promise<string | null> => {
+	const [row] = await executeQuery<{ name: string }>(client, getErrorNameSql, { code: code });
+
+	return row?.name || null;
+};
+
 const loadRefreshStats = async (
 	client: ClickHouseClient,
 	databases: string[],
@@ -101,6 +107,10 @@ const toNumber = (value: string | number | null): number | null => {
 
 	return Number.isFinite(parsed) ? parsed : null;
 };
+
+const getErrorNameSql: string = `
+select errorCodeToName({code: Int32}) as name
+`;
 
 const getRefreshStatsSql: string = `
 select

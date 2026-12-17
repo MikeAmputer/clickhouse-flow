@@ -55,5 +55,8 @@
   },
   "materializedViewsConfig": {
     "renderMode": "AS_SELECT"
+  },
+  "mcpConfig": {
+    "enabled": true
   }
 }

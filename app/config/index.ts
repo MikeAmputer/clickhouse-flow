@@ -8,6 +8,7 @@ export interface ConfigFile {
 	exportConfig: ExportConfig;
 	canvasConfig: CanvasConfig;
 	materializedViewsConfig: MaterializedViewsConfig;
+	mcpConfig: McpConfig;
 }
 
 export interface DatabaseConfigEntry {
@@ -50,6 +51,11 @@ export interface MaterializedViewsConfig {
 	renderMode: 'ROWS' | 'AS_SELECT' | 'CREATE_COMMAND';
 }
 
+export interface McpConfig {
+	enabled: boolean;
+	token?: string;
+}
+
 const defaultJoinEdgeStyle: JoinEdgeStyle = 'DASHED';
 const defaultDistributedEdgeStyle: DistributedEdgeStyle = 'DOTTED';
 const defaultEngineArgumentsStyle: EngineArgumentsStyle = 'SHORTEN_LONG';
@@ -68,6 +74,9 @@ const defaultConfig: ConfigFile = {
 	},
 	materializedViewsConfig: {
 		renderMode: 'AS_SELECT',
+	},
+	mcpConfig: {
+		enabled: false,
 	},
 };
 
@@ -163,7 +172,7 @@ function removeBadlyShapedValues(config: ConfigFile): void {
 		return true;
 	});
 
-	const sections = ['exportConfig', 'canvasConfig', 'materializedViewsConfig'] as const;
+	const sections = ['exportConfig', 'canvasConfig', 'materializedViewsConfig', 'mcpConfig'] as const;
 
 	sections.forEach((section) => {
 		if (config[section] != null && !isObject(config[section])) {
@@ -332,6 +341,12 @@ function substituteEnv(config: ConfigFile) {
 		ENV.CHF_MAT_VIEWS_RENDER_MODE ??
 		config.materializedViewsConfig.renderMode ??
 		defaultConfig.materializedViewsConfig.renderMode;
+
+	config.mcpConfig ??= { ...defaultConfig.mcpConfig };
+
+	config.mcpConfig.enabled = ENV.CHF_MCP_ENABLED ?? config.mcpConfig.enabled ?? defaultConfig.mcpConfig.enabled;
+
+	config.mcpConfig.token = ENV.CHF_MCP_TOKEN ?? config.mcpConfig.token;
 }
 
 let cachedConfig: ConfigFile | null = null;
