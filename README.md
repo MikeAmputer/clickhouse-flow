@@ -5,14 +5,16 @@
 [![GHCR](https://img.shields.io/badge/ghcr.io-ch--flow-blue?logo=github)](https://github.com/MikeAmputer/clickhouse-flow/pkgs/container/ch-flow)
 [![Wiki](https://img.shields.io/badge/wiki-docs-lightgrey?logo=github)](https://github.com/MikeAmputer/clickhouse-flow/wiki)
 
-Web service for visualizing ClickHouse data flows. Primarily designed for development environments, it helps developers quickly understand and explore data dependencies and transformation paths in their local or dev setups.
+Web service for visualizing ClickHouse data flows. It helps developers understand how data moves through their tables, views and materialized views, and how one database differs from another.
 
-- Renders a directed acyclic graph of tables, views, and materialized views.
-- Shows live table stats on demand: size, rows, parts and last modified, or the refresh state of refreshable materialized views.
-- Supports export to `PDF` and `SVG` formats
-- Supports multiple database configurations
-- Supports secure connections of all kinds: TLS with a public or private certificate authority, mutual TLS, and login with a client certificate. See [Secure connections](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections).
-- Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. See [Database comparison](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison).
+It is especially useful in local and dev environments, where the schema changes often and you want to see what a new materialized view or migration did. With secure connections and database comparison, it works for staging and production too.
+
+- **Data flow graph.** Renders tables, views and materialized views as a directed acyclic graph, so you can trace where the data of a table comes from and what depends on it.
+- **Database comparison.** Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. See [Database comparison](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison).
+- **Live table stats.** Shows size, rows, parts and last modified on demand, or the refresh state of refreshable materialized views.
+- **Multiple environments.** Keeps several database configurations, on the same or different servers, and switches between them from a dropdown.
+- **Secure connections.** Connects over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. See [Secure connections](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections).
+- **Export.** Saves the whole graph or the selected tables as `PDF` or `SVG`, for docs, reviews and discussions.
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/57b19456-3363-4c41-8306-2bf2ecc1e66f" alt="Example flow" width="75%"/>
@@ -28,10 +30,10 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 - Most actions live in the right-click context menu. Its entries differ depending on what you click (the background, a table or a stats node) and on what is selected. Among them are `Show stats`, which opens a temporary stats node next to a table (times are in UTC, hover one to see it in your browser time zone), `Export as` / `Export selected as` (PDF or SVG), `Fit view` and `Lock layout`. See the [wiki](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage) for the full list.
 - `Ctrl+F` (`Cmd+F` on macOS) searches table and column names. Matches are highlighted and other tables are faded.
 - `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
-- `Ctrl+A` (`Cmd+A` on macOS) selects every node on the canvas.
-- `Esc` clears the table selection. With nothing selected, it closes the search.
 - To compare two databases, open one, click `Add to comparison` next to the dropdown and pick the second. Click a count such as `12 changed` to step through those tables, and `view diff` on a table to compare its definitions.
 - Hold `Shift` and click tables to select several of them, or hold `Shift` and drag over the canvas to select an area. Selected tables can be dragged together.
+- `Ctrl+A` (`Cmd+A` on macOS) selects every node on the canvas.
+- `Esc` clears the table selection. With nothing selected, it closes the search.
 
 ## Quick Setup
 
