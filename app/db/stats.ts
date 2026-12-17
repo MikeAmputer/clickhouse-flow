@@ -22,6 +22,7 @@ export type ChTableStats = {
 };
 
 type ChRefreshStatsRow = {
+	fullName: string;
 	status: string;
 	lastSuccess: string | null;
 	durationMs: string | null;
@@ -33,6 +34,7 @@ type ChRefreshStatsRow = {
 };
 
 type ChTableStatsRow = {
+	fullName: string;
 	engine: string;
 	totalRows: string | null;
 	totalBytes: string | null;
@@ -56,15 +58,32 @@ export const loadTableStats = async (
 		return null;
 	}
 
-	return {
-		rows: toNumber(row.totalRows),
-		bytesOnDisk: toNumber(row.compressedBytes ?? row.totalBytes),
-		uncompressedBytes: toNumber(row.uncompressedBytes),
-		activeParts: toNumber(row.activeParts),
-		partitions: toNumber(row.partitions),
-		lastModified: row.lastModified,
-		refresh: row.engine === 'MaterializedView' ? await loadRefreshStats(client, databases, fullName) : null,
-	};
+	return toTableStats(
+		row,
+		row.engine === 'MaterializedView' ? await loadRefreshStats(client, databases, fullName) : null,
+	);
+};
+
+export const loadAllTableStats = async (
+	client: ClickHouseClient,
+	databases: string[],
+): Promise<Map<string, ChTableStats>> => {
+	const params = { databases: databases };
+
+	const rows: ChTableStatsRow[] = await executeQuery<ChTableStatsRow>(client, getAllTableStatsSql, params);
+	const refreshRows: ChRefreshStatsRow[] = rows.some((row) => row.engine === 'MaterializedView')
+		? await executeQuery<ChRefreshStatsRow>(client, getAllRefreshStatsSql, params)
+		: [];
+
+	const refreshes: Map<string, ChRefreshStats> = new Map(refreshRows.map((row) => [row.fullName, toRefreshStats(row)]));
+
+	return new Map(rows.map((row) => [row.fullName, toTableStats(row, refreshes.get(row.fullName) ?? null)]));
+};
+
+export const loadServerTime = async (client: ClickHouseClient): Promise<string | null> => {
+	const [row] = await executeQuery<{ now: string }>(client, getServerTimeSql);
+
+	return row?.now ?? null;
 };
 
 export const loadErrorName = async (client: ClickHouseClient, code: number): Promise<string | null> => {
@@ -82,21 +101,29 @@ const loadRefreshStats = async (
 
 	const [row] = await executeQuery<ChRefreshStatsRow>(client, getRefreshStatsSql, params);
 
-	if (!row) {
-		return null;
-	}
-
-	return {
-		status: row.status,
-		lastSuccess: row.lastSuccess,
-		durationMs: toNumber(row.durationMs),
-		nextRefresh: row.nextRefresh,
-		rowsRead: toNumber(row.rowsRead),
-		rowsWritten: toNumber(row.rowsWritten),
-		retries: toNumber(row.retries),
-		exception: row.exception ? row.exception : null,
-	};
+	return row ? toRefreshStats(row) : null;
 };
+
+const toTableStats = (row: ChTableStatsRow, refresh: ChRefreshStats | null): ChTableStats => ({
+	rows: toNumber(row.totalRows),
+	bytesOnDisk: toNumber(row.compressedBytes ?? row.totalBytes),
+	uncompressedBytes: toNumber(row.uncompressedBytes),
+	activeParts: toNumber(row.activeParts),
+	partitions: toNumber(row.partitions),
+	lastModified: row.lastModified,
+	refresh,
+});
+
+const toRefreshStats = (row: ChRefreshStatsRow): ChRefreshStats => ({
+	status: row.status,
+	lastSuccess: row.lastSuccess,
+	durationMs: toNumber(row.durationMs),
+	nextRefresh: row.nextRefresh,
+	rowsRead: toNumber(row.rowsRead),
+	rowsWritten: toNumber(row.rowsWritten),
+	retries: toNumber(row.retries),
+	exception: row.exception ? row.exception : null,
+});
 
 const toNumber = (value: string | number | null): number | null => {
 	if (value == null) {
@@ -108,12 +135,17 @@ const toNumber = (value: string | number | null): number | null => {
 	return Number.isFinite(parsed) ? parsed : null;
 };
 
+const getServerTimeSql: string = `
+select toString(now(), 'UTC') as now
+`;
+
 const getErrorNameSql: string = `
 select errorCodeToName({code: Int32}) as name
 `;
 
-const getRefreshStatsSql: string = `
+const refreshStatsSql = (filter: string): string => `
 select
+    concat(database, '.', view) as fullName,
     status as status,
     toString(last_success_time, 'UTC') as lastSuccess,
     last_success_duration_ms as durationMs,
@@ -123,11 +155,12 @@ select
     retry as retries,
     exception as exception
 from system.view_refreshes
-where database in {databases: Array(String)} and concat(database, '.', view) = {fullName: String}
+where database in {databases: Array(String)}${filter}
 `;
 
-const getTableStatsSql: string = `
+const tableStatsSql = (filter: string): string => `
 select
+    concat(t.database, '.', t.name) as fullName,
     t.engine as engine,
     if(t.has_own_data = 1, t.total_rows, null) as totalRows,
     if(t.has_own_data = 1, t.total_bytes, null) as totalBytes,
@@ -150,6 +183,14 @@ left join (
     where active and database in {databases: Array(String)}
     group by database, table
 ) as p on t.database = p.database and t.name = p.table
-where t.database in {databases: Array(String)} and concat(t.database, '.', t.name) = {fullName: String}
+where t.database in {databases: Array(String)}${filter}
 settings join_use_nulls = 1
 `;
+
+const getRefreshStatsSql: string = refreshStatsSql(" and concat(database, '.', view) = {fullName: String}");
+
+const getAllRefreshStatsSql: string = refreshStatsSql('');
+
+const getTableStatsSql: string = tableStatsSql(" and concat(t.database, '.', t.name) = {fullName: String}");
+
+const getAllTableStatsSql: string = tableStatsSql('');

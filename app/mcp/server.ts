@@ -4,14 +4,14 @@ import { version } from '@/package.json';
 import { getDatabaseConfigs, type DatabaseConfig } from '@/app/config';
 import { createClient, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
-import { loadTableStats, type ChTableStats } from '@/app/db/stats';
+import { loadAllTableStats, loadServerTime, loadTableStats, type ChTableStats } from '@/app/db/stats';
 import { getTables, type ChTable } from '@/app/db/tables';
 import { getColumns, type ChColumn } from '@/app/db/columns';
 import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type EdgeType, type Walk } from './lineage';
-import { describeStats } from './stats';
+import { describeRefreshError, describeStats, type RefreshError } from './stats';
 
 type Schema = {
 	databases: string[];
@@ -40,10 +40,17 @@ type LineageTable = {
 };
 
 type LineageSide = {
+	totalTables: number;
+	nextOffset?: number;
 	tables: LineageTable[];
 	edges: Edge[];
 	truncated: boolean;
 	unresolvedReferences?: DescribedReference[];
+};
+
+type Page = {
+	limit: number;
+	offset: number;
 };
 
 type UsageLine = {
@@ -57,9 +64,37 @@ type UsageMatch = {
 	lines: UsageLine[];
 };
 
+type UsageResult = {
+	searchedFor?: string;
+	note?: string;
+	matches: UsageMatch[];
+};
+
+type ListedRefresh = {
+	status: string;
+	lastSuccess: string | null;
+	error: RefreshError | null;
+};
+
 type ListedTable = {
 	table: string;
 	engine: string;
+	rows?: number;
+	bytesOnDisk?: number;
+	storedIn?: string;
+	refresh?: ListedRefresh;
+	unresolvedReferences?: DescribedReference[];
+};
+
+type SortBy = 'name' | 'rows' | 'size';
+
+type ListOptions = {
+	engine?: string;
+	stats: boolean;
+	sortBy: SortBy;
+	brokenReferences: boolean;
+	limit: number;
+	offset: number;
 };
 
 type SearchMatch = {
@@ -72,10 +107,11 @@ class ToolError extends Error {}
 
 const instructions = `ch-flow exposes the schema, data lineage and table stats of ClickHouse databases: tables, views, materialized views and dictionaries, and how data flows between them. It is read-only and never returns table rows.
 Start with list_databases to get the connection names. Use list_tables to see what a database contains, search to find a table by name, get_table for its definition, and get_lineage to trace where its data comes from or what depends on it. Before renaming or dropping a column or table, use find_usages: search only matches names and does not look inside definitions. Use get_table_stats for size and freshness, and compare to see how the schemas of two connections differ.
+For questions about a whole database, such as the biggest tables, failing refreshes or broken references, use list_tables with sortBy, stats or brokenReferences instead of reading tables one by one.
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
 
 const edgeTypes =
-	'Edge types: "data" is a main source or a materialized view writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table.';
+	'Edge types: "data" is a main source or a materialized view writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON.';
 
 const unresolvedReferences =
 	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection.';
@@ -86,6 +122,14 @@ const table = z.string().describe('Table, view or dictionary, as "database.name"
 const annotations = { readOnlyHint: true, openWorldHint: false };
 
 const internalTableName = /^(?:\.tmp)?\.inner(?:_id)?\./;
+
+const enginesWithoutStorage: Set<string> = new Set([
+	'View',
+	'LiveView',
+	'WindowView',
+	'MaterializedView',
+	'Dictionary',
+]);
 
 async function withConnection<T>(
 	connectionName: string,
@@ -157,7 +201,7 @@ function resolveTable(schema: Schema, name: string): TableEntry {
 	}
 
 	throw new ToolError(
-		`"${name}" was not found in ${schema.databases.join(', ')}. It may not exist, or be in a database this connection does not cover. Use search to find tables.`,
+		`"${name}" was not found in ${schema.databases.join(', ')}. It may not exist, or be in a database this connection does not cover. Use search to find tables by name. If it was dropped or renamed, find_usages shows which definitions still refer to it.`,
 	);
 }
 
@@ -185,13 +229,26 @@ function findUnresolved(
 		}));
 }
 
+function describeKind(entry: TableEntry): string {
+	switch (entry.table.engine) {
+		case 'View':
+		case 'LiveView':
+		case 'WindowView':
+			return 'view';
+		case 'Dictionary':
+			return 'dictionary';
+		default:
+			return entry.kind;
+	}
+}
+
 function describeTable(schema: Schema, entry: TableEntry): object {
 	const { table: info, fullName } = entry;
 	const unresolved: DescribedReference[] = findUnresolved(schema, [fullName]);
 
 	return {
 		table: fullName,
-		kind: entry.kind,
+		kind: describeKind(entry),
 		engine: info.engineFull || info.engine,
 		...(entry.kind === 'refreshable-materialized-view' && { refresh: entry.refresh }),
 		columns: entry.columns.map(({ name, type, defaultKind, defaultExpression }) => ({
@@ -216,17 +273,31 @@ function describeWalk(
 	start: string,
 	result: Walk,
 	direction: UnresolvedReference['direction'],
+	{ limit, offset }: Page,
 ): LineageSide {
 	const names: string[] = [start, ...result.tables.map((reached) => reached.table)];
 	const unresolved: DescribedReference[] = findUnresolved(schema, names, direction);
 
+	const page = result.tables.slice(offset, offset + limit);
+	const onPage: Set<string> = new Set(page.map((reached) => reached.table));
+
+	if (offset === 0) {
+		onPage.add(start);
+	}
+
+	const far: 'from' | 'to' = direction === 'writes' ? 'to' : 'from';
+	const next: number = offset + page.length;
+
 	return {
-		...result,
-		tables: result.tables.map(({ table: name, depth }) => ({
+		totalTables: result.tables.length,
+		...(next < result.tables.length && { nextOffset: next }),
+		tables: page.map(({ table: name, depth }) => ({
 			table: name,
 			engine: schema.entries.get(name)?.table.engine ?? '',
 			depth,
 		})),
+		edges: result.edges.filter((edge) => onPage.has(edge[far])),
+		truncated: result.truncated,
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
 	};
 }
@@ -248,17 +319,59 @@ function findUsages(schema: Schema, identifier: string): UsageMatch[] {
 		.sort((a, b) => a.table.localeCompare(b.table));
 }
 
+function searchUsages(schema: Schema, identifier: string): UsageResult {
+	const name: string = identifier.replaceAll('`', '');
+	const dot: number = name.lastIndexOf('.');
+
+	if (dot <= 0 || dot === name.length - 1) {
+		return { matches: findUsages(schema, name) };
+	}
+
+	const qualifier: string = name.slice(0, dot);
+	const last: string = name.slice(dot + 1);
+	const searchLast = (note: string): UsageResult => ({
+		searchedFor: last,
+		note,
+		matches: findUsages(schema, last),
+	});
+
+	if (schema.entries.has(name)) {
+		return searchLast(
+			`Searched for "${last}", because definitions can refer to a table without its database. Matches can include other objects with that name.`,
+		);
+	}
+
+	const isColumn: boolean = [...schema.entries.values()].some(
+		(entry) =>
+			(entry.fullName === qualifier || entry.table.name === qualifier) &&
+			entry.columns.some((column) => column.name.toLowerCase() === last.toLowerCase()),
+	);
+
+	if (isColumn) {
+		return searchLast(
+			`Searched for "${last}", because definitions refer to a column by its name alone or through an alias. Matches can include same-named columns of other tables.`,
+		);
+	}
+
+	const literal: UsageMatch[] = findUsages(schema, name);
+
+	return literal.length > 0
+		? { matches: literal }
+		: searchLast(`Nothing mentions "${name}" as written, so this searched for "${last}".`);
+}
+
 function searchTables(schema: Schema, query: string): SearchMatch[] {
-	const needle = query.trim().toLowerCase();
+	const words: string[] = query.toLowerCase().split(/\s+/).filter(Boolean);
+	const matches = (name: string): boolean => words.every((word) => name.toLowerCase().includes(word));
 
 	return [...schema.entries.values()]
 		.map((entry) => ({
-			nameMatches: entry.fullName.toLowerCase().includes(needle),
+			nameMatches: matches(entry.fullName),
 			match: {
 				table: entry.fullName,
 				engine: entry.table.engine,
 				matchedColumns: entry.columns
-					.filter((column) => column.name.toLowerCase().includes(needle))
+					.filter((column) => matches(column.name))
 					.map(({ name, type }) => ({ name, type })),
 			},
 		}))
@@ -267,30 +380,167 @@ function searchTables(schema: Schema, query: string): SearchMatch[] {
 		.map(({ match }) => match);
 }
 
-function listTables(schema: Schema, engine: string | undefined): ListedTable[] {
-	const needle: string = engine?.toLowerCase() ?? '';
+function findStorage(schema: Schema, entry: TableEntry): TableEntry | null {
+	if (entry.table.engine !== 'MaterializedView') {
+		return null;
+	}
+
+	for (const edge of schema.edges) {
+		if (edge.from !== entry.fullName || edge.type !== 'data') {
+			continue;
+		}
+
+		const target: TableEntry | undefined = schema.entries.get(edge.to);
+
+		if (target && !enginesWithoutStorage.has(target.table.engine)) {
+			return target;
+		}
+	}
+
+	return null;
+}
+
+function findMissing(schema: Schema, entry: TableEntry): DescribedReference[] {
+	return findUnresolved(schema, [entry.fullName]).filter((reference) => reference.reason === 'not_found');
+}
+
+function selectTables(schema: Schema, options: ListOptions): TableEntry[] {
+	const needle: string = options.engine?.toLowerCase() ?? '';
 
 	return [...schema.entries.values()]
 		.filter((entry) => !internalTableName.test(entry.table.name))
 		.filter((entry) => entry.table.engine.toLowerCase().includes(needle))
-		.map((entry) => ({ table: entry.fullName, engine: entry.table.engine }))
-		.sort((a, b) => a.table.localeCompare(b.table));
+		.filter((entry) => !options.brokenReferences || findMissing(schema, entry).length > 0)
+		.sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+function describeListed(schema: Schema, entry: TableEntry, options: ListOptions): ListedTable {
+	return {
+		table: entry.fullName,
+		engine: entry.table.engine,
+		...(options.brokenReferences && { unresolvedReferences: findMissing(schema, entry) }),
+	};
+}
+
+function sizeSource(schema: Schema, entry: TableEntry): string {
+	const storage: TableEntry | null = findStorage(schema, entry);
+
+	return storage && internalTableName.test(storage.table.name) ? storage.fullName : entry.fullName;
+}
+
+async function describeListedStats(
+	client: ClickHouseClient,
+	schema: Schema,
+	entry: TableEntry,
+	stats: Map<string, ChTableStats>,
+): Promise<Partial<ListedTable>> {
+	const storage: TableEntry | null = findStorage(schema, entry);
+	const size: ChTableStats | undefined = stats.get(sizeSource(schema, entry));
+	const refresh = stats.get(entry.fullName)?.refresh;
+
+	return {
+		...(size?.rows != null && { rows: size.rows }),
+		...(size?.bytesOnDisk != null && { bytesOnDisk: size.bytesOnDisk }),
+		...(storage && { storedIn: storage.fullName }),
+		...(refresh && {
+			refresh: {
+				status: refresh.status,
+				lastSuccess: refresh.lastSuccess,
+				error: await describeRefreshError(client, refresh.exception),
+			},
+		}),
+	};
+}
+
+function sortBySize(
+	schema: Schema,
+	entries: TableEntry[],
+	stats: Map<string, ChTableStats>,
+	sortBy: SortBy,
+): TableEntry[] {
+	if (sortBy === 'name') {
+		return entries;
+	}
+
+	const valueOf = (entry: TableEntry): number => {
+		const size: ChTableStats | undefined = stats.get(sizeSource(schema, entry));
+
+		return (sortBy === 'rows' ? size?.rows : size?.bytesOnDisk) ?? -1;
+	};
+
+	return [...entries].sort((a, b) => valueOf(b) - valueOf(a));
+}
+
+async function listTables(connectionName: string, options: ListOptions): Promise<object> {
+	return withConnection(connectionName, async (client, databases) => {
+		const schema: Schema = toSchema(await readSide(client, databases));
+		const selected: TableEntry[] = selectTables(schema, options);
+		const pageOf = (entries: TableEntry[]): TableEntry[] =>
+			entries.slice(options.offset, options.offset + options.limit);
+
+		if (!options.stats && options.sortBy === 'name') {
+			return {
+				total: selected.length,
+				tables: pageOf(selected).map((entry) => describeListed(schema, entry, options)),
+			};
+		}
+
+		const stats: Map<string, ChTableStats> = await loadAllTableStats(client, databases);
+		const serverTime: string | null = await loadServerTime(client);
+		const page: TableEntry[] = pageOf(sortBySize(schema, selected, stats, options.sortBy));
+
+		return {
+			total: selected.length,
+			serverTime,
+			tables: await Promise.all(
+				page.map(async (entry) => ({
+					...describeListed(schema, entry, options),
+					...(await describeListedStats(client, schema, entry, stats)),
+				})),
+			),
+		};
+	});
+}
+
+async function describeStorage(
+	client: ClickHouseClient,
+	databases: string[],
+	storage: TableEntry | null,
+): Promise<object | null> {
+	if (!storage) {
+		return null;
+	}
+
+	const stats: ChTableStats | null = await loadTableStats(client, databases, storage.fullName);
+
+	if (!stats) {
+		return null;
+	}
+
+	const { refresh: _refresh, ...size } = stats;
+
+	return { table: storage.fullName, engine: storage.table.engine, ...size };
 }
 
 async function getStats(connectionName: string, name: string): Promise<object> {
 	return withConnection(connectionName, async (client, databases) => {
-		const entry: TableEntry = resolveTable(toSchema(await readSide(client, databases)), name);
+		const schema: Schema = toSchema(await readSide(client, databases));
+		const entry: TableEntry = resolveTable(schema, name);
 		const stats: ChTableStats | null = await loadTableStats(client, databases, entry.fullName);
 
 		if (!stats) {
 			throw new ToolError(`No stats are available for "${entry.fullName}".`);
 		}
 
+		const storedIn: object | null = await describeStorage(client, databases, findStorage(schema, entry));
+
 		return {
 			table: entry.fullName,
 			engine: entry.table.engine,
+			serverTime: await loadServerTime(client),
 			...(await describeStats(client, stats)),
-			note: 'Read from the system tables of the one server this connection points at: on a cluster, other shards are not included. null means not available for this engine. Times are in UTC. Error messages are withheld because they can contain row values.',
+			...(storedIn && { storedIn }),
+			note: 'Read from the system tables of the one server this connection points at: on a cluster, other shards are not included. A materialized view stores its data in another table, described in storedIn. null means not available for this engine. Times are in UTC. Error messages are withheld because they can contain row values.',
 		};
 	});
 }
@@ -330,7 +580,7 @@ async function compare(from: string, to: string, name: string | undefined, limit
 
 async function respond(produce: () => object | Promise<object>): Promise<CallToolResult> {
 	try {
-		return { content: [{ type: 'text', text: JSON.stringify(await produce(), null, 1) }] };
+		return { content: [{ type: 'text', text: JSON.stringify(await produce()) }] };
 	} catch (error) {
 		if (!(error instanceof ToolError)) {
 			console.error('MCP: tool failed:', error);
@@ -365,7 +615,7 @@ export function createChFlowMcpServer(): McpServer {
 		'list_tables',
 		{
 			description:
-				'List the tables, views and dictionaries of a connection with their engines, sorted by name. The internal storage tables of materialized views are left out. Use offset to page through a large database.',
+				'List the tables, views and dictionaries of a connection with their engines. The internal storage tables of materialized views are left out. Answers questions about a whole database in one call: "stats" for sizes and failing refreshes, "sortBy" for the biggest tables, "brokenReferences" for objects that refer to something that no longer exists. Use offset to page through a large database.',
 			inputSchema: z.object({
 				connection,
 				engine: z
@@ -374,27 +624,42 @@ export function createChFlowMcpServer(): McpServer {
 					.min(1)
 					.optional()
 					.describe('Keep only engines containing this text, case-insensitive. For example "MergeTree" or "View".'),
+				stats: z
+					.boolean()
+					.default(false)
+					.describe(
+						'Add rows and bytes on disk (for in-memory engines such as Set or Memory, bytes in memory), and for refreshable materialized views the refresh status and the code of the last error. A materialized view names the table that holds its data in storedIn.',
+					),
+				sortBy: z
+					.enum(['name', 'rows', 'size'])
+					.default('name')
+					.describe('"rows" and "size" (bytes on disk) sort largest first and include stats'),
+				brokenReferences: z
+					.boolean()
+					.default(false)
+					.describe('Keep only objects whose definition refers to something missing from a covered database'),
 				limit: z.number().int().min(1).max(1000).default(200),
 				offset: z.number().int().min(0).default(0),
 			}),
 			annotations,
 		},
-		(args) =>
-			respond(async () => {
-				const tables: ListedTable[] = listTables(await loadSchema(args.connection), args.engine);
-
-				return { total: tables.length, tables: tables.slice(args.offset, args.offset + args.limit) };
-			}),
+		({ connection: connectionName, ...options }) => respond(() => listTables(connectionName, options)),
 	);
 
 	server.registerTool(
 		'search',
 		{
 			description:
-				'Find tables, views and dictionaries whose name, or the name of one of their columns, contains the query (case-insensitive). Matches names only: to find what uses a column, use find_usages.',
+				'Find tables, views and dictionaries by their name or by the name of one of their columns (case-insensitive). Matches names only: to find what uses a column, use find_usages.',
 			inputSchema: z.object({
 				connection,
-				query: z.string().trim().min(1),
+				query: z
+					.string()
+					.trim()
+					.min(1)
+					.describe(
+						'Part of a name. Several words match names that contain all of them: "page views" finds stats_page_views.',
+					),
 				limit: z.number().int().min(1).max(500).default(50),
 			}),
 			annotations,
@@ -411,7 +676,7 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, with the matching lines. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. An object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, with the matching lines. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. An object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
 				identifier: z.string().trim().min(1).describe('Column, table or other name to look for'),
@@ -421,16 +686,16 @@ export function createChFlowMcpServer(): McpServer {
 		},
 		(args) =>
 			respond(async () => {
-				const matches: UsageMatch[] = findUsages(await loadSchema(args.connection), args.identifier);
+				const { matches, ...search }: UsageResult = searchUsages(await loadSchema(args.connection), args.identifier);
 
-				return { total: matches.length, matches: matches.slice(0, args.limit) };
+				return { ...search, total: matches.length, matches: matches.slice(0, args.limit) };
 			}),
 	);
 
 	server.registerTool(
 		'get_table',
 		{
-			description: `Get the definition of a table, view or dictionary: engine, columns, CREATE statement, and the objects it directly reads from and feeds. ${edgeTypes} ${unresolvedReferences}`,
+			description: `Get the definition of a table, view or dictionary: engine, columns, CREATE statement, and the objects it directly reads from and feeds. A refreshable materialized view also has its schedule and DEPENDS ON list in refresh. ${edgeTypes} ${unresolvedReferences}`,
 			inputSchema: z.object({ connection, table }),
 			annotations,
 		},
@@ -445,12 +710,20 @@ export function createChFlowMcpServer(): McpServer {
 	server.registerTool(
 		'get_lineage',
 		{
-			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). Lineage is per table, not per column: read the definitions of the returned views to see which columns they use. ${edgeTypes} ${unresolvedReferences}`,
+			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). Lineage is per table, not per column: read the definitions of the returned views to see which columns they use. A large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. ${edgeTypes} ${unresolvedReferences}`,
 			inputSchema: z.object({
 				connection,
 				table,
 				direction: z.enum(['upstream', 'downstream', 'both']).default('both'),
 				depth: z.number().int().min(1).optional().describe('Maximum number of hops. Unlimited when omitted.'),
+				limit: z
+					.number()
+					.int()
+					.min(1)
+					.max(1000)
+					.default(100)
+					.describe('Maximum number of tables returned per direction, closest first, with the edges that lead to them'),
+				offset: z.number().int().min(0).default(0).describe('The nextOffset of a previous response, for the rest'),
 			}),
 			annotations,
 		},
@@ -458,11 +731,18 @@ export function createChFlowMcpServer(): McpServer {
 			respond(async () => {
 				const schema: Schema = await loadSchema(args.connection);
 				const { fullName } = resolveTable(schema, args.table);
+				const page: Page = { limit: args.limit, offset: args.offset };
 
 				return {
 					table: fullName,
 					...(args.direction !== 'downstream' && {
-						upstream: describeWalk(schema, fullName, walk(schema.edges, fullName, 'upstream', args.depth), 'reads'),
+						upstream: describeWalk(
+							schema,
+							fullName,
+							walk(schema.edges, fullName, 'upstream', args.depth),
+							'reads',
+							page,
+						),
 					}),
 					...(args.direction !== 'upstream' && {
 						downstream: describeWalk(
@@ -470,6 +750,7 @@ export function createChFlowMcpServer(): McpServer {
 							fullName,
 							walk(schema.edges, fullName, 'downstream', args.depth),
 							'writes',
+							page,
 						),
 					}),
 					lineageCaveat: caveat(schema),
@@ -481,7 +762,7 @@ export function createChFlowMcpServer(): McpServer {
 		'get_table_stats',
 		{
 			description:
-				'Get the current size of a table (rows, bytes, parts, partitions, last modification) and, for a refreshable materialized view, its refresh state: status, last success, next run and the code of the last error. Useful for questions like why a table is stale.',
+				'Get the current size of a table (rows, bytes, parts, partitions, last modification). For a materialized view, storedIn is the size of the table that holds its data, and a refreshable one also has its refresh state: status, last success, next run and the code of the last error. serverTime is the current time on the server, to judge how old the other times are. Useful for questions like why a table is stale. For many tables at once, use list_tables with stats.',
 			inputSchema: z.object({ connection, table }),
 			annotations,
 		},

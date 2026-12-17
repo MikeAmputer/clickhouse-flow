@@ -68,6 +68,12 @@ export class ChModel {
 				this.addUnresolvedReference({ table: key, reference: localName, direction: 'reads', type: 'distributed' });
 			}
 
+			if (entry.kind === 'refreshable-materialized-view') {
+				entry.refresh.dependsOn.forEach((dependency) => {
+					this.addUnresolvedReference({ table: key, reference: dependency, direction: 'reads', type: 'refresh' });
+				});
+			}
+
 			tableTransitions.forEach((transition) => {
 				const transitionKey = JSON.stringify([transition.source, transition.target]);
 
@@ -152,7 +158,7 @@ export type UnresolvedReference = {
 	table: string;
 	reference: string;
 	direction: 'reads' | 'writes';
-	type: 'data' | 'join' | 'distributed';
+	type: 'data' | 'join' | 'distributed' | 'refresh';
 };
 
 type TableEntryBase = {

@@ -1,6 +1,7 @@
-import { ChModel } from '@/app/schema/ChModel';
+import { ChModel, type TableEntry } from '@/app/schema/ChModel';
+import { findDistributedLocalTable } from '@/app/schema/ChReferences';
 
-export type EdgeType = 'data' | 'join' | 'distributed';
+export type EdgeType = 'data' | 'join' | 'distributed' | 'refresh';
 
 export type Edge = {
 	from: string;
@@ -39,6 +40,31 @@ export function getEdges(model: ChModel): Edge[] {
 		const type: EdgeType = joins.has(key) ? 'join' : distributed.has(key) ? 'distributed' : 'data';
 
 		edges.set(key, { from, to, type });
+	});
+
+	const entries: Map<string, TableEntry> = new Map(
+		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
+	);
+	const add = (from: string, to: string, type: EdgeType): void => {
+		const key = keyOf([from, to]);
+
+		if (from !== to && entries.has(from) && entries.has(to) && !edges.has(key)) {
+			edges.set(key, { from, to, type });
+		}
+	};
+
+	model.getDistributedTransitions().forEach(([source, target]) => {
+		const entry: TableEntry | undefined = entries.get(source);
+
+		if (entry && findDistributedLocalTable(entry.table) === target) {
+			add(target, source, 'distributed');
+		}
+	});
+
+	entries.forEach((entry) => {
+		if (entry.kind === 'refreshable-materialized-view') {
+			entry.refresh.dependsOn.forEach((dependency) => add(dependency, entry.fullName, 'refresh'));
+		}
 	});
 
 	return [...edges.values()];
