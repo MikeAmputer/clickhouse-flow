@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { ChConnectionSettings } from '@/app/db';
+import type { ChConnectionSettings, ChTlsSettings } from '@/app/db';
 import { ENV } from './env';
 
 export interface ConfigFile {
@@ -101,6 +101,16 @@ function loadConfigFile(): ConfigFile | null {
 	return null;
 }
 
+function getEnvTlsSettings(): ChTlsSettings | undefined {
+	const { CHF_DB_TLS_CERT_PATH: certPath, CHF_DB_TLS_KEY_PATH: keyPath } = ENV;
+
+	if (!certPath && !keyPath) {
+		return undefined;
+	}
+
+	return { certPath: certPath ?? '', keyPath: keyPath ?? '' };
+}
+
 function getDefaultDatabaseConfig(): {
 	dbConfig: DatabaseConfig;
 	configName: string;
@@ -108,9 +118,11 @@ function getDefaultDatabaseConfig(): {
 	const { CHF_DB_URL: url, CHF_DB_USERNAME: username, CHF_DB_PASSWORD: password, CHF_DB_NAME: name } = ENV;
 
 	if (url && username && name) {
+		const tls = getEnvTlsSettings();
+
 		return {
 			dbConfig: {
-				connectionSettings: { url, username, password },
+				connectionSettings: { url, username, password, ...(tls && { tls }) },
 				targetDatabases: [name],
 				presentationDatabase: name,
 				respectJoins: true,
@@ -177,6 +189,52 @@ function setupDbConfigs(config: ConfigFile): void {
 	}
 }
 
+function removeBlankTlsSettings(config: ConfigFile): void {
+	config.databaseConfigs.forEach((entry) => {
+		const connectionSettings: ChConnectionSettings | undefined = entry.config?.connectionSettings;
+		const tls: unknown = connectionSettings?.tls;
+
+		if (!connectionSettings || !isObject(tls)) {
+			return;
+		}
+
+		const { certPath, keyPath } = tls as Partial<ChTlsSettings>;
+
+		if (!certPath && !keyPath) {
+			delete connectionSettings.tls;
+		}
+	});
+}
+
+function findTlsProblems(connectionSettings: ChConnectionSettings): string[] {
+	const tls: unknown = connectionSettings.tls;
+
+	if (tls == null) {
+		return [];
+	}
+
+	if (!isObject(tls)) {
+		return ['connectionSettings.tls is not an object'];
+	}
+
+	const { certPath, keyPath } = tls as Partial<ChTlsSettings>;
+	const problems: string[] = [];
+
+	if (!certPath || typeof certPath !== 'string') {
+		problems.push('connectionSettings.tls.certPath is empty');
+	}
+
+	if (!keyPath || typeof keyPath !== 'string') {
+		problems.push('connectionSettings.tls.keyPath is empty');
+	}
+
+	if (connectionSettings.url && !/^https:\/\//i.test(connectionSettings.url)) {
+		problems.push('connectionSettings.tls requires an https:// url');
+	}
+
+	return problems;
+}
+
 function findDbConfigProblems(entry: DatabaseConfigEntry): string[] {
 	const connectionSettings: ChConnectionSettings | undefined = entry.config?.connectionSettings;
 	const targetDatabases: string[] | undefined = entry.config?.targetDatabases;
@@ -192,6 +250,10 @@ function findDbConfigProblems(entry: DatabaseConfigEntry): string[] {
 
 	if (connectionSettings?.username === '') {
 		problems.push('connectionSettings.username is empty');
+	}
+
+	if (connectionSettings) {
+		problems.push(...findTlsProblems(connectionSettings));
 	}
 
 	if (!Array.isArray(targetDatabases) || targetDatabases.length === 0) {
@@ -283,6 +345,7 @@ export function getConfig(): ConfigFile {
 
 	removeBadlyShapedValues(config);
 	setupDbConfigs(config);
+	removeBlankTlsSettings(config);
 	removeInvalidDbConfigs(config);
 	resolveDisplaySettings(config);
 	substituteEnv(config);

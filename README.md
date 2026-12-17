@@ -11,6 +11,7 @@ Web service for visualizing ClickHouse data flows. Primarily designed for develo
 - Shows live table stats on demand: size, rows, parts and last modified, or the refresh state of refreshable materialized views.
 - Supports export to `PDF` and `SVG` formats
 - Supports multiple database configurations
+- Supports secure connections of all kinds: TLS with a public or private certificate authority, mutual TLS, and login with a client certificate. See [Secure connections](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections).
 - Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. See [Database comparison](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison).
 
 <p align="center">

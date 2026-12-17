@@ -207,6 +207,113 @@ describe('invalid database configs', () => {
 	});
 });
 
+describe('client certificate settings', () => {
+	const valid = makeEntry('db').config;
+	const connection = { url: 'https://clickhouse:8443', username: 'flow' };
+	const tls = { certPath: '/certs/client.crt', keyPath: '/certs/client.key' };
+
+	const httpsEnv = (env: Record<string, string>): Record<string, string> => ({
+		...envDatabase('db'),
+		CHF_DB_URL: connection.url,
+		...env,
+	});
+
+	let consoleError: jest.SpyInstance;
+
+	beforeEach(() => {
+		consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleError.mockRestore();
+	});
+
+	test('a file entry keeps its paths', () => {
+		const connectionSettings = { ...connection, tls };
+		const loaded = loadEntries([{ name: 'db', config: { ...valid, connectionSettings } }], {});
+
+		expect(loaded.getDatabaseConfigs().get('db')?.connectionSettings.tls).toEqual(tls);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		['an empty object', {}],
+		['both paths empty', { certPath: '', keyPath: '' }],
+		['both paths null', { certPath: null, keyPath: null }],
+		['null', null],
+	])('tls set to %s means no client certificate, also on an http url', (_, settings) => {
+		const connectionSettings = { ...connection, url: 'http://clickhouse:8123', tls: settings };
+		const loaded = loadEntries([{ name: 'db', config: { ...valid, connectionSettings } }], {});
+
+		expect(namesOf(loaded)).toEqual(['db']);
+		expect(loaded.getDatabaseConfigs().get('db')?.connectionSettings.tls).toBeFalsy();
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test('connections of every mode load together, next to a broken one', () => {
+		const connections: [string, object][] = [
+			['http', { url: 'http://clickhouse:8123', username: 'flow', password: 'secret' }],
+			['http without password', { url: 'http://clickhouse:8123', username: 'flow' }],
+			['tls', { ...connection, password: 'secret' }],
+			['mtls', { ...connection, password: 'secret', tls }],
+			['mtls certificate auth', { ...connection, tls }],
+			['broken', { ...connection, tls: { certPath: tls.certPath } }],
+		];
+		const entries = connections.map(([name, connectionSettings]) => ({
+			name,
+			config: { ...valid, connectionSettings },
+		}));
+		const loaded = loadEntries(entries, {});
+
+		expect(namesOf(loaded)).toEqual(['http', 'http without password', 'tls', 'mtls', 'mtls certificate auth']);
+		expect(consoleError).toHaveBeenCalledTimes(1);
+		expect(consoleError).toHaveBeenCalledWith(
+			'Skipping database config "broken": connectionSettings.tls.keyPath is empty.',
+		);
+	});
+
+	test.each([
+		['no certPath', connection.url, { keyPath: tls.keyPath }, 'connectionSettings.tls.certPath is empty'],
+		['no keyPath', connection.url, { certPath: tls.certPath }, 'connectionSettings.tls.keyPath is empty'],
+		['an empty keyPath', connection.url, { ...tls, keyPath: '' }, 'connectionSettings.tls.keyPath is empty'],
+		['tls as a string', connection.url, '/certs', 'connectionSettings.tls is not an object'],
+		['an http url', 'http://clickhouse:8123', tls, 'connectionSettings.tls requires an https:// url'],
+	])('an entry with %s is skipped and logged', (_, url, settings, problem) => {
+		const connectionSettings = { ...connection, url, tls: settings };
+		const loaded = loadEntries([{ name: 'broken', config: { ...valid, connectionSettings } }], {});
+
+		expect(namesOf(loaded)).toEqual([]);
+		expect(consoleError).toHaveBeenCalledWith(`Skipping database config "broken": ${problem}.`);
+	});
+
+	test('the env database takes its paths from the env', () => {
+		const loaded = loadEntries([], httpsEnv({ CHF_DB_TLS_CERT_PATH: tls.certPath, CHF_DB_TLS_KEY_PATH: tls.keyPath }));
+
+		expect(loaded.getDatabaseConfigs().get('db')?.connectionSettings.tls).toEqual(tls);
+	});
+
+	test.each([
+		['unset', {}],
+		['empty', { CHF_DB_TLS_CERT_PATH: '', CHF_DB_TLS_KEY_PATH: '' }],
+	])('the env database has no tls settings when the variables are %s', (_, env: Record<string, string>) => {
+		const loaded = loadEntries([], httpsEnv(env));
+
+		expect(loaded.getDatabaseConfigs().get('db')?.connectionSettings).not.toHaveProperty('tls');
+	});
+
+	test.each([
+		['CHF_DB_TLS_CERT_PATH', 'keyPath'],
+		['CHF_DB_TLS_KEY_PATH', 'certPath'],
+	])('the env database is skipped when only %s is set', (variable, missing) => {
+		const loaded = loadEntries([], httpsEnv({ [variable]: '/certs/file' }));
+
+		expect(namesOf(loaded)).toEqual([]);
+		expect(consoleError).toHaveBeenCalledWith(
+			`Skipping database config "db": connectionSettings.tls.${missing} is empty.`,
+		);
+	});
+});
+
 describe('badly shaped config files', () => {
 	let consoleError: jest.SpyInstance;
 

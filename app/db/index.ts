@@ -1,20 +1,38 @@
+import https from 'https';
+import { getCACertificates } from 'tls';
 import { ClickHouseClient, createClient as createChClient } from '@clickhouse/client';
 import type { Row } from '@clickhouse/client';
+import { loadClientCertificate, type ChTlsSettings } from './clientCertificate';
 
 export { ClickHouseClient };
+export type { ChTlsSettings };
 
 export type ChConnectionSettings = {
 	url: string;
 	username: string;
 	password: string;
+	tls?: ChTlsSettings;
 };
 
 export const createClient = (settings: ChConnectionSettings): ClickHouseClient => {
+	const { url, username, password, tls } = settings;
+	const database = 'system';
+
+	if (!tls) {
+		return createChClient({ url, database, username, password });
+	}
+
+	const certificate = loadClientCertificate(tls);
+
+	if (password) {
+		return createChClient({ url, database, username, password, http_agent: new https.Agent(certificate) });
+	}
+
 	return createChClient({
-		url: settings.url,
-		database: 'system',
-		username: settings.username,
-		password: settings.password,
+		url,
+		database,
+		username,
+		tls: { ...certificate, ca_cert: Buffer.from(getCACertificates('default').join('\n')) },
 	});
 };
 
