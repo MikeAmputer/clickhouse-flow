@@ -7,6 +7,7 @@ import { formatTableStats } from '../utils/tableStats';
 import type { EdgeBox } from '../utils/floatingEdge';
 import { findFreeSpot, type BoxSize } from '../utils/freeSpot';
 import { exportReactFlow, type ExportScope } from '../utils/export';
+import { exportWithSettledLayout } from '../utils/exportLayout';
 import { flowMenuActions, type ExportFormat, type MenuHandlers } from '../utils/flowMenu';
 import { findBoxAt, type IdBox } from '../utils/hitTest';
 import ChContextMenu, { type ContextMenuState } from './ChContextMenu';
@@ -561,19 +562,22 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		try {
 			await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
-			flushSync(() => setSearchSuspended(true));
+			await exportWithSettledLayout({
+				suspend: () => flushSync(() => setSearchSuspended(true)),
+				resume: () => flushSync(() => setSearchSuspended(false)),
+				getNodes: () => reactFlowInstance.getNodes(),
+				run: () => {
+					const current = reactFlowInstance.getNodes();
 
-			const exported: Promise<void> = exportReactFlow(
-				reactFlowInstance.getNodesBounds(scopeIds ? nodes.filter((node) => scopeIds.has(node.id)) : nodes),
-				appSettings.exportConfig.padding,
-				dbConfigName,
-				format,
-				scope,
-			);
-
-			flushSync(() => setSearchSuspended(false));
-
-			await exported;
+					return exportReactFlow(
+						reactFlowInstance.getNodesBounds(scopeIds ? current.filter((node) => scopeIds.has(node.id)) : current),
+						appSettings.exportConfig.padding,
+						dbConfigName,
+						format,
+						scope,
+					);
+				},
+			});
 		} finally {
 			setIsExporting(false);
 		}
