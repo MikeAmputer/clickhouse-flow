@@ -44,9 +44,41 @@ async function exportedCopy(scope?: ExportScope): Promise<Element> {
 	return copy as unknown as Element;
 }
 
+type FrameWindow = Window & Pick<typeof globalThis, 'Selection'>;
+
+type TextReading = {
+	text: string;
+	usedNativeSelection: boolean;
+};
+
+async function readTextDuringExport(text: string): Promise<TextReading> {
+	document.querySelector('.react-flow__viewport')?.insertAdjacentHTML('beforeend', `<span id="text">${text}</span>`);
+
+	let reading: TextReading | null = null;
+
+	jest.mocked(elementToSVG).mockImplementation((element) => {
+		const frame = element.ownerDocument.defaultView as unknown as FrameWindow;
+		const native = jest.spyOn(frame.Selection.prototype, 'toString').mockReturnValue('rendered text');
+		const selection = frame.getSelection() as Selection;
+		const range: Range = element.ownerDocument.createRange();
+
+		range.selectNodeContents(element.querySelector('#text') as Element);
+		selection.removeAllRanges();
+		selection.addRange(range);
+
+		reading = { text: selection.toString(), usedNativeSelection: native.mock.calls.length > 0 };
+
+		return document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg') as XMLDocument;
+	});
+
+	await exportReactFlow({ x: 0, y: 0, width: 100, height: 100 }, 20, 'db', 'SVG');
+
+	return reading as unknown as TextReading;
+}
+
 describe('exportReactFlow', () => {
 	beforeAll(() => {
-		const fonts = { add: jest.fn(), load: jest.fn().mockResolvedValue([]), ready: Promise.resolve() };
+		const fonts = Object.assign(new Set(), { load: jest.fn().mockResolvedValue([]), ready: Promise.resolve() });
 		const frameDocument = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument');
 
 		Object.defineProperty(document, 'fonts', { configurable: true, value: fonts });
@@ -57,7 +89,11 @@ describe('exportReactFlow', () => {
 			},
 		});
 
-		global.FontFace = jest.fn(() => ({ load: jest.fn().mockResolvedValue(undefined) })) as unknown as typeof FontFace;
+		global.FontFace = jest.fn((family: string) => ({
+			family,
+			status: 'loaded',
+			load: jest.fn().mockResolvedValue(undefined),
+		})) as unknown as typeof FontFace;
 		global.fetch = jest.fn().mockResolvedValue({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) });
 		URL.createObjectURL = jest.fn(() => 'blob:export');
 		URL.revokeObjectURL = jest.fn();
@@ -182,6 +218,27 @@ describe('exportReactFlow', () => {
 
 		expect(copy.querySelectorAll('.react-flow__node')).toHaveLength(3);
 		expect(copy.querySelectorAll('.react-flow__edge')).toHaveLength(2);
+	});
+
+	it.each(['user_id', 'changed: sorting key', '\u00a0\u00a0count() AS events'])(
+		'reads %j without the slow native selection',
+		async (text) => {
+			expect(await readTextDuringExport(text)).toEqual({ text, usedNativeSelection: false });
+		},
+	);
+
+	it.each([' leading', 'trailing ', 'two  spaces', 'line\nbreak', 'a\ttab'])(
+		'lets the browser collapse the whitespace of %j',
+		async (text) => {
+			expect(await readTextDuringExport(text)).toEqual({ text: 'rendered text', usedNativeSelection: true });
+		},
+	);
+
+	it('loads the SQL font once for any number of exports', async () => {
+		await exportedCopy();
+		await exportedCopy();
+
+		expect(Array.from(document.fonts)).toHaveLength(1);
 	});
 
 	it('stretches each edge box over the exported area so edges far from the origin are not clipped', async () => {

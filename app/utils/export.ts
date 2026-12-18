@@ -8,6 +8,8 @@ const jbMonoRegularFamily = 'JetBrainsMonoRegular';
 const jbMonoRegularPath = '/fonts/JetBrainsMono-Regular.ttf';
 const jbMonoRegularFileName = 'JetBrainsMono-Regular.ttf';
 
+const collapsibleWhitespaceRegex = /^[ \t\n\r]|[ \t\n\r]$|[ \t\n\r]{2}|[\t\n\r]/;
+
 function fetchCSS(): string {
 	let css = '';
 	for (const sheet of Array.from(document.styleSheets)) {
@@ -66,6 +68,42 @@ function inlineEdgeStyles(container: HTMLElement) {
 			defs.appendChild(marker);
 		}
 	});
+}
+
+function readPlainTextWithoutSelection(frame: Window): void {
+	const native: Selection | null = frame.getSelection();
+
+	if (!native) {
+		return;
+	}
+
+	let current: Range | null = null;
+
+	const readRenderedText = (range: Range): string => {
+		native.removeAllRanges();
+		native.addRange(range);
+
+		const text: string = native.toString();
+		native.removeAllRanges();
+
+		return text;
+	};
+
+	const selection: Pick<Selection, 'addRange' | 'removeAllRanges' | 'toString'> = {
+		addRange: (range: Range): void => {
+			current = range;
+		},
+		removeAllRanges: (): void => {
+			current = null;
+		},
+		toString: (): string => {
+			const text: string = current?.toString() ?? '';
+
+			return current && collapsibleWhitespaceRegex.test(text) ? readRenderedText(current) : text;
+		},
+	};
+
+	frame.getSelection = (): Selection => selection as Selection;
 }
 
 export type ExportScope = {
@@ -130,12 +168,13 @@ export const exportReactFlow = async (
 	const iframe = await createExportFrame(width, height);
 
 	const iframeDocument = iframe.contentDocument;
-	if (!iframeDocument) throw new Error('Could not get iframe document');
+	if (!iframeDocument || !iframe.contentWindow) throw new Error('Could not get iframe document');
+
+	readPlainTextWithoutSelection(iframe.contentWindow);
 
 	await ensureFontLoaded(jbMonoRegularFamily, jbMonoRegularPath);
 	injectFontFaceIntoIframe(iframeDocument, jbMonoRegularFamily, jbMonoRegularPath);
 	await iframeDocument.fonts.load(`13px ${jbMonoRegularFamily}`);
-	await ensureFontLoaded(jbMonoRegularFamily, jbMonoRegularPath);
 
 	const iframeStyle = iframeDocument.createElement('style');
 	iframeStyle.innerHTML = fetchCSS();
@@ -283,7 +322,11 @@ async function loadFont(url: string): Promise<string> {
 	return btoa(binary);
 }
 
-async function ensureFontLoaded(fontFamily: string, fontPath: string) {
+async function ensureFontLoaded(fontFamily: string, fontPath: string): Promise<void> {
+	if (Array.from(document.fonts).some((font) => font.family === fontFamily && font.status === 'loaded')) {
+		return;
+	}
+
 	const font = new FontFace(fontFamily, `url(${fontPath})`);
 
 	await font.load();
