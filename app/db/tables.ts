@@ -1,5 +1,4 @@
 import { ClickHouseClient, executeQuery } from '.';
-import { format } from 'sql-formatter';
 
 export type ChTable = {
 	database: string;
@@ -22,24 +21,7 @@ export const getTables = async (client: ClickHouseClient, databases: string[]): 
 
 	const tables = await executeQuery<ChTable>(client, getTablesSql, params);
 
-	return tables.map((table) => ({
-		...table,
-		createCommand: formatSql(table.createCommand)!,
-		asSelect: formatSql(table.asSelect),
-	}));
-};
-
-const formatSql = (sql: string | null): string | null => {
-	if (!sql) {
-		return null;
-	}
-
-	try {
-		return format(sql, { language: 'clickhouse', expressionWidth: 40 });
-	} catch (error) {
-		console.warn('Failed to format a statement, using it as is:', error);
-		return sql;
-	}
+	return tables.map((table) => ({ ...table, asSelect: table.asSelect || null }));
 };
 
 const getTablesSql: string = `

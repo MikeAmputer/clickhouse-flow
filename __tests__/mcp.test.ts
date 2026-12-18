@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import { format } from 'sql-formatter';
 import { POST } from '../app/mcp/route';
 import { walk, type Edge } from '../app/mcp/lineage';
 import { getConfig, getDatabaseConfigs, type ConfigFile, type DatabaseConfig, type McpConfig } from '../app/config';
@@ -11,6 +12,7 @@ import { loadRemoteClusters } from '../app/db/clusters';
 import { loadAllTableStats, loadErrorName, loadServerTime, loadTableStats, type ChTableStats } from '../app/db/stats';
 import { describeRefreshError } from '../app/mcp/stats';
 
+jest.mock('sql-formatter', () => ({ format: jest.fn(jest.requireActual('sql-formatter').format) }));
 jest.mock('../app/config', () => ({ getConfig: jest.fn(), getDatabaseConfigs: jest.fn() }));
 jest.mock('../app/db', () => ({ createClient: jest.fn() }));
 jest.mock('../app/db/tables', () => ({ getTables: jest.fn() }));
@@ -222,7 +224,7 @@ describe('tools', () => {
 					{
 						table: 'flow.agents_mv',
 						engine: 'MaterializedView',
-						lines: [{ line: 3, text: 'lower(user_agent) AS id' }],
+						lines: [{ line: 4, text: 'lower(user_agent) AS id' }],
 					},
 					{
 						table: 'flow.events',
@@ -251,6 +253,31 @@ describe('tools', () => {
 				total: 2,
 				matches: [{ table: 'flow.agents_mv' }],
 			});
+		});
+
+		test('finds text whose spacing changes when a definition is formatted', async () => {
+			const dictionary: string = 'CREATE DICTIONARY flow.dict (id UInt64) PRIMARY KEY id LAYOUT(HASHED()) LIFETIME(0)';
+			jest.mocked(getTables).mockResolvedValue([...tables, makeTable('dict', 'Dictionary', dictionary)]);
+
+			expect(await find('LIFETIME (0)')).toMatchObject({
+				total: 1,
+				matches: [{ table: 'flow.dict', lines: [{ line: 1, text: expect.stringContaining('LIFETIME (0)') }] }],
+			});
+			expect(await find('LIFETIME(0)')).toEqual({ total: 0, matches: [] });
+		});
+
+		test('formats only the definitions it returns', async () => {
+			const views: ChTable[] = Array.from({ length: 20 }, (_, index) =>
+				makeTable(`view_${index}`, 'View', `CREATE VIEW flow.view_${index} AS SELECT page_url FROM flow.events`),
+			);
+			jest.mocked(getTables).mockResolvedValue(views);
+			jest.mocked(format).mockClear();
+
+			expect(await callJson('find_usages', { connection: 'flow', identifier: 'page_url', limit: 3 })).toMatchObject({
+				total: 20,
+				matches: [{ table: 'flow.view_0' }, { table: 'flow.view_1' }, { table: 'flow.view_10' }],
+			});
+			expect(format).toHaveBeenCalledTimes(3);
 		});
 	});
 
@@ -406,6 +433,45 @@ describe('tools', () => {
 			],
 			feeds: [{ table: 'flow.daily', type: 'data' }],
 		});
+	});
+
+	test('get_table formats the definition', async () => {
+		expect(await callJson('get_table', { connection: 'flow', table: 'report' })).toMatchObject({
+			createQuery: 'CREATE VIEW flow.report AS\nSELECT\n  id\nFROM\n  flow.daily',
+		});
+	});
+
+	test.each([
+		['list_tables', { brokenReferences: true }],
+		['search', { query: 'id' }],
+		['get_lineage', { table: 'lazy' }],
+	])('%s does not format definitions', async (name, args) => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([...tables, makeTable('lazy', 'View', `CREATE VIEW flow.lazy AS SELECT '${name}'`)]);
+		jest.mocked(format).mockClear();
+
+		expect((await callTool(name, { connection: 'flow', ...args })).isError).toBeUndefined();
+		expect(format).not.toHaveBeenCalled();
+	});
+
+	test('loads tables and columns at the same time', async () => {
+		let finishTables: (value: ChTable[]) => void = () => {};
+		const columnsRequested: Promise<void> = new Promise((resolve) => {
+			jest.mocked(getTables).mockReturnValue(new Promise((finish) => (finishTables = finish)));
+			jest.mocked(getColumns).mockImplementation(async () => {
+				resolve();
+
+				return columns;
+			});
+		});
+
+		const result: Promise<ToolResult> = callTool('search', { connection: 'flow', query: 'users' });
+
+		await columnsRequested;
+		finishTables(tables);
+
+		expect((await result).isError).toBeUndefined();
 	});
 
 	test('get_lineage follows dependencies transitively', async () => {

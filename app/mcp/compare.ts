@@ -1,4 +1,5 @@
 import type { ChColumn } from '@/app/db/columns';
+import { formatSql } from '@/app/schema/ChFormat';
 import type { ColumnDiff, EdgeDiff, EdgeKind, ObjectChange, ObjectDiff, SchemaDiff } from '@/app/schema/ChDiff';
 
 type DifferingStatus = 'added' | 'removed' | 'changed' | 'environment_only';
@@ -155,8 +156,8 @@ export function detailDiff(diff: SchemaDiff, object: ObjectDiff): ComparisonDeta
 				to: describeColumn(column.target),
 			})),
 		definitions: {
-			from: object.base?.table.createCommand ?? null,
-			to: object.target?.table.createCommand ?? null,
+			from: object.base && formatSql(object.base.table.createCommand),
+			to: object.target && formatSql(object.target.table.createCommand),
 		},
 		edges: changedEdges(diff).filter((edge) => edge.source === object.key || edge.target === object.key),
 	};
