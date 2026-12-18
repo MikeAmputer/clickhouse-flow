@@ -16,6 +16,7 @@ import { getColumns, type ChColumn } from '@/app/db/columns';
 import { loadRemoteClusters } from '@/app/db/clusters';
 import { findDistributedCluster, findDistributedLocalTable } from '@/app/schema/ChReferences';
 import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
+import { formatSql } from '@/app/schema/ChFormat';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type EdgeType, type Walk } from './lineage';
@@ -75,10 +76,11 @@ type UsageMatch = {
 	lines: UsageLine[];
 };
 
-type UsageResult = {
+type UsageSearch = {
+	name: string;
 	searchedFor?: string;
 	note?: string;
-	matches: UsageMatch[];
+	matches: TableEntry[];
 };
 
 type ListedRefresh = {
@@ -134,6 +136,8 @@ const annotations = { readOnlyHint: true, openWorldHint: false };
 
 const internalTableName = /^(?:\.tmp)?\.inner(?:_id)?\./;
 
+const plainNameRegex = /^[\p{L}\p{N}_.]+$/u;
+
 const enginesWithoutStorage: Set<string> = new Set([
 	'View',
 	'LiveView',
@@ -173,8 +177,10 @@ async function withConnection<T>(
 }
 
 async function readSide(client: ClickHouseClient, databases: string[]): Promise<SchemaSide> {
-	const tables: ChTable[] = await getTables(client, databases);
-	const columns: ChColumn[] = await getColumns(client, databases);
+	const [tables, columns]: [ChTable[], ChColumn[]] = await Promise.all([
+		getTables(client, databases),
+		getColumns(client, databases),
+	]);
 
 	return { databases, tables, columns };
 }
@@ -297,7 +303,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 			type,
 			...(defaultKind && { default: `${defaultKind} ${defaultExpression}`.trim() }),
 		})),
-		createQuery: info.createCommand,
+		createQuery: formatSql(info.createCommand),
 		readsFrom: schema.edges
 			.filter((edge) => edge.to === fullName)
 			.map((edge): Neighbor => ({ table: edge.from, type: edge.type })),
@@ -349,40 +355,60 @@ function describeWalk(
 	};
 }
 
-function findUsages(schema: Schema, identifier: string): UsageMatch[] {
-	const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu');
+function composeUsageRegex(name: string): RegExp {
+	const escaped: string = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-	return [...schema.entries.values()]
-		.map((entry) => ({
-			table: entry.fullName,
-			engine: entry.table.engine,
-			lines: entry.table.createCommand
-				.split('\n')
-				.map((text, index): UsageLine => ({ line: index + 1, text: text.trim() }))
-				.filter(({ text }) => pattern.test(text)),
-		}))
-		.filter((match) => match.lines.length > 0)
-		.sort((a, b) => a.table.localeCompare(b.table));
+	return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu');
 }
 
-function searchUsages(schema: Schema, identifier: string): UsageResult {
+function findUsageLines(entry: TableEntry, usageRegex: RegExp): UsageLine[] {
+	return formatSql(entry.table.createCommand)
+		.split('\n')
+		.map((text, index): UsageLine => ({ line: index + 1, text: text.trim() }))
+		.filter(({ text }) => usageRegex.test(text));
+}
+
+function findUsages(schema: Schema, name: string): TableEntry[] {
+	const usageRegex: RegExp = composeUsageRegex(name);
+	const isUnaffectedByFormatting: boolean = plainNameRegex.test(name);
+
+	return [...schema.entries.values()]
+		.filter((entry) =>
+			isUnaffectedByFormatting
+				? usageRegex.test(entry.table.createCommand)
+				: findUsageLines(entry, usageRegex).length > 0,
+		)
+		.sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+
+function describeUsage(entry: TableEntry, name: string): UsageMatch {
+	return {
+		table: entry.fullName,
+		engine: entry.table.engine,
+		lines: findUsageLines(entry, composeUsageRegex(name)),
+	};
+}
+
+function searchUsages(schema: Schema, identifier: string): UsageSearch {
 	const name: string = identifier.replaceAll('`', '');
 	const dot: number = name.lastIndexOf('.');
 
 	if (dot <= 0 || dot === name.length - 1) {
-		return { matches: findUsages(schema, name) };
+		return { name, matches: findUsages(schema, name) };
 	}
 
 	const qualifier: string = name.slice(0, dot);
 	const last: string = name.slice(dot + 1);
-	const searchLast = (note: string): UsageResult => {
-		const asWritten: Set<string> = new Set(findUsages(schema, name).map((match) => match.table));
+	const searchLast = (note: string): UsageSearch => {
+		const asWritten: Set<string> = new Set(findUsages(schema, name).map((entry) => entry.fullName));
 
 		return {
+			name: last,
 			searchedFor: last,
 			note,
-			matches: findUsages(schema, last).sort((a, b) => Number(asWritten.has(b.table)) - Number(asWritten.has(a.table))),
+			matches: findUsages(schema, last).sort(
+				(a, b) => Number(asWritten.has(b.fullName)) - Number(asWritten.has(a.fullName)),
+			),
 		};
 	};
 
@@ -409,7 +435,7 @@ function searchUsages(schema: Schema, identifier: string): UsageResult {
 	);
 
 	if (isDottedColumn) {
-		return { matches: findUsages(schema, name) };
+		return { name, matches: findUsages(schema, name) };
 	}
 
 	return searchLast(
@@ -773,9 +799,14 @@ export function createChFlowMcpServer(): McpServer {
 		},
 		(args) =>
 			respond(async () => {
-				const { matches, ...search }: UsageResult = searchUsages(await loadSchema(args.connection), args.identifier);
+				const schema: Schema = await loadSchema(args.connection);
+				const { name, matches, ...search }: UsageSearch = searchUsages(schema, args.identifier);
 
-				return { ...search, total: matches.length, matches: matches.slice(0, args.limit) };
+				return {
+					...search,
+					total: matches.length,
+					matches: matches.slice(0, args.limit).map((entry) => describeUsage(entry, name)),
+				};
 			}),
 	);
 

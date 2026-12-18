@@ -17,6 +17,7 @@ import { describeDatabaseError } from '@/app/db/errors';
 import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
 import { ChTableStats, loadTableStats } from '@/app/db/stats';
+import { formatSql } from '@/app/schema/ChFormat';
 
 export async function getAvailableDatabases(): Promise<string[]> {
 	return getConfig().databaseConfigs.map((c) => c.name);
@@ -52,11 +53,11 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	const client = createClient(settings);
 
 	try {
-		const tables = await getTables(client, databases);
-		const columns = await getColumns(client, databases);
+		const [tables, columns] = await Promise.all([getTables(client, databases), getColumns(client, databases)]);
+		const { renderMode } = getConfig().materializedViewsConfig;
 
 		return {
-			tables,
+			tables: tables.map((table) => formatDisplayedQuery(table, renderMode)),
 			columns,
 			presentationDatabase: databaseConfig.presentationDatabase,
 			respectJoins: databaseConfig.respectJoins,
@@ -66,6 +67,21 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 		};
 	} finally {
 		await client.close();
+	}
+}
+
+function formatDisplayedQuery(table: ChTable, renderMode: MaterializedViewsConfig['renderMode']): ChTable {
+	if (table.engine !== 'MaterializedView') {
+		return table;
+	}
+
+	switch (renderMode) {
+		case 'AS_SELECT':
+			return { ...table, asSelect: table.asSelect && formatSql(table.asSelect) };
+		case 'CREATE_COMMAND':
+			return { ...table, createCommand: formatSql(table.createCommand) };
+		default:
+			return table;
 	}
 }
 

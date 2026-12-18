@@ -1,8 +1,14 @@
 import { getDatabaseInfo, type DatabaseInfoResult } from '../app/actions';
-import { getDatabaseConfigs, type DatabaseConfig } from '../app/config';
+import {
+	getConfig,
+	getDatabaseConfigs,
+	type ConfigFile,
+	type DatabaseConfig,
+	type MaterializedViewsConfig,
+} from '../app/config';
 import { createClient } from '../app/db';
-import { getColumns } from '../app/db/columns';
-import { getTables } from '../app/db/tables';
+import { getColumns, type ChColumn } from '../app/db/columns';
+import { getTables, type ChTable } from '../app/db/tables';
 
 jest.mock('../app/config', () => ({ getConfig: jest.fn(), getDatabaseConfigs: jest.fn() }));
 jest.mock('../app/db', () => ({ createClient: jest.fn() }));
@@ -21,12 +27,33 @@ const databaseConfig: DatabaseConfig = {
 
 const close: jest.Mock = jest.fn();
 
+const useRenderMode = (renderMode: MaterializedViewsConfig['renderMode']): void => {
+	jest.mocked(getConfig).mockReturnValue({ materializedViewsConfig: { renderMode } } as ConfigFile);
+};
+
+const makeTable = (name: string, engine: string): ChTable => ({
+	database: 'flow',
+	name,
+	uuid: name,
+	engine,
+	engineFull: engine,
+	createCommand: `CREATE ${name} AS SELECT id FROM flow.events`,
+	asSelect: 'SELECT id FROM flow.events',
+	hasOwnData: false,
+	hasStats: false,
+	partitionKey: '',
+	sortingKey: '',
+	primaryKey: '',
+	samplingKey: '',
+});
+
 const makeError = (message: string, code?: string): Error => Object.assign(new Error(message), { code });
 
 describe('getDatabaseInfo', () => {
 	beforeEach(() => {
 		jest.mocked(getDatabaseConfigs).mockReturnValue(new Map([['flow', databaseConfig]]));
 		jest.mocked(createClient).mockReturnValue({ close } as unknown as ReturnType<typeof createClient>);
+		useRenderMode('AS_SELECT');
 		jest.mocked(getTables).mockResolvedValue([]);
 		jest.mocked(getColumns).mockResolvedValue([]);
 		jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -51,6 +78,41 @@ describe('getDatabaseInfo', () => {
 				engineArgumentsStyle: 'SHORTEN_LONG',
 			},
 		});
+		expect(close).toHaveBeenCalledTimes(1);
+	});
+
+	test.each<[MaterializedViewsConfig['renderMode'], Partial<ChTable>]>([
+		['AS_SELECT', { asSelect: 'SELECT\n  id\nFROM\n  flow.events' }],
+		['CREATE_COMMAND', { createCommand: 'CREATE mv AS\nSELECT\n  id\nFROM\n  flow.events' }],
+		['ROWS', {}],
+	])('with %s, formats only the query shown in materialized views', async (renderMode, formatted) => {
+		const view: ChTable = makeTable('mv', 'MaterializedView');
+		const others: ChTable[] = [makeTable('v', 'View'), makeTable('t', 'MergeTree')];
+		useRenderMode(renderMode);
+		jest.mocked(getTables).mockResolvedValue([view, ...others]);
+
+		expect(await getDatabaseInfo('flow')).toMatchObject({
+			ok: true,
+			info: { tables: [{ ...view, ...formatted }, ...others] },
+		});
+	});
+
+	test('loads tables and columns at the same time', async () => {
+		let finishTables: (tables: ChTable[]) => void = () => {};
+		let finishColumns: (columns: ChColumn[]) => void = () => {};
+		jest.mocked(getTables).mockReturnValue(new Promise((resolve) => (finishTables = resolve)));
+		jest.mocked(getColumns).mockReturnValue(new Promise((resolve) => (finishColumns = resolve)));
+		jest.mocked(getColumns).mockClear();
+
+		const result: Promise<DatabaseInfoResult> = getDatabaseInfo('flow');
+
+		expect(getColumns).toHaveBeenCalledTimes(1);
+		expect(close).not.toHaveBeenCalled();
+
+		finishColumns([]);
+		finishTables([]);
+
+		expect((await result).ok).toBe(true);
 		expect(close).toHaveBeenCalledTimes(1);
 	});
 

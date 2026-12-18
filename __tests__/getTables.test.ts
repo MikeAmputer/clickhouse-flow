@@ -11,36 +11,16 @@ describe('getTables', () => {
 		return getTables({} as ClickHouseClient, ['shop']);
 	};
 
-	test('formats create commands and queries', async () => {
-		const [table] = await load([
-			{ createCommand: 'CREATE VIEW shop.v AS SELECT id FROM shop.t', asSelect: 'SELECT id FROM shop.t' },
-		]);
+	test('returns statements as ClickHouse stores them', async () => {
+		const createCommand = 'CREATE VIEW shop.v AS SELECT id FROM shop.t';
+		const asSelect = 'SELECT id FROM shop.t';
 
-		expect(table.createCommand).toContain('\n');
-		expect(table.asSelect).toBe('SELECT\n  id\nFROM\n  shop.t');
+		expect(await load([{ name: 'v', createCommand, asSelect }])).toEqual([{ name: 'v', createCommand, asSelect }]);
 	});
 
-	test('keeps a statement as it is when it cannot be formatted', async () => {
-		const createCommand = 'CREATE TABLE shop.t (`id` UInt64, `user\\`s` UInt8) ENGINE = MergeTree ORDER BY id';
-		const [table] = await load([{ createCommand, asSelect: null }]);
+	test('an object without a query has none instead of an empty one', async () => {
+		const [table] = await load([{ createCommand: 'CREATE TABLE shop.t (id UInt64) ENGINE = Memory', asSelect: '' }]);
 
-		expect(table.createCommand).toBe(createCommand);
 		expect(table.asSelect).toBeNull();
-	});
-
-	test('keeps a query as it is when it cannot be formatted', async () => {
-		const asSelect = 'SELECT `user\\`s` FROM shop.t';
-		const [table] = await load([{ createCommand: 'CREATE VIEW shop.v AS SELECT 1', asSelect }]);
-
-		expect(table.asSelect).toBe(asSelect);
-	});
-
-	test('one statement that cannot be formatted does not affect the other tables', async () => {
-		const tables = await load([
-			{ name: 'healthy', createCommand: 'CREATE TABLE shop.healthy (id UInt64) ENGINE = Memory', asSelect: null },
-			{ name: 'odd', createCommand: 'CREATE TABLE shop.odd (`user\\`s` UInt8) ENGINE = Memory', asSelect: null },
-		]);
-
-		expect(tables.map((table) => table.name)).toEqual(['healthy', 'odd']);
 	});
 });
