@@ -1,4 +1,4 @@
-import { ChTableNodeProps, statsHandleId } from './ChTableNode';
+import { ChTableNodeProps, handleId, statsHandleId } from './ChTableNode';
 import type { ChTableProps } from './ChTable';
 import { edgeTypes, nodeTypes, type CustomNodeType } from '../nodes';
 import { statsInputHandleId, type ChStatsNodeData } from './ChStatsNode';
@@ -21,7 +21,17 @@ import { createPortal, flushSync } from 'react-dom';
 import ComparisonSummary from './ComparisonSummary';
 import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
-import { assignHandles, layoutTables, type NodeBox, type NodeSize } from '../utils/tableLayout';
+import {
+	assignHandles,
+	countHandleSlots,
+	layoutTables,
+	routeTransitions,
+	type EdgeRoute,
+	type HandleSlots,
+	type NodeBox,
+	type NodeSize,
+} from '../utils/tableLayout';
+import { findSatelliteAnchors } from '../utils/satellites';
 
 import {
 	ReactFlow,
@@ -112,19 +122,23 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	dbConfigName,
 	onLayoutReady,
 }) => {
-	const calculateTableConnections = (tableName: string) => {
-		const inTables = transitions.filter(([_, target]) => target === tableName).length;
-		const outTables = transitions.filter(([source, _]) => source === tableName).length;
-		return { inTables, outTables };
-	};
+	const anchors: Map<string, string> = findSatelliteAnchors(
+		tableNodes.map((node) => ({ id: node.table.fullName, engine: node.table.engine })),
+		distributedTransitions,
+	);
+
+	const routes: EdgeRoute[] = routeTransitions(
+		tableNodes.map((node) => node.table.fullName),
+		transitions,
+		anchors,
+	);
+	const handleSlots: Map<string, HandleSlots> = countHandleSlots(transitions, routes);
 
 	const nodeArray = tableNodes.map((node, index) => {
-		const { inTables, outTables } = calculateTableConnections(node.table.fullName);
-
 		return {
 			id: node.table.fullName,
 			type: 'ch-table',
-			data: { ...node, inTables, outTables },
+			data: { ...node, handleSlots: handleSlots.get(node.table.fullName) ?? null },
 			style: { border: '0px solid #777' },
 			position: { x: 0, y: 0 },
 		};
@@ -138,26 +152,28 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			distributedTransitions.map((transition) => JSON.stringify(transition)),
 		);
 
-		return assignHandles(boxes, transitions).map(({ source, target, sourceIndex, targetIndex }, index) => {
-			const key: string = JSON.stringify([source, target]);
-			const isDistributed: boolean = distributedKeys.has(key);
-			const color: string = edgeColors[edgeStatuses?.get(key) ?? 'same'];
+		return assignHandles(boxes, transitions, routes).map(
+			({ source, target, sourceIndex, targetIndex, sourceSide, targetSide }, index) => {
+				const key: string = JSON.stringify([source, target]);
+				const isDistributed: boolean = distributedKeys.has(key);
+				const color: string = edgeColors[edgeStatuses?.get(key) ?? 'same'];
 
-			return {
-				id: `edge-${index}`,
-				source,
-				sourceHandle: `${source}-out-${sourceIndex}`,
-				target,
-				targetHandle: `${target}-in-${targetIndex}`,
-				animated: false,
-				style: {
-					stroke: color,
-					strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
-					...(isDistributed ? distributedStrokes[distributedEdgeStyle] : {}),
-				},
-				markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
-			};
-		});
+				return {
+					id: `edge-${index}`,
+					source,
+					sourceHandle: handleId(source, sourceSide, 'source', sourceIndex),
+					target,
+					targetHandle: handleId(target, targetSide, 'target', targetIndex),
+					animated: false,
+					style: {
+						stroke: color,
+						strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
+						...(isDistributed ? distributedStrokes[distributedEdgeStyle] : {}),
+					},
+					markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
+				};
+			},
+		);
 	};
 
 	const [nodes, , onNodesChange] = useNodesState<CustomNodeType>(nodeArray);
@@ -192,7 +208,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 					}),
 				);
 
-				const boxes = layoutTables(sizes, transitions, joinTransitions);
+				const boxes = layoutTables(sizes, transitions, joinTransitions, anchors);
 
 				boxes.forEach(({ x, y }, name) => {
 					reactFlowInstance.updateNode(name, { position: { x, y } });
