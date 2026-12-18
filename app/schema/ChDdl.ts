@@ -6,18 +6,23 @@
  *   database.name, but a column of the same shape (a Nested or Tuple column named like the database,
  *   or a column qualified by an `AS database` alias or a `WITH database AS (...)` query)
  *   is told apart by its position: a table follows FROM, JOIN (not ARRAY JOIN), IN, TO, ...
- *   merge('database', 'regexp')
+ *   merge('database', 'regexp'), loop('database', 'table'), hasColumnInTable('database', 'table', 'column')
+ *   mergeTreeIndex('database', 'table'), mergeTreeProjection('database', 'table', 'projection')
+ *   remote|remoteSecure('host', 'database', 'table', ...), remote|remoteSecure('host', 'database.table', ...)
+ *   cluster|clusterAllReplicas('cluster', 'database', 'table'), cluster|clusterAllReplicas('cluster', 'database.table')
  *   ENGINE = Distributed('cluster', 'database', 'table', ...)
  *   ENGINE = Buffer('database', 'table', ...), ENGINE = Merge('database', 'regexp')
  *   ENGINE = Dictionary('database.dictionary')
  *   ENGINE = Replicated*MergeTree('/path/with/database/segment', 'replica', ...)
  *   ENGINE = File('format', 'path/with/database/segment')
  *   SOURCE(CLICKHOUSE(DB 'database' ...)), SOURCE(CLICKHOUSE(QUERY 'SELECT ... FROM database.name'))
- *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...), joinGet*('database.table', ...)
+ *   dictionary('database.dictionary'), dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...),
+ *   joinGet*('database.table', ...)
  *
  * With `maskEnvironment`, values that normally differ between deployments of one schema are masked too:
  *
- *   DEFINER = user SQL SECURITY ..., before the query of a view
+ *   DEFINER = user SQL SECURITY ..., before the query of a view. For a materialized view the whole
+ *   DEFINER = user SQL SECURITY DEFINER clause is dropped, since it is that view's default and is not always stored
  *   ENGINE = Distributed('cluster', ...)
  *   ENGINE = Kafka('brokers', 'topic', 'group', ...), SETTINGS kafka_broker_list, kafka_group_name of a table
  *   ENGINE = PostgreSQL|MySQL('host:port', 'database', 'table', 'user', 'password', ...)
@@ -90,7 +95,15 @@ const maskedValue: Token = { kind: 'symbol', value: '?' };
 const tokenRegex = /'(?:[^'\\]|\\.|'')*'|`(?:[^`\\]|\\.|``)*`|"(?:[^"\\]|\\.|"")*"|[\p{L}\p{N}_$]+|\S/gu;
 const plainIdentifierRegex = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
 const replicatedEngineRegex = /^(?:Replicated|Shared)(\w*MergeTree)$/;
-const qualifiedNameFunctionRegex = /^(?:Dictionary|dictGet\w*|dictHas|dictIsIn|joinGet\w*)$/;
+const qualifiedNameFunctionRegex = /^(?:[Dd]ictionary|dictGet\w*|dictHas|dictIsIn|joinGet\w*)$/;
+const leadingDatabaseFunctions: ReadonlySet<string> = new Set([
+	'merge',
+	'loop',
+	'hasColumnInTable',
+	'mergeTreeIndex',
+	'mergeTreeProjection',
+]);
+const remoteTableFunctions: ReadonlySet<string> = new Set(['remote', 'remoteSecure', 'cluster', 'clusterAllReplicas']);
 const singleWordClauses: ReadonlySet<string> = new Set([
 	'ENGINE',
 	'TTL',
@@ -437,11 +450,30 @@ function normalizeTokens(input: Token[], options: DdlNormalization): Token[] {
 		}
 	});
 
-	if (options.maskEnvironment) {
-		maskHeaderAssignments(tokens);
+	if (!options.maskEnvironment) {
+		return tokens;
 	}
 
-	return tokens;
+	maskHeaderAssignments(tokens);
+
+	return removeMaterializedViewDefiner(tokens);
+}
+
+function removeMaterializedViewDefiner(tokens: Token[]): Token[] {
+	if (!isWord(tokens[1], 'MATERIALIZED') || !isWord(tokens[2], 'VIEW')) {
+		return tokens;
+	}
+
+	const queryStart: number = findQueryStart(tokens);
+	const start: number = findAtTopLevel(
+		tokens,
+		0,
+		queryStart < 0 ? tokens.length : queryStart,
+		(index) =>
+			isWord(tokens[index], 'DEFINER') && tokens[index + 2] === maskedValue && isWord(tokens[index + 5], 'DEFINER'),
+	);
+
+	return start < 0 ? tokens : [...tokens.slice(0, start), ...tokens.slice(start + 6)];
 }
 
 function normalizeCall(tokens: Token[], name: string, args: TokenRange[], options: DdlNormalization): void {
@@ -455,8 +487,14 @@ function normalizeCall(tokens: Token[], name: string, args: TokenRange[], option
 		if (maskEnvironment) {
 			maskArgument(tokens, args[0]);
 		}
-	} else if (name === 'Buffer' || name === 'Merge' || (name === 'merge' && args.length > 1)) {
+	} else if (name === 'Buffer' || name === 'Merge' || (leadingDatabaseFunctions.has(name) && args.length > 1)) {
 		replaceDatabaseArgument(tokens, args[0], databases);
+	} else if (remoteTableFunctions.has(name)) {
+		replaceQualifiedString(tokens, args[1], databases);
+
+		if (args.length > 2) {
+			replaceDatabaseArgument(tokens, args[1], databases);
+		}
 	} else if (name === 'File') {
 		replacePathSegments(tokens, args[1], databases);
 	} else if (name === 'ReplicatedMergeTree' || replicatedEngineRegex.test(name)) {

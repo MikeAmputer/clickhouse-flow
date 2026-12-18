@@ -1009,6 +1009,79 @@ describe('environment masking scope', () => {
 		expect(compareView(definer, "definer = 'alice'", "definer = 'alice'").status).toBe('environment');
 	});
 
+	test('a definer on only one side of a plain view is a change', () => {
+		const onlyProd = (database: string): string => (database === 'prod' ? definer(database) : '');
+		const diff = compareView(onlyProd, 'id > 1', 'id > 1');
+
+		expect(diff.status).toBe('changed');
+		expect(changesOf(diff)).toEqual(['definition']);
+	});
+
+	describe('materialized views', () => {
+		type Shape = (database: string, security: string) => string;
+
+		const query = (database: string): string => `SELECT id FROM ${database}.events`;
+		const shapes: [name: string, shape: Shape][] = [
+			['with TO', (db, security) => `TO ${db}.target (\`id\` UInt64)${security} AS ${query(db)}`],
+			[
+				'without TO',
+				(db, security) =>
+					`(\`id\` UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8192${security} AS ${query(db)}`,
+			],
+			[
+				'refreshable',
+				(db, security) => `REFRESH EVERY 1 HOUR TO ${db}.target (\`id\` UInt64)${security} AS ${query(db)}`,
+			],
+			[
+				'with a comment',
+				(db, security) => `TO ${db}.target (\`id\` UInt64)${security} AS ${query(db)} COMMENT 'daily'`,
+			],
+		];
+
+		const compareSecurity = (shape: Shape, base: string, target: string): ObjectDiff => {
+			const view = (database: string, security: string): Partial<ChTable> => ({
+				engine: 'MaterializedView',
+				engineFull: '',
+				createCommand: `CREATE MATERIALIZED VIEW ${database}.t ${shape(database, security)}`,
+				asSelect: query(database),
+				hasOwnData: false,
+				sortingKey: '',
+				primaryKey: '',
+			});
+
+			return compareTable(view('prod', base), view('dev', target));
+		};
+
+		const alice = ' DEFINER = alice SQL SECURITY DEFINER';
+
+		describe.each(shapes)('%s', (_, shape) => {
+			test.each([
+				['only in the base', alice, ''],
+				['only in the target', '', alice],
+				['different', alice, ' DEFINER = bob SQL SECURITY DEFINER'],
+			])('a definer %s is environment only', (__, base, target) => {
+				const diff = compareSecurity(shape, base, target);
+
+				expect(diff.status).toBe('environment');
+				expect(changesOf(diff)).toEqual(['definition']);
+			});
+
+			test.each([
+				['SQL SECURITY NONE against no clause', ' SQL SECURITY NONE', ''],
+				['SQL SECURITY NONE against a definer', ' SQL SECURITY NONE', alice],
+			])('%s is a change', (__, base, target) => {
+				expect(compareSecurity(shape, base, target).status).toBe('changed');
+			});
+		});
+
+		test('another change next to a missing definer is still reported', () => {
+			const shape: Shape = (db, security) =>
+				`TO ${db}.${db === 'prod' ? 'target' : 'other_target'} (\`id\` UInt64)${security} AS ${query(db)}`;
+
+			expect(compareSecurity(shape, alice, '').status).toBe('changed');
+		});
+	});
+
 	test.each(['definer', 'kafka_group_name', 'kafka_broker_list'])(
 		'a changed sorting key on %s is a change',
 		(column) => {

@@ -75,6 +75,53 @@ describe('exportReactFlow', () => {
 		expect(document.querySelector('[aria-live]')).not.toBeNull();
 	});
 
+	it.each([
+		['the export spinner', '<span>Exporting…</span>', 'Exporting…'],
+		['the search box', '<input value="users" /><span>1 / 6</span>', '1 / 6'],
+	])('leaves out %s without touching the canvas', async (_, content, text) => {
+		document
+			.querySelector('.react-flow')
+			?.insertAdjacentHTML('beforeend', `<div class="react-flow__panel" export-hide="true">${content}</div>`);
+
+		const copy = await exportedCopy();
+
+		expect(copy.querySelector('.react-flow__panel')).toBeNull();
+		expect(copy.textContent).not.toContain(text);
+		expect(document.querySelector('.react-flow__panel')?.textContent).toContain(text);
+	});
+
+	it('copies the canvas the moment it is called, before anything can change it', async () => {
+		document
+			.querySelector('.react-flow')
+			?.insertAdjacentHTML('beforeend', '<div class="react-flow__node" data-id="a" data-state="plain"></div>');
+
+		let copy: Element | null = null;
+
+		jest.mocked(elementToSVG).mockImplementation((element) => {
+			copy = element as Element;
+
+			return document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg') as XMLDocument;
+		});
+
+		const exported: Promise<void> = exportReactFlow({ x: 0, y: 0, width: 100, height: 100 }, 20, 'db', 'SVG');
+
+		document.querySelector('.react-flow__node')?.setAttribute('data-state', 'searching');
+
+		await exported;
+
+		expect((copy as unknown as Element).querySelector('.react-flow__node')?.getAttribute('data-state')).toBe('plain');
+	});
+
+	it('keeps hidden controls inside tables, which take up space', async () => {
+		document
+			.querySelector('.react-flow__viewport')
+			?.insertAdjacentHTML('beforeend', '<button export-hide="true"></button>');
+
+		const copy = await exportedCopy();
+
+		expect(copy.querySelector<HTMLElement>('button')?.style.opacity).toBe('0');
+	});
+
 	it('brings tables at negative coordinates into frame without moving the canvas', async () => {
 		const copy = await exportedCopy();
 

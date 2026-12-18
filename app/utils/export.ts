@@ -141,7 +141,7 @@ export const exportReactFlow = async (
 	iframeStyle.innerHTML = fetchCSS();
 	iframeDocument.head.append(iframeStyle);
 
-	clone.querySelectorAll('[aria-live]').forEach((el) => el.remove());
+	clone.querySelectorAll('[aria-live], .react-flow__panel[export-hide="true"]').forEach((el) => el.remove());
 
 	const elementsToHide = clone.querySelectorAll('[export-hide="true"]');
 	elementsToHide.forEach((el) => {
