@@ -90,6 +90,34 @@ describe('database name', () => {
 			"ENGINE = ReplicatedReplacingMergeTree('/tables/dev/users', '{replica}', ts)",
 		],
 		['file path', "ENGINE = File('CSV', 'prod/export.csv')", "ENGINE = File('CSV', 'dev/export.csv')"],
+		['dictionary() table function', "FROM dictionary('prod.countries')", "FROM dictionary('dev.countries')"],
+		[
+			'remote() with a database argument',
+			"FROM remote('host', 'prod', 'events')",
+			"FROM remote('host', 'dev', 'events')",
+		],
+		['remote() with an unquoted database', "FROM remote('host', prod, events)", "FROM remote('host', dev, events)"],
+		['remote() with a qualified table', "FROM remote('host', 'prod.events')", "FROM remote('host', 'dev.events')"],
+		['remoteSecure()', "FROM remoteSecure('host', 'prod', 'events')", "FROM remoteSecure('host', 'dev', 'events')"],
+		['cluster() with a database argument', "FROM cluster('c', 'prod', 'events')", "FROM cluster('c', 'dev', 'events')"],
+		['cluster() with a qualified table', "FROM cluster('c', 'prod.events')", "FROM cluster('c', 'dev.events')"],
+		[
+			'clusterAllReplicas()',
+			"FROM clusterAllReplicas('c', 'prod', 'events')",
+			"FROM clusterAllReplicas('c', 'dev', 'events')",
+		],
+		[
+			'hasColumnInTable()',
+			"WHERE hasColumnInTable('prod', 'events', 'id')",
+			"WHERE hasColumnInTable('dev', 'events', 'id')",
+		],
+		['loop()', "FROM loop('prod', 'events')", "FROM loop('dev', 'events')"],
+		['mergeTreeIndex()', "FROM mergeTreeIndex('prod', 'events')", "FROM mergeTreeIndex('dev', 'events')"],
+		[
+			'mergeTreeProjection()',
+			"FROM mergeTreeProjection('prod', 'events', 'by_name')",
+			"FROM mergeTreeProjection('dev', 'events', 'by_name')",
+		],
 	])('is ignored in a %s', (_, prod, dev) => {
 		expectEqual(prod, dev);
 	});
@@ -104,6 +132,17 @@ describe('database name', () => {
 			"ReplicatedMergeTree('/tables/dev_eu/t', '{r}')",
 		],
 		['later dictGet argument', "dictGet('other.d', 'prod.x', id)", "dictGet('other.d', 'dev.x', id)"],
+		['remote() host', "remote('prod', 'other', 'events')", "remote('dev', 'other', 'events')"],
+		['remote() table argument', "remote('host', 'other', 'prod')", "remote('host', 'other', 'dev')"],
+		['cluster() name', "cluster('prod', 'other', 'events')", "cluster('dev', 'other', 'events')"],
+		['cluster() without a database argument', "cluster('c', 'prod')", "cluster('c', 'dev')"],
+		[
+			'hasColumnInTable() table argument',
+			"hasColumnInTable('other', 'prod', 'id')",
+			"hasColumnInTable('other', 'dev', 'id')",
+		],
+		['loop() table argument', "loop('other', 'prod')", "loop('other', 'dev')"],
+		['mergeTreeIndex() table argument', "mergeTreeIndex('other', 'prod')", "mergeTreeIndex('other', 'dev')"],
 	])('is kept in a %s', (_, prod, dev) => {
 		expectDifferent(prod, dev);
 	});
@@ -297,6 +336,14 @@ describe('withoutDatabaseNames in unusual places', () => {
 	test.each([
 		['a merge() table function', "FROM merge('prod', '^events$')", "FROM merge('{db}', '^events$')"],
 		['a merge() with only a regexp', "FROM merge('prod')", "FROM merge('prod')"],
+		['a dictionary() table function', "FROM dictionary('prod.countries')", "FROM dictionary('{db}.countries')"],
+		['a remote() database argument', "FROM remote('host', 'prod', 'events')", "FROM remote('host', '{db}', 'events')"],
+		['a cluster() qualified table', "FROM cluster('c', 'prod.events')", "FROM cluster('c', '{db}.events')"],
+		[
+			'a hasColumnInTable() database argument',
+			"hasColumnInTable('prod', 'events', 'id')",
+			"hasColumnInTable('{db}', 'events', 'id')",
+		],
 		[
 			'the query of a dictionary source',
 			"SOURCE(CLICKHOUSE(QUERY 'SELECT id, name FROM prod.events'))",
