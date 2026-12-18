@@ -27,7 +27,7 @@ const sweepCount = 12;
 const maxSwapPasses = 6;
 
 export function arrangeLayers(tables: string[], links: LayerLink[]): LayeredLineage {
-	const forward: LayerLink[] = breakCycles(tables, links);
+	const { forward } = breakCycles(tables, links);
 	const ranks: Map<string, number> = rankTables(tables, forward);
 
 	const layers: string[][] = [];
@@ -62,13 +62,26 @@ function groupNeighbours(pairs: string[][]): Neighbours {
 	return result;
 }
 
-function breakCycles(tables: string[], links: LayerLink[]): LayerLink[] {
+type BrokenCycles = {
+	forward: LayerLink[];
+	returning: LayerLink[];
+};
+
+export function findReturningLinks(tables: string[], links: LayerLink[]): LayerLink[] {
+	return breakCycles(
+		tables,
+		links.filter((link) => link.source !== link.target),
+	).returning;
+}
+
+function breakCycles(tables: string[], links: LayerLink[]): BrokenCycles {
 	const outgoing: Map<string, LayerLink[]> = new Map(tables.map((table): [string, LayerLink[]] => [table, []]));
 	links.forEach((link) => outgoing.get(link.source)?.push(link));
 
 	const visited: Set<string> = new Set();
 	const path: Set<string> = new Set();
 	const result: LayerLink[] = [];
+	const returning: LayerLink[] = [];
 
 	const visit = (table: string): void => {
 		visited.add(table);
@@ -77,6 +90,7 @@ function breakCycles(tables: string[], links: LayerLink[]): LayerLink[] {
 		outgoing.get(table)?.forEach((link) => {
 			if (path.has(link.target)) {
 				result.push({ source: link.target, target: link.source, isJoin: false });
+				returning.push(link);
 				return;
 			}
 
@@ -96,7 +110,7 @@ function breakCycles(tables: string[], links: LayerLink[]): LayerLink[] {
 		}
 	});
 
-	return result;
+	return { forward: result, returning };
 }
 
 function rankTables(tables: string[], links: LayerLink[]): Map<string, number> {

@@ -1,6 +1,10 @@
 import {
 	assignHandles,
+	countHandleSlots,
+	findReturningTransitions,
 	layoutTables,
+	routeTransitions,
+	usableAnchors,
 	type NodeBox,
 	type NodeSize,
 	type TransitionHandles,
@@ -359,5 +363,251 @@ describe('assignHandles', () => {
 			['lower', 1],
 			['upper', 0],
 		]);
+	});
+});
+
+describe('returning transitions', () => {
+	const cyclic: Transition[] = [
+		['events_local', 'events_dist'],
+		['events_dist', 'copy_mv'],
+		['copy_mv', 'events_local'],
+		['orders_local', 'reshard_mv'],
+		['reshard_mv', 'orders_dist'],
+		['orders_dist', 'orders_local'],
+		['orders_local', 'orders_dist'],
+		['countries', 'dict'],
+		['dict', 'signups_mv'],
+		['signups', 'signups_mv'],
+		['signups_mv', 'countries'],
+	];
+
+	test('finds the transition that closes a cycle', () => {
+		expect(
+			findReturningTransitions(
+				['a', 'b', 'c'],
+				[
+					['a', 'b'],
+					['b', 'c'],
+					['c', 'a'],
+				],
+			),
+		).toEqual([['c', 'a']]);
+	});
+
+	test('finds nothing in an acyclic lineage or in a self-reference', () => {
+		expect(
+			findReturningTransitions(
+				['a', 'b', 'c'],
+				[
+					['a', 'b'],
+					['a', 'c'],
+					['b', 'c'],
+					['c', 'c'],
+				],
+			),
+		).toEqual([]);
+	});
+
+	test('finds one of the two transitions between a pair of tables', () => {
+		expect(
+			findReturningTransitions(
+				['a', 'b'],
+				[
+					['a', 'b'],
+					['b', 'a'],
+				],
+			),
+		).toEqual([['b', 'a']]);
+	});
+
+	test('the layout draws exactly these transitions from right to left', () => {
+		const sizes = sizesOf(cyclic.flat());
+		const boxes = layoutTables(sizes, cyclic, []);
+		const returning = new Set(findReturningTransitions(Array.from(sizes.keys()), cyclic).map((t) => JSON.stringify(t)));
+
+		expect(returning.size).toBeGreaterThan(0);
+
+		cyclic.forEach(([source, target]) => {
+			const goesLeft: boolean = boxOf(boxes, source).x > boxOf(boxes, target).x;
+
+			expect(goesLeft).toBe(returning.has(JSON.stringify([source, target])));
+		});
+	});
+
+	describe('handles', () => {
+		const boxes: Map<string, NodeBox> = new Map([
+			['a', { x: 0, y: 0, width: 250, height: 100 }],
+			['b', { x: 400, y: 0, width: 250, height: 100 }],
+		]);
+		const transitions: Transition[] = [
+			['a', 'b'],
+			['b', 'a'],
+		];
+		const routes = routeTransitions(['a', 'b'], transitions, new Map());
+
+		test('a returning edge takes its own slot on the side it shares with a forward edge', () => {
+			expect(assignHandles(boxes, transitions, routes)).toEqual([
+				{
+					source: 'a',
+					target: 'b',
+					sourceSide: 'right',
+					targetSide: 'left',
+					sourceIndex: 0,
+					targetIndex: 0,
+					returning: false,
+				},
+				{
+					source: 'b',
+					target: 'a',
+					sourceSide: 'left',
+					targetSide: 'right',
+					sourceIndex: 1,
+					targetIndex: 1,
+					returning: true,
+				},
+			]);
+			expect(countHandleSlots(transitions, routes).get('a')).toEqual({ left: 0, right: 2, top: 0, bottom: 0 });
+		});
+
+		test('are all forward when no routes are given', () => {
+			expect(assignHandles(boxes, transitions).map((handle) => handle.returning)).toEqual([false, false]);
+		});
+	});
+
+	describe('routes', () => {
+		const loop: Transition[] = [
+			['a', 'b'],
+			['b', 'c'],
+			['c', 'a'],
+		];
+
+		test('a returning edge leaves the left side and enters the right side', () => {
+			expect(routeTransitions(['a', 'b', 'c'], loop, new Map())[2]).toEqual({
+				sourceSide: 'left',
+				targetSide: 'right',
+				returning: true,
+			});
+		});
+
+		test('no two edge ends share a slot on the same side of a table', () => {
+			const sizes = sizesOf(cyclic.flat());
+			const tables = Array.from(sizes.keys());
+
+			([new Map(), new Map([['orders_dist', 'orders_local']])] as Map<string, string>[]).forEach((anchors) => {
+				const boxes = layoutTables(sizes, cyclic, [], anchors);
+				const routes = routeTransitions(tables, cyclic, anchors);
+				const handles = assignHandles(boxes, cyclic, routes);
+				const slots = countHandleSlots(cyclic, routes);
+				const used = handles.flatMap((h) => [
+					[h.source, h.sourceSide, h.sourceIndex],
+					[h.target, h.targetSide, h.targetIndex],
+				]);
+
+				expect(new Set(used.map((end) => end.join('/'))).size).toBe(used.length);
+				used.forEach(([node, side, index]) => {
+					expect(index).toBeLessThan((slots.get(node as string) as Record<string, number>)[side as string]);
+				});
+			});
+		});
+	});
+
+	describe('below', () => {
+		const events: Transition[] = [
+			['local', 'dist'],
+			['dist', 'mv'],
+			['mv', 'local'],
+		];
+		const anchors: Map<string, string> = new Map([['dist', 'local']]);
+
+		test('a table is not an anchor of an anchor, and both ends must exist', () => {
+			expect(
+				Array.from(
+					usableAnchors(
+						new Set(['a', 'b', 'c', 'd']),
+						new Map([
+							['b', 'a'],
+							['c', 'b'],
+							['d', 'gone'],
+						]),
+					),
+				),
+			).toEqual([['b', 'a']]);
+		});
+
+		describe('with many satellites', () => {
+			const names: string[] = ['one', 'two', 'three', 'four', 'five'];
+			const crowded: Transition[] = names.map((name): Transition => ['local', name]);
+			const crowdedAnchors: Map<string, string> = new Map(names.map((name): [string, string] => [name, 'local']));
+
+			test('all of them are kept, in order', () => {
+				expect(Array.from(usableAnchors(new Set(['local', ...names]), crowdedAnchors).keys())).toEqual(names);
+			});
+
+			test('all of them are stacked under the anchor without overlapping', () => {
+				const boxes = layoutTables(sizesOf(['local', ...names]), crowded, [], crowdedAnchors);
+
+				expect(topToBottom(boxes, ['local', ...names])).toEqual(['local', ...names]);
+				names.forEach((name) => expect(boxOf(boxes, name).x).toBe(boxOf(boxes, 'local').x));
+				expect(overlapping(boxes)).toEqual([]);
+			});
+
+			test('all of them are joined to the anchor vertically', () => {
+				const routes = routeTransitions(['local', ...names], crowded, crowdedAnchors);
+
+				expect(routes.every((route) => route.sourceSide === 'bottom' && route.targetSide === 'top')).toBe(true);
+			});
+		});
+
+		test('puts the satellite directly below its anchor', () => {
+			const boxes = layoutTables(sizesOf(events.flat()), events, [], anchors);
+			const local = boxOf(boxes, 'local');
+			const dist = boxOf(boxes, 'dist');
+
+			expect(dist.x).toBe(local.x);
+			expect(dist.y).toBeGreaterThanOrEqual(local.y + local.height);
+			expect(boxOf(boxes, 'mv').x).toBeGreaterThan(local.x);
+			expect(overlapping(boxes)).toEqual([]);
+		});
+
+		test('keeps the satellite below an anchor that has no other links', () => {
+			const boxes = layoutTables(sizesOf(['local', 'dist']), [['local', 'dist']], [], anchors);
+
+			expect(boxOf(boxes, 'dist').x).toBe(boxOf(boxes, 'local').x);
+			expect(boxOf(boxes, 'dist').y).toBeGreaterThan(boxOf(boxes, 'local').y);
+		});
+
+		test('lays out as before without anchors, or when the anchors are unknown', () => {
+			const plain = layoutTables(sizesOf(events.flat()), events, []);
+
+			expect(layoutTables(sizesOf(events.flat()), events, [], new Map([['x', 'y']]))).toEqual(plain);
+		});
+
+		test('joins the satellite to its anchor vertically and sends its other edges sideways', () => {
+			expect(routeTransitions(['local', 'dist', 'mv'], events, anchors)).toEqual([
+				{ sourceSide: 'bottom', targetSide: 'top', returning: false },
+				{ sourceSide: 'right', targetSide: 'left', returning: false },
+				{ sourceSide: 'left', targetSide: 'right', returning: true },
+			]);
+		});
+
+		test('joins a satellite that feeds its anchor from its top', () => {
+			expect(routeTransitions(['local', 'dist'], [['dist', 'local']], anchors)).toEqual([
+				{ sourceSide: 'top', targetSide: 'bottom', returning: false },
+			]);
+		});
+
+		test('the layout draws exactly the returning edges from right to left', () => {
+			const sizes = sizesOf(events.flat());
+			const boxes = layoutTables(sizes, events, [], anchors);
+			const routes = routeTransitions(Array.from(sizes.keys()), events, anchors);
+
+			events.forEach(([source, target], index) => {
+				const isVertical: boolean = routes[index].sourceSide === 'bottom' || routes[index].sourceSide === 'top';
+
+				if (!isVertical) {
+					expect(boxOf(boxes, source).x > boxOf(boxes, target).x).toBe(routes[index].returning);
+				}
+			});
+		});
 	});
 });

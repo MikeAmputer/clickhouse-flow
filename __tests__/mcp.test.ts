@@ -424,6 +424,7 @@ describe('tools', () => {
 					{ from: 'flow.daily', to: 'flow.report', type: 'data' },
 				],
 				truncated: false,
+				cyclic: false,
 			},
 			lineageCaveat: expect.stringContaining('not proof'),
 		});
@@ -596,6 +597,123 @@ describe('dependencies that are not plain reads', () => {
 		expect(await callJson('get_table', { connection: 'flow', table: 'second_mv' })).toMatchObject({
 			unresolvedReferences: [{ name: 'flow.gone_mv', direction: 'reads', type: 'refresh', reason: 'not_found' }],
 		});
+	});
+});
+
+describe('get_lineage on a cycle', () => {
+	const ordersLocal = makeTable(
+		'orders_local',
+		'MergeTree',
+		'CREATE TABLE flow.orders_local (id String) ENGINE = MergeTree',
+	);
+	const ordersDist: ChTable = {
+		...makeTable(
+			'orders_dist',
+			'Distributed',
+			"CREATE TABLE flow.orders_dist (id String) ENGINE = Distributed('cluster', 'flow', 'orders_local', rand())",
+		),
+		engineFull: "Distributed('cluster', 'flow', 'orders_local', rand())",
+	};
+	const reshard = makeTable(
+		'reshard_mv',
+		'MaterializedView',
+		'CREATE MATERIALIZED VIEW flow.reshard_mv TO flow.orders_dist AS SELECT id FROM flow.orders_local',
+	);
+	const feeder = makeTable(
+		'feeder_mv',
+		'MaterializedView',
+		'CREATE MATERIALIZED VIEW flow.feeder_mv TO flow.orders_local AS SELECT user_agent AS id FROM flow.events',
+	);
+	const distributedCycle: string[] = ['flow.orders_dist', 'flow.orders_local', 'flow.reshard_mv'];
+
+	const countries = makeTable('countries', 'MergeTree', 'CREATE TABLE flow.countries (id String) ENGINE = MergeTree');
+	const dictionary = makeTable(
+		'country_dict',
+		'Dictionary',
+		"CREATE DICTIONARY flow.country_dict (id String) SOURCE(CLICKHOUSE(TABLE 'countries' DB 'flow'))",
+	);
+	const signups = makeTable(
+		'signups_mv',
+		'MaterializedView',
+		"CREATE MATERIALIZED VIEW flow.signups_mv TO flow.countries AS SELECT dictGet('flow.country_dict', 'id', id) AS id FROM flow.events",
+	);
+
+	type TracedSide = {
+		tables: { table: string }[];
+		edges: object[];
+		cyclic: boolean;
+		cycles?: string[][];
+	};
+	type Traced = { upstream: TracedSide; downstream: TracedSide };
+
+	const lineage = (table: string, args: object = {}): Promise<Traced> =>
+		callJson('get_lineage', { connection: 'flow', table, ...args }) as Promise<Traced>;
+
+	beforeEach(() => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([...tables, ordersLocal, ordersDist, reshard, feeder, countries, dictionary, signups]);
+	});
+
+	test.each(['orders_local', 'orders_dist', 'reshard_mv'])('%s sees the cycle in both directions', async (table) => {
+		const result = await lineage(table, { direction: 'both' });
+
+		expect(result.upstream).toMatchObject({ cyclic: true, cycles: [distributedCycle] });
+		expect(result.downstream).toMatchObject({ cyclic: true, cycles: [distributedCycle] });
+	});
+
+	test.each(['upstream', 'downstream'] as const)('reports the cycle when only %s is asked for', async (direction) => {
+		const result = await lineage('orders_local', { direction });
+		const other: 'upstream' | 'downstream' = direction === 'upstream' ? 'downstream' : 'upstream';
+
+		expect(result[direction]).toMatchObject({ cyclic: true, cycles: [distributedCycle] });
+		expect(result).not.toHaveProperty(other);
+	});
+
+	test('lists the edges that lead back to the start table without repeating it in tables', async () => {
+		const { downstream } = await lineage('orders_local', { direction: 'downstream' });
+
+		expect(downstream.tables.map((reached) => reached.table).sort()).toEqual(['flow.orders_dist', 'flow.reshard_mv']);
+		expect(downstream.edges).toEqual(
+			expect.arrayContaining([{ from: 'flow.orders_dist', to: 'flow.orders_local', type: 'distributed' }]),
+		);
+	});
+
+	test('a table that only feeds a cycle sees it, without being part of it', async () => {
+		const { downstream, upstream } = await lineage('feeder_mv', { direction: 'both' });
+
+		expect(downstream).toMatchObject({ cyclic: true, cycles: [distributedCycle] });
+		expect(upstream.cyclic).toBe(false);
+		expect(upstream).not.toHaveProperty('cycles');
+	});
+
+	test('reports a cycle through a dictionary and the view that fills its source table', async () => {
+		expect((await lineage('countries', { direction: 'downstream' })).downstream).toMatchObject({
+			cyclic: true,
+			cycles: [['flow.countries', 'flow.country_dict', 'flow.signups_mv']],
+		});
+	});
+
+	test('is not cyclic for a table whose lineage has no cycle', async () => {
+		const result = await lineage('users', { direction: 'both' });
+
+		expect(result.downstream.cyclic).toBe(false);
+		expect(result.upstream.cyclic).toBe(false);
+	});
+
+	test('still reports the cycle when the depth limit cuts it short', async () => {
+		expect((await lineage('orders_local', { direction: 'downstream', depth: 1 })).downstream).toMatchObject({
+			cyclic: true,
+			cycles: [distributedCycle],
+		});
+	});
+
+	test('reports the same cycle on every page', async () => {
+		const first = await lineage('orders_local', { direction: 'downstream', limit: 1 });
+		const last = await lineage('orders_local', { direction: 'downstream', limit: 1, offset: 1 });
+
+		expect(first.downstream).toMatchObject({ nextOffset: 1, cyclic: true, cycles: [distributedCycle] });
+		expect(last.downstream).toMatchObject({ cyclic: true, cycles: [distributedCycle] });
 	});
 });
 

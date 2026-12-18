@@ -19,6 +19,7 @@ import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type EdgeType, type Walk } from './lineage';
+import { findCycles } from '@/app/utils/cycles';
 import { describeRefreshError, describeStats, type RefreshError } from './stats';
 
 type Schema = {
@@ -53,6 +54,8 @@ type LineageSide = {
 	tables: LineageTable[];
 	edges: Edge[];
 	truncated: boolean;
+	cyclic: boolean;
+	cycles?: string[][];
 	unresolvedReferences?: DescribedReference[];
 };
 
@@ -325,6 +328,10 @@ function describeWalk(
 
 	const far: 'from' | 'to' = direction === 'writes' ? 'to' : 'from';
 	const next: number = offset + page.length;
+	const traced: Set<string> = new Set([start, ...result.tables.map((reached) => reached.table)]);
+	const cycles: string[][] = findCycles(schema.edges.map((edge): [string, string] => [edge.from, edge.to])).filter(
+		(group) => group.some((name) => traced.has(name)),
+	);
 
 	return {
 		totalTables: result.tables.length,
@@ -336,6 +343,8 @@ function describeWalk(
 		})),
 		edges: result.edges.filter((edge) => onPage.has(edge[far])),
 		truncated: result.truncated,
+		cyclic: cycles.length > 0,
+		...(cycles.length > 0 && { cycles }),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
 	};
 }
@@ -788,7 +797,7 @@ export function createChFlowMcpServer(): McpServer {
 	server.registerTool(
 		'get_lineage',
 		{
-			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). Lineage is per table, not per column: read the definitions of the returned views to see which columns they use. A large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. ${edgeTypes} ${unresolvedReferences}`,
+			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). Lineage is per table, not per column: read the definitions of the returned views to see which columns they use. A large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. cyclic is true when a traced table, the start table included, is on a cycle: tables that feed each other, such as a Distributed table and a view that reads it, or a dictionary and the view that fills its source table. cycles then lists each such group in full, even the members the depth limit or paging left out. A table on a cycle is both upstream and downstream of itself: the start table is not repeated in tables, but the edges that lead back to it are listed. ${edgeTypes} ${unresolvedReferences}`,
 			inputSchema: z.object({
 				connection,
 				table,
