@@ -7,6 +7,7 @@ import {
 	findDictionarySource,
 	findDictionarySourceQuery,
 	findDistributedLocalTable,
+	loadsFromAnotherServer,
 	SourceQuery,
 } from './ChReferences';
 
@@ -14,11 +15,13 @@ export class ChModel {
 	private tables: Map<string, TableEntry>;
 	private transitions: TableTransition[];
 	private distributedTransitions: [source: string, target: string][];
+	private unresolvedReferences: Map<string, UnresolvedReference>;
 
 	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed: boolean = true) {
 		this.tables = new Map();
 		this.transitions = [];
 		this.distributedTransitions = [];
+		this.unresolvedReferences = new Map();
 
 		tables.forEach((table) => {
 			const fullName = composeFullTableName(table.database, table.name);
@@ -39,11 +42,39 @@ export class ChModel {
 
 		this.tables.forEach((entry, key) => {
 			entry.columns.sort((a, b) => a.position - b.position);
-			const tableTransitions = [
+			const declaredTransitions: TableTransition[] = [
 				...composeTransitions(entry.table.createCommand, key, respectJoins),
 				...composeReferenceTransitions(entry.table, key, respectJoins),
-				...composeInnerTableTransitions(entry.table, key),
 			];
+			const tableTransitions = [...declaredTransitions, ...composeInnerTableTransitions(entry.table, key)];
+
+			declaredTransitions.forEach((transition) => {
+				if (transition.mayBeColumn || transition.mayBeRemote) {
+					return;
+				}
+
+				const writes: boolean = transition.source === key;
+
+				this.addUnresolvedReference({
+					table: key,
+					reference: writes ? transition.target : transition.source,
+					direction: writes ? 'writes' : 'reads',
+					type: transition.isJoin ? 'join' : 'data',
+				});
+			});
+
+			const localName: string | null = findDistributedLocalTable(entry.table);
+
+			if (localName) {
+				this.addUnresolvedReference({ table: key, reference: localName, direction: 'reads', type: 'distributed' });
+			}
+
+			if (entry.kind === 'refreshable-materialized-view') {
+				entry.refresh.dependsOn.forEach((dependency) => {
+					this.addUnresolvedReference({ table: key, reference: dependency, direction: 'reads', type: 'refresh' });
+				});
+			}
+
 			tableTransitions.forEach((transition) => {
 				const transitionKey = JSON.stringify([transition.source, transition.target]);
 
@@ -87,6 +118,24 @@ export class ChModel {
 		return this.transitions.filter((t) => t.isJoin).map((t) => [t.source, t.target]);
 	}
 
+	public getUnresolvedReferences(): UnresolvedReference[] {
+		return Array.from(this.unresolvedReferences.values());
+	}
+
+	private addUnresolvedReference(reference: UnresolvedReference): void {
+		if (this.tables.has(reference.reference)) {
+			return;
+		}
+
+		const key = JSON.stringify([reference.table, reference.reference, reference.direction]);
+
+		if (this.unresolvedReferences.get(key)?.type === 'data') {
+			return;
+		}
+
+		this.unresolvedReferences.set(key, reference);
+	}
+
 	private composeDistributedTransitions(): [source: string, target: string][] {
 		const writtenByViews: Set<string> = new Set(
 			this.transitions
@@ -105,6 +154,13 @@ export class ChModel {
 		});
 	}
 }
+
+export type UnresolvedReference = {
+	table: string;
+	reference: string;
+	direction: 'reads' | 'writes';
+	type: 'data' | 'join' | 'distributed' | 'refresh';
+};
 
 type TableEntryBase = {
 	fullName: string;
@@ -139,6 +195,8 @@ type TableTransition = {
 	source: string;
 	target: string;
 	isJoin: boolean;
+	mayBeColumn?: boolean;
+	mayBeRemote?: boolean;
 };
 
 function composeFullTableName(database: string, table: string): string {
@@ -206,6 +264,27 @@ function composeReadTransitions(
 			isJoin,
 		}));
 
+	let qualifiers: Set<string> | null = null;
+
+	const isLocalQualifier = (qualifier: string): boolean => {
+		qualifiers ??= findLocalQualifiers(sql);
+
+		return qualifiers.has(qualifier);
+	};
+
+	const readIn = (pattern: string): TableTransition[] => {
+		return [...sql.text.matchAll(new RegExp(pattern, 'gi'))].map((match) => {
+			const isQualified: boolean = match[3] !== undefined || match[4] !== undefined;
+
+			return {
+				source: resolveName(match, 1, sql, defaultDatabase),
+				target: fullName,
+				isJoin: true,
+				mayBeColumn: isQualified && isLocalQualifier(namePartValue(match, 1, sql) as string),
+			};
+		});
+	};
+
 	const readDictionaries = (keyword: string, isJoin: boolean): TableTransition[] =>
 		[...sql.text.matchAll(new RegExp(`${keyword}\\s+${dictionaryCall}`, 'gi'))].map((match) => ({
 			source: resolveDictionary(match, sql, fullName),
@@ -220,8 +299,8 @@ function composeReadTransitions(
 			...matchCommaJoinTransitions(sql, fullName, name, defaultDatabase),
 			...read(`${join}\\s+${name}`, true),
 			...readDictionaries(join, true),
-			...read(`\\bIN\\s+${name}`, true),
-			...read(`\\bIN\\s*\\(\\s*${namePart}\\.${namePart}\\s*\\)`, true),
+			...readIn(`\\bIN\\s+${name}`),
+			...readIn(`\\bIN\\s*\\(\\s*${namePart}\\.${namePart}\\s*\\)`),
 		);
 	}
 
@@ -229,12 +308,17 @@ function composeReadTransitions(
 }
 
 function composeReferenceTransitions(table: ChTable, fullName: string, respectJoins: boolean): TableTransition[] {
+	const mayBeRemote: boolean = loadsFromAnotherServer(table);
 	const source: string | null = findDictionarySource(table);
-	const result: TableTransition[] = source ? [{ source, target: fullName, isJoin: false }] : [];
+	const result: TableTransition[] = source ? [{ source, target: fullName, isJoin: false, mayBeRemote }] : [];
 	const sourceQuery: SourceQuery | null = findDictionarySourceQuery(table);
 
 	if (sourceQuery) {
-		result.push(...composeReadTransitions(maskSql(sourceQuery.query), fullName, respectJoins, sourceQuery.database));
+		result.push(
+			...composeReadTransitions(maskSql(sourceQuery.query), fullName, respectJoins, sourceQuery.database).map(
+				(transition) => ({ ...transition, mayBeRemote }),
+			),
+		);
 	}
 
 	if (respectJoins) {
@@ -258,12 +342,27 @@ function composeInnerTableTransitions(table: ChTable, fullName: string): TableTr
 	}));
 }
 
-function resolveName(match: RegExpMatchArray, group: number, sql: MaskedSql, defaultDatabase: string | null): string {
-	const part = (index: number): string | undefined =>
-		match[index] !== undefined ? sql.values[Number(match[index])] : match[index + 1];
+function findLocalQualifiers(sql: MaskedSql): Set<string> {
+	const patterns: [pattern: string, group: number][] = [
+		[`\\bAS\\s+${namePart}`, 1],
+		[`${namePart}\\s+AS\\s*\\(`, 1],
+		[`(?:${from}|${join})\\s+${namePart}\\.${namePart}`, 3],
+	];
 
-	const first = part(group) as string;
-	const second: string | undefined = part(group + 2);
+	return new Set(
+		patterns.flatMap(([pattern, group]) =>
+			[...sql.text.matchAll(new RegExp(pattern, 'gi'))].map((match) => namePartValue(match, group, sql) as string),
+		),
+	);
+}
+
+function namePartValue(match: RegExpMatchArray, index: number, sql: MaskedSql): string | undefined {
+	return match[index] !== undefined ? sql.values[Number(match[index])] : match[index + 1];
+}
+
+function resolveName(match: RegExpMatchArray, group: number, sql: MaskedSql, defaultDatabase: string | null): string {
+	const first = namePartValue(match, group, sql) as string;
+	const second: string | undefined = namePartValue(match, group + 2, sql);
 
 	return second === undefined
 		? composeFullTableName(defaultDatabase as string, first)

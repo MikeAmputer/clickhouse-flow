@@ -32,5 +32,8 @@ export const ENV = parseEnv(process.env, {
 
 	CHF_MAT_VIEWS_RENDER_MODE: z.enum(['ROWS', 'AS_SELECT', 'CREATE_COMMAND']).optional(),
 
+	CHF_MCP_ENABLED: z.coerce.boolean().optional(),
+	CHF_MCP_TOKEN: z.string().optional(),
+
 	NODE_ENV: z.enum(['development', 'production', 'test']),
 });

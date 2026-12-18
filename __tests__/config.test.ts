@@ -99,6 +99,27 @@ describe('database configs from env and file', () => {
 	});
 });
 
+describe('MCP token', () => {
+	const tokenOf = (mcpConfig: object, env: Record<string, string>): string | undefined =>
+		loadFile({ mcpConfig }, env).getConfig().mcpConfig.token;
+
+	test('an empty env var loads and is kept, so the endpoint can refuse it', () => {
+		expect(tokenOf({ enabled: true }, { CHF_MCP_TOKEN: '' })).toBe('');
+	});
+
+	test('an empty env var is not replaced by the token from the file', () => {
+		expect(tokenOf({ token: 'from-file' }, { CHF_MCP_TOKEN: '' })).toBe('');
+	});
+
+	test('an empty token in the file is kept', () => {
+		expect(tokenOf({ token: '' }, {})).toBe('');
+	});
+
+	test('no token anywhere means no token', () => {
+		expect(tokenOf({ enabled: true }, {})).toBeUndefined();
+	});
+});
+
 describe('incomplete env database', () => {
 	let consoleError: jest.SpyInstance;
 

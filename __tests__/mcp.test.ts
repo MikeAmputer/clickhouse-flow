@@ -1,0 +1,1422 @@
+/**
+ * @jest-environment node
+ */
+import { POST } from '../app/mcp/route';
+import { walk, type Edge } from '../app/mcp/lineage';
+import { getConfig, getDatabaseConfigs, type ConfigFile, type DatabaseConfig, type McpConfig } from '../app/config';
+import { createClient } from '../app/db';
+import { getTables, type ChTable } from '../app/db/tables';
+import { getColumns, type ChColumn } from '../app/db/columns';
+import { loadRemoteClusters } from '../app/db/clusters';
+import { loadAllTableStats, loadErrorName, loadServerTime, loadTableStats, type ChTableStats } from '../app/db/stats';
+import { describeRefreshError } from '../app/mcp/stats';
+
+jest.mock('../app/config', () => ({ getConfig: jest.fn(), getDatabaseConfigs: jest.fn() }));
+jest.mock('../app/db', () => ({ createClient: jest.fn() }));
+jest.mock('../app/db/tables', () => ({ getTables: jest.fn() }));
+jest.mock('../app/db/columns', () => ({ getColumns: jest.fn() }));
+jest.mock('../app/db/clusters', () => ({ loadRemoteClusters: jest.fn() }));
+jest.mock('../app/db/stats', () => ({
+	loadAllTableStats: jest.fn(),
+	loadErrorName: jest.fn(),
+	loadServerTime: jest.fn(),
+	loadTableStats: jest.fn(),
+}));
+
+type ToolResult = {
+	isError?: boolean;
+	content: { type: string; text: string }[];
+};
+
+type RpcResponse = {
+	result: ToolResult;
+};
+
+const databaseConfig: DatabaseConfig = {
+	connectionSettings: { url: 'http://secret-host:8123', username: 'secret-user', password: 'secret-password' },
+	targetDatabases: ['flow'],
+	respectJoins: false,
+	joinEdgeStyle: 'NONE',
+	distributedEdgeStyle: 'NONE',
+	engineArgumentsStyle: 'SHORTEN_LONG',
+};
+
+const makeTable = (name: string, engine: string, createCommand: string): ChTable => ({
+	database: 'flow',
+	name,
+	uuid: name,
+	engine,
+	engineFull: engine,
+	createCommand,
+	asSelect: null,
+	hasOwnData: true,
+	hasStats: false,
+	partitionKey: '',
+	sortingKey: '',
+	primaryKey: '',
+	samplingKey: '',
+});
+
+const makeColumn = (table: string, name: string): ChColumn => ({
+	database: 'flow',
+	table,
+	name,
+	type: 'String',
+	position: 1,
+	defaultKind: '',
+	defaultExpression: '',
+});
+
+const tables: ChTable[] = [
+	makeTable('events', 'MergeTree', 'CREATE TABLE flow.events (user_agent String) ENGINE = MergeTree'),
+	makeTable('users', 'MergeTree', 'CREATE TABLE flow.users (id String) ENGINE = MergeTree'),
+	makeTable('daily', 'MergeTree', 'CREATE TABLE flow.daily (id String) ENGINE = MergeTree'),
+	makeTable(
+		'daily_mv',
+		'MaterializedView',
+		'CREATE MATERIALIZED VIEW flow.daily_mv TO flow.daily AS SELECT id FROM flow.events JOIN flow.users USING id',
+	),
+	makeTable('report', 'View', 'CREATE VIEW flow.report AS SELECT id FROM flow.daily '),
+];
+
+const columns: ChColumn[] = [makeColumn('events', 'user_agent'), makeColumn('users', 'id')];
+
+const close: jest.Mock = jest.fn();
+
+const useConfig = (mcpConfig: McpConfig): void => {
+	jest.mocked(getConfig).mockReturnValue({ mcpConfig } as ConfigFile);
+};
+
+const request = (body: object, headers: Record<string, string> = {}): Request =>
+	new Request('http://localhost:3000/mcp', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }),
+	});
+
+const listTools = (headers: Record<string, string> = {}): Promise<Response> =>
+	POST(request({ method: 'tools/list', params: {} }, headers));
+
+const callTool = async (name: string, args: object): Promise<ToolResult> => {
+	const response = await POST(request({ method: 'tools/call', params: { name, arguments: args } }));
+	const body: string = await response.text();
+	const json: string = body.startsWith('{') ? body : (body.match(/^data: (.+)$/m) as RegExpMatchArray)[1];
+
+	return (JSON.parse(json) as RpcResponse).result;
+};
+
+const callJson = async (name: string, args: object): Promise<unknown> =>
+	JSON.parse((await callTool(name, args)).content[0].text);
+
+beforeEach(() => {
+	useConfig({ enabled: true });
+	jest.mocked(getDatabaseConfigs).mockReturnValue(new Map([['flow', databaseConfig]]));
+	jest.mocked(createClient).mockReturnValue({ close } as unknown as ReturnType<typeof createClient>);
+	jest.mocked(getTables).mockResolvedValue(tables);
+	jest.mocked(getColumns).mockResolvedValue(columns);
+	jest.mocked(loadRemoteClusters).mockResolvedValue(new Set());
+	jest.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+	jest.restoreAllMocks();
+});
+
+describe('access', () => {
+	test('is hidden when disabled', async () => {
+		useConfig({ enabled: false });
+
+		expect((await listTools()).status).toBe(404);
+	});
+
+	test('is not enabled by a truthy non-boolean', async () => {
+		useConfig({ enabled: 'false' as unknown as boolean });
+
+		expect((await listTools()).status).toBe(404);
+	});
+
+	test('rejects requests with an Origin header', async () => {
+		expect((await listTools({ Origin: 'http://evil.example' })).status).toBe(403);
+	});
+
+	test.each([
+		['no header', {}],
+		['a wrong token', { Authorization: 'Bearer wrong' }],
+		['another scheme', { Authorization: 'Basic secret' }],
+	])('rejects %s when a token is configured', async (_, headers) => {
+		useConfig({ enabled: true, token: 'secret' });
+
+		expect((await listTools(headers as Record<string, string>)).status).toBe(401);
+	});
+
+	test.each<[string, unknown]>([
+		['empty', ''],
+		['blank', '   '],
+		['null', null],
+		['not a string', 12345],
+	])('refuses every request when the token is %s', async (_, token) => {
+		useConfig({ enabled: true, token: token as string });
+
+		expect((await listTools()).status).toBe(503);
+		expect((await listTools({ Authorization: 'Bearer anything' })).status).toBe(503);
+		expect(console.error).toHaveBeenCalledWith(expect.stringContaining('token is empty or not a string'));
+	});
+
+	test('stays hidden when disabled, whatever the token is', async () => {
+		useConfig({ enabled: false, token: '' });
+
+		expect((await listTools()).status).toBe(404);
+	});
+
+	test('accepts the configured token', async () => {
+		useConfig({ enabled: true, token: 'secret' });
+
+		expect((await listTools({ Authorization: 'Bearer secret' })).status).toBe(200);
+	});
+
+	test.each(['secret ', ' secret', 'secret\n'])('accepts a token configured as %j', async (token) => {
+		useConfig({ enabled: true, token });
+
+		expect((await listTools({ Authorization: 'Bearer secret' })).status).toBe(200);
+		expect((await listTools({ Authorization: 'Bearer wrong' })).status).toBe(401);
+	});
+});
+
+describe('tools', () => {
+	test('list_databases returns names without connection settings', async () => {
+		const result = await callTool('list_databases', {});
+
+		expect(JSON.parse(result.content[0].text)).toEqual({ connections: [{ connection: 'flow', databases: ['flow'] }] });
+		expect(result.content[0].text).not.toContain('secret');
+	});
+
+	test('search matches column names', async () => {
+		expect(await callJson('search', { connection: 'flow', query: 'USER_AG' })).toEqual({
+			total: 1,
+			matches: [
+				{ table: 'flow.events', engine: 'MergeTree', matchedColumns: [{ name: 'user_agent', type: 'String' }] },
+			],
+		});
+	});
+
+	describe('find_usages', () => {
+		const find = (identifier: string): Promise<unknown> => callJson('find_usages', { connection: 'flow', identifier });
+
+		beforeEach(() => {
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					...tables,
+					makeTable(
+						'agents_mv',
+						'MaterializedView',
+						'CREATE MATERIALIZED VIEW flow.agents_mv TO flow.daily AS\nSELECT\n  lower(user_agent) AS id\nFROM flow.events',
+					),
+				]);
+		});
+
+		test('finds a column that a view uses without exposing it', async () => {
+			expect(await find('user_agent')).toEqual({
+				total: 2,
+				matches: [
+					{
+						table: 'flow.agents_mv',
+						engine: 'MaterializedView',
+						lines: [{ line: 3, text: 'lower(user_agent) AS id' }],
+					},
+					{
+						table: 'flow.events',
+						engine: 'MergeTree',
+						lines: [{ line: 1, text: 'CREATE TABLE flow.events (user_agent String) ENGINE = MergeTree' }],
+					},
+				],
+			});
+		});
+
+		test('ignores case', async () => {
+			expect(await find('USER_AGENT')).toMatchObject({ total: 2 });
+		});
+
+		test.each(['user', 'agent', 'user_agen'])('matches whole words only: %s', async (identifier) => {
+			expect(await find(identifier)).toEqual({ total: 0, matches: [] });
+		});
+
+		test('treats the identifier as text rather than a pattern', async () => {
+			expect(await find('user*agent')).toEqual({ total: 0, matches: [] });
+			expect(await find('lower(user_agent)')).toMatchObject({ total: 1 });
+		});
+
+		test('applies the limit but reports the full total', async () => {
+			expect(await callJson('find_usages', { connection: 'flow', identifier: 'user_agent', limit: 1 })).toMatchObject({
+				total: 2,
+				matches: [{ table: 'flow.agents_mv' }],
+			});
+		});
+	});
+
+	describe('unresolved references', () => {
+		const orphan = makeTable(
+			'orphan_mv',
+			'MaterializedView',
+			'CREATE MATERIALIZED VIEW flow.orphan_mv TO flow.dropped_target AS SELECT id FROM flow.events JOIN other.accounts USING id',
+		);
+		const target = { name: 'flow.dropped_target', direction: 'writes', type: 'data', reason: 'not_found' };
+		const accounts = { name: 'other.accounts', direction: 'reads', type: 'join', reason: 'database_not_covered' };
+		const referencedBy = 'flow.orphan_mv';
+
+		beforeEach(() => {
+			jest.mocked(getTables).mockResolvedValue([...tables, orphan]);
+		});
+
+		test('get_table lists missing and uncovered references', async () => {
+			expect(await callJson('get_table', { connection: 'flow', table: 'orphan_mv' })).toMatchObject({
+				unresolvedReferences: [
+					{ referencedBy, ...target },
+					{ referencedBy, ...accounts },
+				],
+			});
+		});
+
+		test('get_table has no such field when everything resolves', async () => {
+			expect(await callJson('get_table', { connection: 'flow', table: 'daily_mv' })).not.toHaveProperty(
+				'unresolvedReferences',
+			);
+		});
+
+		test('downstream lineage reports writes to objects it cannot see', async () => {
+			expect(
+				await callJson('get_lineage', { connection: 'flow', table: 'events', direction: 'downstream' }),
+			).toMatchObject({ downstream: { unresolvedReferences: [{ referencedBy, ...target }] } });
+		});
+
+		test('upstream lineage reports reads from objects it cannot see', async () => {
+			expect(
+				await callJson('get_lineage', { connection: 'flow', table: 'orphan_mv', direction: 'upstream' }),
+			).toMatchObject({ upstream: { unresolvedReferences: [{ referencedBy, ...accounts }] } });
+		});
+	});
+
+	describe('get_lineage paging', () => {
+		const lineage = (args: object): Promise<unknown> =>
+			callJson('get_lineage', { connection: 'flow', table: 'events', direction: 'downstream', ...args });
+
+		test('returns the closest tables first, with the edges that lead to them', async () => {
+			expect(await lineage({ limit: 2 })).toMatchObject({
+				downstream: {
+					totalTables: 3,
+					nextOffset: 2,
+					tables: [{ table: 'flow.daily_mv' }, { table: 'flow.daily' }],
+					edges: [
+						{ from: 'flow.events', to: 'flow.daily_mv', type: 'data' },
+						{ from: 'flow.daily_mv', to: 'flow.daily', type: 'data' },
+					],
+					truncated: false,
+				},
+			});
+		});
+
+		test('returns the rest from nextOffset, and no nextOffset at the end', async () => {
+			const result = await lineage({ limit: 2, offset: 2 });
+
+			expect(result).toMatchObject({
+				downstream: {
+					totalTables: 3,
+					tables: [{ table: 'flow.report', depth: 3 }],
+					edges: [{ from: 'flow.daily', to: 'flow.report', type: 'data' }],
+				},
+			});
+			expect((result as { downstream: object }).downstream).not.toHaveProperty('nextOffset');
+		});
+
+		test('a page carries only the unresolved references of its own tables', async () => {
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					...tables,
+					makeTable(
+						'a_mv',
+						'MaterializedView',
+						'CREATE MATERIALIZED VIEW flow.a_mv TO flow.gone_a AS SELECT 1 FROM flow.events',
+					),
+					makeTable(
+						'b_mv',
+						'MaterializedView',
+						'CREATE MATERIALIZED VIEW flow.b_mv TO flow.gone_b AS SELECT 1 FROM flow.events',
+					),
+				]);
+
+			const namesOn = async (offset: number): Promise<string[]> => {
+				const result = (await lineage({ depth: 1, limit: 1, offset })) as {
+					downstream: { unresolvedReferences?: { name: string }[] };
+				};
+
+				return (result.downstream.unresolvedReferences ?? []).map((reference) => reference.name);
+			};
+
+			expect(await namesOn(0)).toEqual([]);
+			expect(await namesOn(1)).toEqual(['flow.gone_a']);
+			expect(await namesOn(2)).toEqual(['flow.gone_b']);
+		});
+
+		test('pages upstream by the other end of each edge', async () => {
+			expect(await lineage({ table: 'report', direction: 'upstream', limit: 1 })).toMatchObject({
+				upstream: { nextOffset: 1, edges: [{ from: 'flow.daily', to: 'flow.report', type: 'data' }] },
+			});
+		});
+	});
+
+	test.each([
+		['View', 'view'],
+		['LiveView', 'view'],
+		['Dictionary', 'dictionary'],
+		['MergeTree', 'table'],
+	])('get_table reports a %s as kind "%s"', async (engine, kind) => {
+		jest.mocked(getTables).mockResolvedValue([makeTable('thing', engine, `CREATE flow.thing ENGINE = ${engine}`)]);
+
+		expect(await callJson('get_table', { connection: 'flow', table: 'thing' })).toMatchObject({ kind });
+	});
+
+	test.each(['user agent', 'agent  USER'])('search matches names that contain every word: "%s"', async (query) => {
+		expect(await callJson('search', { connection: 'flow', query })).toMatchObject({
+			total: 1,
+			matches: [{ table: 'flow.events', matchedColumns: [{ name: 'user_agent' }] }],
+		});
+	});
+
+	test('search needs all the words in one name', async () => {
+		expect(await callJson('search', { connection: 'flow', query: 'user nonsense' })).toEqual({
+			total: 0,
+			matches: [],
+		});
+	});
+
+	test('a missing table points to find_usages for the dropped case', async () => {
+		const result = await callTool('get_table', { connection: 'flow', table: 'gone' });
+
+		expect(result.content[0].text).toContain('find_usages shows which definitions still refer to it');
+	});
+
+	test('get_table returns the definition and direct neighbors', async () => {
+		expect(await callJson('get_table', { connection: 'flow', table: 'daily_mv' })).toMatchObject({
+			table: 'flow.daily_mv',
+			kind: 'materialized-view',
+			readsFrom: [
+				{ table: 'flow.events', type: 'data' },
+				{ table: 'flow.users', type: 'join' },
+			],
+			feeds: [{ table: 'flow.daily', type: 'data' }],
+		});
+	});
+
+	test('get_lineage follows dependencies transitively', async () => {
+		expect(await callJson('get_lineage', { connection: 'flow', table: 'events', direction: 'downstream' })).toEqual({
+			table: 'flow.events',
+			downstream: {
+				totalTables: 3,
+				tables: [
+					{ table: 'flow.daily_mv', engine: 'MaterializedView', depth: 1 },
+					{ table: 'flow.daily', engine: 'MergeTree', depth: 2 },
+					{ table: 'flow.report', engine: 'View', depth: 3 },
+				],
+				edges: [
+					{ from: 'flow.events', to: 'flow.daily_mv', type: 'data' },
+					{ from: 'flow.daily_mv', to: 'flow.daily', type: 'data' },
+					{ from: 'flow.daily', to: 'flow.report', type: 'data' },
+				],
+				truncated: false,
+			},
+			lineageCaveat: expect.stringContaining('not proof'),
+		});
+	});
+
+	test('get_lineage includes joins even when the connection hides them on the canvas', async () => {
+		expect(
+			await callJson('get_lineage', { connection: 'flow', table: 'users', direction: 'downstream' }),
+		).toMatchObject({
+			downstream: { edges: expect.arrayContaining([{ from: 'flow.users', to: 'flow.daily_mv', type: 'join' }]) },
+		});
+	});
+
+	test('reports an unknown table', async () => {
+		const result = await callTool('get_table', { connection: 'flow', table: 'missing' });
+
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain('"missing" was not found');
+	});
+
+	test('asks to qualify an ambiguous name', async () => {
+		jest.mocked(getTables).mockResolvedValue([...tables, { ...tables[0], database: 'other' }]);
+
+		const result = await callTool('get_table', { connection: 'flow', table: 'events' });
+
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain('flow.events, other.events');
+	});
+
+	test('reports an unknown connection', async () => {
+		const result = await callTool('search', { connection: 'nope', query: 'x' });
+
+		expect(result).toMatchObject({ isError: true });
+		expect(result.content[0].text).toContain('Available: flow');
+	});
+
+	test('describes a database failure without the original message and closes the client', async () => {
+		jest.mocked(getTables).mockRejectedValue(Object.assign(new Error('secret-user: no access'), { code: '497' }));
+
+		const result = await callTool('search', { connection: 'flow', query: 'x' });
+
+		expect(result).toMatchObject({
+			isError: true,
+			content: [{ type: 'text', text: 'Could not load "flow". The database user lacks the required permissions.' }],
+		});
+		expect(close).toHaveBeenCalled();
+	});
+});
+
+describe('dependencies that are not plain reads', () => {
+	const distributedTable = (name: string, local: string): ChTable => {
+		const engineFull = `Distributed('cluster', 'flow', '${local}', rand())`;
+
+		return {
+			...makeTable(name, 'Distributed', `CREATE TABLE flow.${name} (id String) ENGINE = ${engineFull}`),
+			engineFull,
+		};
+	};
+	const local = makeTable(
+		'requests_local',
+		'MergeTree',
+		'CREATE TABLE flow.requests_local (id String) ENGINE = MergeTree',
+	);
+	const reader = makeTable('per_user', 'View', 'CREATE VIEW flow.per_user AS SELECT id FROM flow.requests');
+	const writer = makeTable(
+		'requests_mv',
+		'MaterializedView',
+		'CREATE MATERIALIZED VIEW flow.requests_mv TO flow.requests AS SELECT user_agent AS id FROM flow.events',
+	);
+	const distributed = distributedTable('requests', 'requests_local');
+	const names = (result: unknown, side: 'upstream' | 'downstream'): string[] =>
+		(result as Record<string, { tables: { table: string }[] }>)[side].tables.map((t) => t.table).sort();
+	const lineage = (name: string, direction: 'upstream' | 'downstream'): Promise<unknown> =>
+		callJson('get_lineage', { connection: 'flow', table: name, direction });
+
+	test.each([
+		['only read from', [local, distributed, reader]],
+		['written through by a materialized view', [local, distributed, reader, writer]],
+	])('a local table has its Distributed table and its readers downstream when %s', async (_, extra) => {
+		jest.mocked(getTables).mockResolvedValue([...tables, ...extra]);
+
+		expect(names(await lineage('requests_local', 'downstream'), 'downstream')).toEqual(
+			expect.arrayContaining(['flow.per_user', 'flow.requests']),
+		);
+	});
+
+	test('data written through a Distributed table still flows into the local table', async () => {
+		jest.mocked(getTables).mockResolvedValue([...tables, local, distributed, reader, writer]);
+
+		expect(names(await lineage('requests_local', 'upstream'), 'upstream')).toEqual(
+			expect.arrayContaining(['flow.events', 'flow.requests', 'flow.requests_mv']),
+		);
+	});
+
+	test('a Distributed table that nothing writes through is not upstream of its local table', async () => {
+		jest.mocked(getTables).mockResolvedValue([...tables, local, distributed, reader]);
+
+		expect(names(await lineage('requests_local', 'upstream'), 'upstream')).toEqual([]);
+	});
+
+	const refreshable = (name: string, clause: string): ChTable =>
+		makeTable(
+			name,
+			'MaterializedView',
+			`CREATE MATERIALIZED VIEW flow.${name} REFRESH ${clause} TO flow.daily AS SELECT 1 AS id`,
+		);
+
+	test('a view that waits for another through DEPENDS ON is downstream of it', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				refreshable('first_mv', 'EVERY 1 HOUR'),
+				refreshable('second_mv', 'EVERY 1 HOUR DEPENDS ON flow.first_mv'),
+			]);
+
+		expect(await lineage('first_mv', 'downstream')).toMatchObject({
+			downstream: {
+				edges: expect.arrayContaining([{ from: 'flow.first_mv', to: 'flow.second_mv', type: 'refresh' }]),
+			},
+		});
+	});
+
+	test('upstream lists the view that is waited for, but not where its data comes from', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				makeTable(
+					'first_mv',
+					'MaterializedView',
+					'CREATE MATERIALIZED VIEW flow.first_mv REFRESH EVERY 1 HOUR TO flow.daily AS SELECT id FROM flow.users JOIN flow.gone USING id',
+				),
+				makeTable('second', 'MergeTree', 'CREATE TABLE flow.second (id String) ENGINE = MergeTree'),
+				makeTable(
+					'second_mv',
+					'MaterializedView',
+					'CREATE MATERIALIZED VIEW flow.second_mv REFRESH EVERY 1 HOUR DEPENDS ON flow.first_mv TO flow.second AS SELECT id FROM flow.events',
+				),
+			]);
+
+		const result = await lineage('second', 'upstream');
+
+		expect(names(result, 'upstream')).toEqual(['flow.events', 'flow.first_mv', 'flow.second_mv']);
+		expect(result).not.toHaveProperty('upstream.unresolvedReferences');
+	});
+
+	test.each([
+		['is reported when its cluster includes this server', [], 1],
+		['is not reported when its cluster is on other servers only', ['cluster'], 0],
+	])('a missing local table of a Distributed table %s', async (_, remote, total) => {
+		jest.mocked(getTables).mockResolvedValue([...tables, distributed]);
+		jest.mocked(loadRemoteClusters).mockResolvedValue(new Set(remote));
+
+		expect(await callJson('list_tables', { connection: 'flow', brokenReferences: true })).toMatchObject({ total });
+	});
+
+	test('a missing local table is still reported when the clusters cannot be read', async () => {
+		jest.mocked(getTables).mockResolvedValue([...tables, distributed]);
+		jest.mocked(loadRemoteClusters).mockRejectedValue(new Error('no access'));
+
+		expect(await callJson('list_tables', { connection: 'flow', brokenReferences: true })).toMatchObject({ total: 1 });
+	});
+
+	test('a DEPENDS ON view that no longer exists is an unresolved reference', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([...tables, refreshable('second_mv', 'EVERY 1 HOUR DEPENDS ON flow.gone_mv')]);
+
+		expect(await callJson('get_table', { connection: 'flow', table: 'second_mv' })).toMatchObject({
+			unresolvedReferences: [{ name: 'flow.gone_mv', direction: 'reads', type: 'refresh', reason: 'not_found' }],
+		});
+	});
+});
+
+describe('find_usages with a qualified name', () => {
+	const find = (identifier: string): Promise<unknown> => callJson('find_usages', { connection: 'flow', identifier });
+	const agents = makeTable(
+		'agents_mv',
+		'MaterializedView',
+		'CREATE MATERIALIZED VIEW flow.agents_mv TO flow.daily AS\nSELECT\n  lower(e.user_agent) AS id\nFROM flow.events AS e',
+	);
+
+	beforeEach(() => {
+		jest.mocked(getTables).mockResolvedValue([...tables, agents]);
+	});
+
+	test.each(['events.user_agent', 'flow.events.user_agent', '`events`.`user_agent`'])(
+		'searches for the column in %s',
+		async (identifier) => {
+			expect(await find(identifier)).toMatchObject({
+				searchedFor: 'user_agent',
+				note: expect.stringContaining('column'),
+				total: 2,
+				matches: [{ table: 'flow.agents_mv' }, { table: 'flow.events' }],
+			});
+		},
+	);
+
+	test('searches for a table without its database, so unqualified mentions are found', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([...tables, makeTable('loose', 'View', "CREATE VIEW flow.loose AS SELECT 'users'")]);
+
+		expect(await find('flow.users')).toMatchObject({
+			searchedFor: 'users',
+			matches: expect.arrayContaining([expect.objectContaining({ table: 'flow.loose' })]),
+		});
+	});
+
+	test('finds every reference to a dropped table, however it is written', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				makeTable(
+					'old_mv',
+					'MaterializedView',
+					'CREATE MATERIALIZED VIEW flow.old_mv TO flow.daily AS SELECT id FROM flow.old',
+				),
+				makeTable(
+					'old_all',
+					'Distributed',
+					"CREATE TABLE flow.old_all (id String) ENGINE = Distributed('c', 'flow', 'old')",
+				),
+				makeTable(
+					'old_dict',
+					'Dictionary',
+					"CREATE DICTIONARY flow.old_dict (id String) SOURCE(CLICKHOUSE(TABLE 'old' DB 'flow'))",
+				),
+			]);
+
+		expect(await find('flow.old')).toMatchObject({
+			searchedFor: 'old',
+			total: 3,
+			matches: [{ table: 'flow.old_mv' }, { table: 'flow.old_all' }, { table: 'flow.old_dict' }],
+		});
+	});
+
+	test('keeps a column whose own name has a dot as written', async () => {
+		jest.mocked(getColumns).mockResolvedValue([...columns, makeColumn('events', 'tags.key')]);
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				makeTable('tagged', 'View', 'CREATE VIEW flow.tagged AS SELECT tags.key FROM flow.events'),
+				makeTable('keyed', 'View', 'CREATE VIEW flow.keyed AS SELECT key FROM flow.events'),
+			]);
+
+		const result = await find('tags.key');
+
+		expect(result).toMatchObject({ total: 1, matches: [{ table: 'flow.tagged' }] });
+		expect(result).not.toHaveProperty('searchedFor');
+	});
+
+	test('lists definitions that contain the name as written first', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('a_unrelated', 'View', 'CREATE VIEW flow.a_unrelated AS SELECT created FROM flow.events'),
+				makeTable('z_topic', 'View', "CREATE VIEW flow.z_topic AS SELECT 'orders.created' AS topic"),
+			]);
+
+		expect(await callJson('find_usages', { connection: 'flow', identifier: 'orders.created', limit: 1 })).toMatchObject(
+			{ searchedFor: 'created', total: 2, matches: [{ table: 'flow.z_topic' }] },
+		);
+	});
+
+	test('searches by the last part when the qualifier is unknown', async () => {
+		expect(await find('nope.user_agent')).toMatchObject({
+			searchedFor: 'user_agent',
+			note: expect.stringContaining('without its qualifier'),
+			total: 2,
+		});
+	});
+});
+
+describe('list_tables', () => {
+	test('lists every object with its engine, sorted by name', async () => {
+		expect(await callJson('list_tables', { connection: 'flow' })).toEqual({
+			total: 5,
+			tables: [
+				{ table: 'flow.daily', engine: 'MergeTree' },
+				{ table: 'flow.daily_mv', engine: 'MaterializedView' },
+				{ table: 'flow.events', engine: 'MergeTree' },
+				{ table: 'flow.report', engine: 'View' },
+				{ table: 'flow.users', engine: 'MergeTree' },
+			],
+		});
+	});
+
+	test.each(['.inner.daily_mv', '.inner_id.0b3c', '.tmp.inner.daily_mv', '.tmp.inner_id.0b3c'])(
+		'leaves out the internal table %s, also from the total',
+		async (name) => {
+			jest.mocked(getTables).mockResolvedValue([...tables, makeTable(name, 'MergeTree', '')]);
+
+			expect(await callJson('list_tables', { connection: 'flow', engine: 'MergeTree' })).toEqual({
+				total: 3,
+				tables: [
+					{ table: 'flow.daily', engine: 'MergeTree' },
+					{ table: 'flow.events', engine: 'MergeTree' },
+					{ table: 'flow.users', engine: 'MergeTree' },
+				],
+			});
+		},
+	);
+
+	test('keeps a table that merely has "inner" in its name', async () => {
+		jest.mocked(getTables).mockResolvedValue([makeTable('inner_events', 'MergeTree', '')]);
+
+		expect(await callJson('list_tables', { connection: 'flow' })).toMatchObject({ total: 1 });
+	});
+
+	test('filters by part of the engine name, ignoring case', async () => {
+		expect(await callJson('list_tables', { connection: 'flow', engine: 'view' })).toEqual({
+			total: 2,
+			tables: [
+				{ table: 'flow.daily_mv', engine: 'MaterializedView' },
+				{ table: 'flow.report', engine: 'View' },
+			],
+		});
+	});
+
+	test('pages with limit and offset and reports the full total', async () => {
+		expect(await callJson('list_tables', { connection: 'flow', limit: 2, offset: 3 })).toEqual({
+			total: 5,
+			tables: [
+				{ table: 'flow.report', engine: 'View' },
+				{ table: 'flow.users', engine: 'MergeTree' },
+			],
+		});
+	});
+});
+
+describe('list_tables with stats', () => {
+	const size = (rows: number | null, bytesOnDisk: number | null): ChTableStats => ({
+		rows,
+		bytesOnDisk,
+		uncompressedBytes: null,
+		activeParts: null,
+		partitions: null,
+		lastModified: null,
+		refresh: null,
+	});
+	const inner = makeTable('.inner_id.totals_mv', 'SummingMergeTree', '');
+	const totals = makeTable(
+		'totals_mv',
+		'MaterializedView',
+		'CREATE MATERIALIZED VIEW flow.totals_mv (id String) ENGINE = SummingMergeTree ORDER BY id AS SELECT user_agent AS id FROM flow.events',
+	);
+	const list = (args: object): Promise<unknown> => callJson('list_tables', { connection: 'flow', ...args });
+
+	beforeEach(() => {
+		jest.mocked(getTables).mockResolvedValue([...tables, totals, inner]);
+		jest.mocked(loadServerTime).mockResolvedValue('2026-01-02 03:30:00');
+		jest.mocked(loadErrorName).mockResolvedValue('CANNOT_PARSE_TEXT');
+		jest.mocked(loadAllTableStats).mockResolvedValue({
+			refreshAvailable: true,
+			tables: new Map([
+				['flow.events', size(1000, 50)],
+				['flow.users', size(10, 900)],
+				['flow.daily', size(100, 300)],
+				['flow..inner_id.totals_mv', size(5000, 600)],
+				[
+					'flow.daily_mv',
+					{
+						...size(null, null),
+						refresh: {
+							status: 'Scheduled',
+							lastSuccess: null,
+							durationMs: null,
+							nextRefresh: null,
+							rowsRead: null,
+							rowsWritten: null,
+							retries: 3,
+							exception: "Code: 6. DB::Exception: Cannot parse string 'john@acme.com'",
+						},
+					},
+				],
+			]),
+		});
+	});
+
+	test('returns sizes and says so when the refresh state cannot be read', async () => {
+		jest.mocked(loadAllTableStats).mockResolvedValue({
+			refreshAvailable: false,
+			tables: new Map([['flow.events', size(1000, 50)]]),
+		});
+
+		expect(await list({ sortBy: 'size', limit: 1 })).toMatchObject({
+			note: expect.stringContaining('could not be read'),
+			tables: [{ table: 'flow.events', bytesOnDisk: 50 }],
+		});
+	});
+
+	test('has no note when the refresh state was read', async () => {
+		expect(await list({ stats: true })).not.toHaveProperty('note');
+	});
+
+	test('does not query stats unless asked', async () => {
+		jest.mocked(loadAllTableStats).mockClear();
+
+		await list({});
+
+		expect(loadAllTableStats).not.toHaveBeenCalled();
+	});
+
+	test('adds rows and size where there are any', async () => {
+		expect(await list({ stats: true, engine: 'MergeTree' })).toEqual({
+			total: 3,
+			serverTime: '2026-01-02 03:30:00',
+			tables: [
+				{ table: 'flow.daily', engine: 'MergeTree', rows: 100, bytesOnDisk: 300 },
+				{ table: 'flow.events', engine: 'MergeTree', rows: 1000, bytesOnDisk: 50 },
+				{ table: 'flow.users', engine: 'MergeTree', rows: 10, bytesOnDisk: 900 },
+			],
+		});
+	});
+
+	test('counts the hidden inner table as the size of its view, and only names a visible target', async () => {
+		expect(await list({ stats: true, engine: 'MaterializedView' })).toMatchObject({
+			tables: [
+				{ table: 'flow.daily_mv', storedIn: 'flow.daily' },
+				{ table: 'flow.totals_mv', storedIn: 'flow..inner_id.totals_mv', rows: 5000, bytesOnDisk: 600 },
+			],
+		});
+
+		const { tables: listed } = (await list({ stats: true, engine: 'MaterializedView' })) as { tables: object[] };
+
+		expect(listed[0]).not.toHaveProperty('bytesOnDisk');
+	});
+
+	test('includes a failing refresh without its message', async () => {
+		const result = await callTool('list_tables', { connection: 'flow', stats: true });
+
+		expect(JSON.parse(result.content[0].text).tables).toContainEqual({
+			table: 'flow.daily_mv',
+			engine: 'MaterializedView',
+			storedIn: 'flow.daily',
+			refresh: { status: 'Scheduled', lastSuccess: null, error: { code: 6, name: 'CANNOT_PARSE_TEXT' } },
+		});
+		expect(result.content[0].text).not.toContain('john');
+	});
+
+	test.each([
+		['size', ['flow.users', 'flow.totals_mv', 'flow.daily']],
+		['rows', ['flow.totals_mv', 'flow.events', 'flow.daily']],
+	])('sorts by %s, largest first, before paging', async (sortBy, expected) => {
+		const result = (await list({ sortBy, limit: 3 })) as { total: number; tables: { table: string }[] };
+
+		expect(result.total).toBe(6);
+		expect(result.tables.map((t) => t.table)).toEqual(expected);
+	});
+
+	test('keeps only objects with references to something missing', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				makeTable('orphan_mv', 'MaterializedView', 'CREATE MATERIALIZED VIEW flow.orphan_mv TO flow.gone AS SELECT 1'),
+				makeTable('outside', 'View', 'CREATE VIEW flow.outside AS SELECT id FROM other.accounts'),
+			]);
+
+		expect(await list({ brokenReferences: true })).toEqual({
+			total: 1,
+			tables: [
+				{
+					table: 'flow.orphan_mv',
+					engine: 'MaterializedView',
+					unresolvedReferences: [
+						{
+							referencedBy: 'flow.orphan_mv',
+							name: 'flow.gone',
+							direction: 'writes',
+							type: 'data',
+							reason: 'not_found',
+						},
+					],
+				},
+			],
+		});
+	});
+});
+
+describe('get_table_stats', () => {
+	const stats: ChTableStats = {
+		rows: 42,
+		bytesOnDisk: 1000,
+		uncompressedBytes: 4000,
+		activeParts: 2,
+		partitions: 1,
+		lastModified: '2026-01-02 03:04:05',
+		refresh: null,
+	};
+
+	beforeEach(() => {
+		jest.mocked(loadServerTime).mockResolvedValue('2026-01-02 03:30:00');
+	});
+
+	test('includes the size of the table a materialized view writes to', async () => {
+		jest.mocked(loadTableStats).mockImplementation(async (_client, _databases, fullName) =>
+			fullName === 'flow.daily'
+				? stats
+				: {
+						rows: null,
+						bytesOnDisk: null,
+						uncompressedBytes: null,
+						activeParts: null,
+						partitions: null,
+						lastModified: null,
+						refresh: null,
+					},
+		);
+
+		const { refresh: _refresh, ...size } = stats;
+
+		expect(await callJson('get_table_stats', { connection: 'flow', table: 'daily_mv' })).toMatchObject({
+			rows: null,
+			storedIn: { table: 'flow.daily', engine: 'MergeTree', ...size },
+		});
+	});
+
+	test.each<[string, boolean]>([
+		['the local table', true],
+		['nothing when the local table is not on this server', false],
+	])('for a view writing through a Distributed table, storedIn is %s', async (_, hasLocal) => {
+		const engineFull = "Distributed('cluster', 'flow', 'hits_local', rand())";
+
+		jest.mocked(loadTableStats).mockClear();
+		jest.mocked(loadTableStats).mockResolvedValue(stats);
+		jest.mocked(getTables).mockResolvedValue([
+			...tables,
+			...(hasLocal
+				? [makeTable('hits_local', 'MergeTree', 'CREATE TABLE flow.hits_local (id String) ENGINE = MergeTree')]
+				: []),
+			{
+				...makeTable('hits', 'Distributed', `CREATE TABLE flow.hits (id String) ENGINE = ${engineFull}`),
+				engineFull,
+			},
+			makeTable(
+				'hits_mv',
+				'MaterializedView',
+				'CREATE MATERIALIZED VIEW flow.hits_mv TO flow.hits AS SELECT id FROM flow.events',
+			),
+		]);
+
+		const result = await callJson('get_table_stats', { connection: 'flow', table: 'hits_mv' });
+
+		if (hasLocal) {
+			expect(result).toMatchObject({ storedIn: { table: 'flow.hits_local', engine: 'MergeTree' } });
+		} else {
+			expect(result).not.toHaveProperty('storedIn');
+		}
+	});
+
+	test('returns the stats of the resolved table', async () => {
+		jest.mocked(loadTableStats).mockClear();
+		jest.mocked(loadTableStats).mockResolvedValue(stats);
+
+		const { refresh, ...expected } = stats;
+
+		expect(await callJson('get_table_stats', { connection: 'flow', table: 'events' })).toEqual({
+			table: 'flow.events',
+			engine: 'MergeTree',
+			serverTime: '2026-01-02 03:30:00',
+			...expected,
+			note: expect.stringContaining('one server'),
+		});
+		expect(jest.mocked(loadTableStats).mock.calls[0].slice(1, 3)).toEqual([['flow'], 'flow.events']);
+	});
+
+	test.each<[string, string, boolean]>([
+		['says the refresh state is unknown for a refreshable view', 'REFRESH EVERY 1 HOUR ', true],
+		['says nothing about refreshes for an ordinary view', '', false],
+	])('when system.view_refreshes cannot be read, %s', async (_, clause, hasNote) => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				makeTable(
+					'some_mv',
+					'MaterializedView',
+					`CREATE MATERIALIZED VIEW flow.some_mv ${clause}TO flow.daily AS SELECT id FROM flow.events`,
+				),
+			]);
+		jest.mocked(loadTableStats).mockImplementation(async (_client, _databases, _fullName, onRefreshError) => {
+			onRefreshError?.(new Error('Unknown table system.view_refreshes'));
+
+			return stats;
+		});
+
+		const result = await callJson('get_table_stats', { connection: 'flow', table: 'some_mv' });
+
+		expect(result).toMatchObject({ rows: 42 });
+
+		if (hasNote) {
+			expect(result).toHaveProperty('refreshNote', expect.stringContaining('could not be read'));
+		} else {
+			expect(result).not.toHaveProperty('refreshNote');
+		}
+	});
+
+	test('returns the refresh state with the error code and name, without the message', async () => {
+		jest.mocked(loadErrorName).mockResolvedValue('CANNOT_PARSE_TEXT');
+		jest.mocked(loadTableStats).mockResolvedValue({
+			...stats,
+			refresh: {
+				status: 'Scheduled',
+				lastSuccess: null,
+				durationMs: null,
+				nextRefresh: '2026-01-02 04:04:05',
+				rowsRead: 1,
+				rowsWritten: 0,
+				retries: 3,
+				exception:
+					"Code: 6. DB::Exception: Cannot parse string 'john@acme.com' as UInt32. (CANNOT_PARSE_TEXT) (version 25.8.1.1 (official build))",
+			},
+		});
+
+		const result = await callTool('get_table_stats', { connection: 'flow', table: 'daily_mv' });
+
+		expect(JSON.parse(result.content[0].text)).toMatchObject({
+			refresh: { status: 'Scheduled', retries: 3, error: { code: 6, name: 'CANNOT_PARSE_TEXT' } },
+		});
+		expect(result.content[0].text).not.toContain('john');
+		expect(result.content[0].text).not.toContain('exception');
+	});
+
+	test('reports a table without stats', async () => {
+		jest.mocked(loadTableStats).mockResolvedValue(null);
+
+		expect(await callTool('get_table_stats', { connection: 'flow', table: 'events' })).toMatchObject({
+			isError: true,
+			content: [{ type: 'text', text: 'No stats are available for "flow.events".' }],
+		});
+	});
+
+	test('does not query stats for an unknown table', async () => {
+		jest.mocked(loadTableStats).mockClear();
+
+		expect(await callTool('get_table_stats', { connection: 'flow', table: 'missing' })).toMatchObject({
+			isError: true,
+		});
+		expect(loadTableStats).not.toHaveBeenCalled();
+	});
+
+	test('describes a database failure without the original message', async () => {
+		jest.mocked(loadTableStats).mockRejectedValue(Object.assign(new Error('secret-user: no access'), { code: '497' }));
+
+		expect(await callTool('get_table_stats', { connection: 'flow', table: 'events' })).toMatchObject({
+			isError: true,
+			content: [{ type: 'text', text: 'Could not load "flow". The database user lacks the required permissions.' }],
+		});
+	});
+});
+
+describe('describeRefreshError', () => {
+	const client = {} as ReturnType<typeof createClient>;
+
+	beforeEach(() => {
+		jest.mocked(loadErrorName).mockReset();
+		jest.mocked(loadErrorName).mockResolvedValue('CANNOT_PARSE_TEXT');
+	});
+
+	test.each<string>([
+		"Code: 6. DB::Exception: Cannot parse string 'john@acme.com' as UInt32. (CANNOT_PARSE_TEXT) (version 25.8.1.1 (official build))",
+		"Code: 6. DB::Exception: Cannot parse string 'john@acme.com' as UInt32. (CANNOT_PARSE_TEXT), Stack trace (when copying this message, always include the lines below):",
+		"Code: 6. DB::Exception: Cannot parse string 'x (AKIAIOSFODNN7EXAMPLE), Stack trace' as UInt32. (CANNOT_PARSE_TEXT) (version 25.8.1.1)",
+		"Code: 6. DB::Exception: Cannot parse string 'x (AKIAIOSFODNN7EXAMPLE) (version' as UInt32",
+		"Code: 6. DB::Exception: Cannot parse string '(AKIAIOSFODNN7EXAMPLE)",
+	])('takes the name from the code and nothing from the message: %s', async (exception) => {
+		expect(await describeRefreshError(client, exception)).toEqual({ code: 6, name: 'CANNOT_PARSE_TEXT' });
+		expect(loadErrorName).toHaveBeenCalledWith(client, 6);
+	});
+
+	test.each<string | null>([null, ''])('is null when there is no error: %p', async (exception) => {
+		expect(await describeRefreshError(client, exception)).toBeNull();
+		expect(loadErrorName).not.toHaveBeenCalled();
+	});
+
+	test.each(['something went wrong (AKIAIOSFODNN7EXAMPLE)', 'Message first. Code: 6. (AKIAIOSFODNN7EXAMPLE)'])(
+		'has neither code nor name when the text does not start with a code: %s',
+		async (exception) => {
+			expect(await describeRefreshError(client, exception)).toEqual({ code: null, name: null });
+			expect(loadErrorName).not.toHaveBeenCalled();
+		},
+	);
+
+	test('has no name when ClickHouse does not know the code', async () => {
+		jest.mocked(loadErrorName).mockResolvedValue(null);
+
+		expect(await describeRefreshError(client, 'Code: 999999. DB::Exception: x')).toEqual({
+			code: 999999,
+			name: null,
+		});
+	});
+
+	test('keeps the code when the lookup fails', async () => {
+		jest.mocked(loadErrorName).mockRejectedValue(new Error('connection reset'));
+
+		expect(await describeRefreshError(client, 'Code: 6. DB::Exception: x')).toEqual({ code: 6, name: null });
+	});
+});
+
+describe('compare', () => {
+	const inDatabase = (database: string, name: string, engine: string, createCommand: string): ChTable => ({
+		...makeTable(name, engine, createCommand),
+		database,
+		asSelect: createCommand.match(/ AS (SELECT .*)$/)?.[1] ?? null,
+	});
+	const column = (database: string, table: string, name: string, type: string): ChColumn => ({
+		...makeColumn(table, name),
+		database,
+		type,
+	});
+
+	const schemas: Record<string, { tables: ChTable[]; columns: ChColumn[] }> = {
+		prod: {
+			tables: [
+				inDatabase('prod', 'events', 'MergeTree', 'CREATE TABLE prod.events (id UInt32) ENGINE = MergeTree'),
+				inDatabase('prod', 'users', 'MergeTree', 'CREATE TABLE prod.users (id UInt32) ENGINE = MergeTree'),
+				inDatabase('prod', 'legacy', 'MergeTree', 'CREATE TABLE prod.legacy (id UInt32) ENGINE = MergeTree'),
+				inDatabase('prod', 'report', 'View', 'CREATE VIEW prod.report AS SELECT id FROM prod.events'),
+			],
+			columns: [column('prod', 'events', 'id', 'UInt32'), column('prod', 'users', 'id', 'UInt32')],
+		},
+		dev: {
+			tables: [
+				inDatabase(
+					'dev',
+					'events',
+					'MergeTree',
+					'CREATE TABLE dev.events (id UInt64, source String) ENGINE = MergeTree',
+				),
+				inDatabase('dev', 'users', 'MergeTree', 'CREATE TABLE dev.users (id UInt32) ENGINE = MergeTree'),
+				inDatabase('dev', 'fresh', 'MergeTree', 'CREATE TABLE dev.fresh (id UInt32) ENGINE = MergeTree'),
+				inDatabase(
+					'dev',
+					'report',
+					'View',
+					'CREATE VIEW dev.report AS SELECT id FROM dev.events JOIN dev.users USING id',
+				),
+			],
+			columns: [
+				column('dev', 'events', 'id', 'UInt64'),
+				{ ...column('dev', 'events', 'source', 'String'), position: 2 },
+				column('dev', 'users', 'id', 'UInt32'),
+			],
+		},
+	};
+
+	const compare = (args: object = {}): Promise<unknown> => callJson('compare', { from: 'prod', to: 'dev', ...args });
+
+	beforeEach(() => {
+		jest.mocked(getDatabaseConfigs).mockReturnValue(
+			new Map([
+				['prod', { ...databaseConfig, targetDatabases: ['prod'] }],
+				['dev', { ...databaseConfig, targetDatabases: ['dev'] }],
+			]),
+		);
+		jest.mocked(getTables).mockImplementation(async (_, databases) => schemas[databases[0]].tables);
+		jest.mocked(getColumns).mockImplementation(async (_, databases) => schemas[databases[0]].columns);
+	});
+
+	test('summarizes the objects that differ, without definitions', async () => {
+		const result = await callTool('compare', { from: 'prod', to: 'dev' });
+
+		expect(JSON.parse(result.content[0].text)).toMatchObject({
+			from: 'prod',
+			to: 'dev',
+			summary: { added: 1, removed: 1, changed: 2, environment_only: 0, same: 1 },
+			objects: [
+				{ name: 'events', status: 'changed', columns: { added: ['source'], changed: ['id'] } },
+				{ name: 'fresh', status: 'added' },
+				{ name: 'legacy', status: 'removed' },
+				{ name: 'report', status: 'changed', changes: expect.arrayContaining(['query']) },
+			],
+		});
+		expect(result.content[0].text).not.toContain('CREATE');
+	});
+
+	test('"added" and "removed" follow the direction', async () => {
+		expect(await callJson('compare', { from: 'dev', to: 'prod' })).toMatchObject({
+			objects: expect.arrayContaining([
+				{ name: 'fresh', status: 'removed' },
+				{ name: 'legacy', status: 'added' },
+			]),
+		});
+	});
+
+	test('reports dependencies that appeared, even if the connections hide joins', async () => {
+		jest.mocked(getDatabaseConfigs).mockReturnValue(
+			new Map([
+				['prod', { ...databaseConfig, targetDatabases: ['prod'], joinEdgeStyle: 'NONE', respectJoins: false }],
+				['dev', { ...databaseConfig, targetDatabases: ['dev'], joinEdgeStyle: 'NONE', respectJoins: false }],
+			]),
+		);
+
+		expect(await compare()).toMatchObject({
+			totalEdgeChanges: 1,
+			edges: [{ source: 'users', target: 'report', status: 'added', fromType: null, toType: 'join' }],
+		});
+	});
+
+	test('the limit applies to the list but not to the counts', async () => {
+		expect(await compare({ limit: 1 })).toMatchObject({
+			summary: { added: 1, removed: 1, changed: 2 },
+			objects: [{ name: 'events' }],
+		});
+	});
+
+	test('returns columns and both definitions of one object', async () => {
+		expect(await compare({ table: 'events' })).toMatchObject({
+			name: 'events',
+			status: 'changed',
+			columns: [
+				{ name: 'id', status: 'changed', from: { type: 'UInt32' }, to: { type: 'UInt64' } },
+				{ name: 'source', status: 'added', from: null, to: { type: 'String' } },
+			],
+			definitions: {
+				from: 'CREATE TABLE prod.events (id UInt32) ENGINE = MergeTree',
+				to: 'CREATE TABLE dev.events (id UInt64, source String) ENGINE = MergeTree',
+			},
+		});
+	});
+
+	test('accepts the full name from either side', async () => {
+		expect(await compare({ table: 'dev.fresh' })).toMatchObject({
+			name: 'fresh',
+			status: 'added',
+			definitions: { from: null, to: expect.stringContaining('dev.fresh') },
+		});
+	});
+
+	test('reports an object that is in neither connection', async () => {
+		expect(await callTool('compare', { from: 'prod', to: 'dev', table: 'nope' })).toMatchObject({
+			isError: true,
+			content: [{ type: 'text', text: '"nope" was not found in "prod" or in "dev".' }],
+		});
+	});
+
+	test('reports an unknown connection', async () => {
+		const result = await callTool('compare', { from: 'prod', to: 'staging' });
+
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain('Unknown connection "staging"');
+	});
+
+	test('explains why connections with different sets of databases cannot be compared', async () => {
+		jest.mocked(getDatabaseConfigs).mockReturnValue(
+			new Map([
+				['prod', { ...databaseConfig, targetDatabases: ['prod', 'extra'] }],
+				['dev', { ...databaseConfig, targetDatabases: ['dev'] }],
+			]),
+		);
+
+		const result = await callTool('compare', { from: 'prod', to: 'dev' });
+
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain('several target databases');
+	});
+});
+
+describe('display settings', () => {
+	const engineFull = "Distributed('cluster', 'flow', 'events', rand())";
+	const distributed: ChTable = {
+		...makeTable('events_all', 'Distributed', `CREATE TABLE flow.events_all (id String) ENGINE = ${engineFull}`),
+		engineFull,
+	};
+
+	const snapshot = async (): Promise<string[]> => {
+		const names: string[] = [...tables, distributed].map((t) => t.name);
+		const results: ToolResult[] = [
+			await callTool('list_databases', {}),
+			await callTool('search', { connection: 'flow', query: 'flow.' }),
+			await callTool('find_usages', { connection: 'flow', identifier: 'id' }),
+			await callTool('list_tables', { connection: 'flow' }),
+			await callTool('compare', { from: 'flow', to: 'flow' }),
+		];
+
+		for (const table of names) {
+			results.push(await callTool('get_table', { connection: 'flow', table }));
+			results.push(await callTool('get_lineage', { connection: 'flow', table }));
+		}
+
+		return results.map((result) => result.content[0].text);
+	};
+
+	let baseline: string[];
+
+	beforeEach(async () => {
+		jest.mocked(getTables).mockResolvedValue([...tables, distributed]);
+		baseline = await snapshot();
+	});
+
+	test('the baseline has join edges, distributed edges and full engine arguments', () => {
+		const output = baseline.join('\n');
+
+		expect(output).toContain('"type":"join"');
+		expect(output).toContain('"type":"distributed"');
+		expect(output).toContain(engineFull);
+	});
+
+	test.each<Partial<DatabaseConfig>>([
+		{ engineArgumentsStyle: 'SHORTEN_LONG' },
+		{ engineArgumentsStyle: 'SHORTEN_ALL' },
+		{ engineArgumentsStyle: 'FULL' },
+		{ engineArgumentsStyle: 'ROWS' },
+		{ joinEdgeStyle: 'NONE', respectJoins: false },
+		{ joinEdgeStyle: 'COMMON', respectJoins: true },
+		{ joinEdgeStyle: 'DASHED', respectJoins: true },
+		{ distributedEdgeStyle: 'NONE' },
+		{ distributedEdgeStyle: 'COMMON' },
+		{ distributedEdgeStyle: 'DASHED' },
+		{ distributedEdgeStyle: 'DOTTED' },
+		{ presentationDatabase: 'flow' },
+		{ presentationDatabase: 'something_else' },
+	])('database setting %o does not change any result', async (override) => {
+		jest.mocked(getDatabaseConfigs).mockReturnValue(new Map([['flow', { ...databaseConfig, ...override }]]));
+
+		expect(await snapshot()).toEqual(baseline);
+	});
+
+	test.each<Partial<ConfigFile>>([
+		{ materializedViewsConfig: { renderMode: 'ROWS' } },
+		{ materializedViewsConfig: { renderMode: 'AS_SELECT' } },
+		{ materializedViewsConfig: { renderMode: 'CREATE_COMMAND' } },
+		{ canvasConfig: { snapToGrid: false, gridSize: 99, backgroundColor: '#ff0000', autoFitView: false } },
+		{ exportConfig: { format: 'SVG', padding: 500 } },
+	])('app setting %o does not change any result', async (override) => {
+		jest.mocked(getConfig).mockReturnValue({ mcpConfig: { enabled: true }, ...override } as ConfigFile);
+
+		expect(await snapshot()).toEqual(baseline);
+	});
+});
+
+describe('walk', () => {
+	const edge = (from: string, to: string): Edge => ({ from, to, type: 'data' });
+	const chain: Edge[] = [edge('a', 'b'), edge('b', 'c'), edge('c', 'd')];
+	const waits: Edge[] = [{ from: 'a', to: 'b', type: 'refresh' }, edge('source', 'a'), edge('b', 'c')];
+
+	test('does not continue upstream past a refresh edge', () => {
+		expect(walk(waits, 'c', 'upstream')).toMatchObject({
+			tables: [
+				{ table: 'b', depth: 1 },
+				{ table: 'a', depth: 2 },
+			],
+			waitedOn: new Set(['a']),
+			truncated: false,
+		});
+	});
+
+	test('is not truncated by what lies behind a refresh edge', () => {
+		expect(walk(waits, 'c', 'upstream', 2).truncated).toBe(false);
+	});
+
+	test('continues upstream when the same view is also a data source', () => {
+		const result = walk([...waits, edge('a', 'b2'), edge('b2', 'c')], 'c', 'upstream');
+
+		expect(result.tables.map((reached) => reached.table)).toContain('source');
+		expect(result.waitedOn.size).toBe(0);
+	});
+
+	test('continues downstream past a refresh edge', () => {
+		expect(walk(waits, 'source', 'downstream').tables.map((reached) => reached.table)).toEqual(['a', 'b', 'c']);
+	});
+
+	test('walks upstream', () => {
+		expect(walk(chain, 'c', 'upstream').tables).toEqual([
+			{ table: 'b', depth: 1 },
+			{ table: 'a', depth: 2 },
+		]);
+	});
+
+	test('stops at the depth limit and says so', () => {
+		expect(walk(chain, 'a', 'downstream', 2)).toMatchObject({
+			tables: [
+				{ table: 'b', depth: 1 },
+				{ table: 'c', depth: 2 },
+			],
+			truncated: true,
+		});
+	});
+
+	test('is not truncated when the limit reaches the end', () => {
+		expect(walk(chain, 'a', 'downstream', 3).truncated).toBe(false);
+	});
+
+	test('terminates on a cycle', () => {
+		expect(walk([...chain, edge('d', 'a')], 'a', 'downstream').tables).toHaveLength(3);
+	});
+
+	test('reports the shortest depth', () => {
+		expect(walk([...chain, edge('a', 'c')], 'a', 'downstream').tables).toContainEqual({ table: 'c', depth: 1 });
+	});
+});
