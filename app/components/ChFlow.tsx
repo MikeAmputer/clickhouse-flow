@@ -107,6 +107,16 @@ function findTablesWithStatus(tableNodes: ChTableNodeProps[], status: Comparison
 	};
 }
 
+function composeNodes(tableNodes: ChTableNodeProps[], handleSlots: Map<string, HandleSlots>): CustomNodeType[] {
+	return tableNodes.map((node) => ({
+		id: node.table.fullName,
+		type: 'ch-table',
+		data: { ...node, handleSlots: handleSlots.get(node.table.fullName) ?? null },
+		style: { border: '0px solid #777' },
+		position: { x: 0, y: 0 },
+	}));
+}
+
 const ChFlow: React.FC<ChFlowProviderProps> = ({
 	tableNodes,
 	transitions,
@@ -122,27 +132,28 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	dbConfigName,
 	onLayoutReady,
 }) => {
-	const anchors: Map<string, string> = findSatelliteAnchors(
-		tableNodes.map((node) => ({ id: node.table.fullName, engine: node.table.engine })),
-		distributedTransitions,
+	const anchors = useMemo<Map<string, string>>(
+		() =>
+			findSatelliteAnchors(
+				tableNodes.map((node) => ({ id: node.table.fullName, engine: node.table.engine })),
+				distributedTransitions,
+			),
+		[tableNodes, distributedTransitions],
 	);
 
-	const routes: EdgeRoute[] = routeTransitions(
-		tableNodes.map((node) => node.table.fullName),
-		transitions,
-		anchors,
+	const routes = useMemo<EdgeRoute[]>(
+		() =>
+			routeTransitions(
+				tableNodes.map((node) => node.table.fullName),
+				transitions,
+				anchors,
+			),
+		[tableNodes, transitions, anchors],
 	);
-	const handleSlots: Map<string, HandleSlots> = countHandleSlots(transitions, routes);
 
-	const nodeArray = tableNodes.map((node, index) => {
-		return {
-			id: node.table.fullName,
-			type: 'ch-table',
-			data: { ...node, handleSlots: handleSlots.get(node.table.fullName) ?? null },
-			style: { border: '0px solid #777' },
-			position: { x: 0, y: 0 },
-		};
-	}) satisfies Node[];
+	const [initialNodes] = useState<CustomNodeType[]>(() =>
+		composeNodes(tableNodes, countHandleSlots(transitions, routes)),
+	);
 
 	const calculateEdges = (boxes: Map<string, NodeBox>): Edge[] => {
 		const dashedKeys: Set<string> = new Set(
@@ -176,7 +187,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		);
 	};
 
-	const [nodes, , onNodesChange] = useNodesState<CustomNodeType>(nodeArray);
+	const [nodes, , onNodesChange] = useNodesState<CustomNodeType>(initialNodes);
 	const [edges, , onEdgesChange] = useEdgesState<Edge>([]);
 
 	const reactFlowInstance = useReactFlow();

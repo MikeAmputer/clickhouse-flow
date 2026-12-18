@@ -1,4 +1,4 @@
-import React, { useContext, useState } from 'react';
+import React, { memo, useContext, useState } from 'react';
 import { styled } from '@mui/material/styles';
 import ChColumn, { ChColumnProps } from './ChColumn';
 import { SearchContext } from './ChSearch';
@@ -6,7 +6,7 @@ import ChEngineRow from './ChEngineRow';
 import ChTableHeader from './ChTableHeader';
 import ChEngineHeader, { ChRefreshableProps } from './ChEngineHeader';
 import SqlTableInfo from './SqlTableInfo';
-import { DiffPanelContext } from './ChDiffPanel';
+import { DiffPanelContext, type OpenDiffPanel } from './ChDiffPanel';
 import { MaterializedViewsConfig } from '../config';
 import { diffColors } from '../ui/diffColors';
 
@@ -64,6 +64,49 @@ export type ChTableProps = {
 };
 
 const ChTable: React.FC<ChTableProps> = (table) => {
+	const openDiffPanel = useContext(DiffPanelContext);
+	const search = useContext(SearchContext);
+	const isSearching: boolean = search.matches != null;
+	const isTableMatch: boolean = search.matches?.tables.has(table.fullName) ?? false;
+	const isActiveTable: boolean = search.activeTable === table.fullName;
+	const isUnchanged: boolean = table.diff?.status === 'same' || table.diff?.status === 'environment';
+	const isDimmed: boolean = isSearching ? !isTableMatch : isUnchanged;
+
+	return (
+		<TableContainer
+			component={Paper}
+			elevation={5}
+			aria-label="ch-table-container"
+			data-search-match={isTableMatch || undefined}
+			style={{
+				opacity: isDimmed ? (isSearching ? 0.25 : 0.55) : 1,
+				outline: isTableMatch ? `4px solid ${isActiveTable ? '#ff6d00' : '#ffb300'}` : 'none',
+				transition: 'opacity 0.15s',
+			}}
+		>
+			<ChTableContent
+				table={table}
+				openDiffPanel={openDiffPanel}
+				query={isTableMatch ? search.query : ''}
+				matchedColumns={search.matches?.columns.get(table.fullName) ?? null}
+			/>
+		</TableContainer>
+	);
+};
+
+type ChTableContentProps = {
+	table: ChTableProps;
+	openDiffPanel: OpenDiffPanel | null;
+	query: string;
+	matchedColumns: Set<number> | null;
+};
+
+const ChTableContent = memo(function ChTableContent({
+	table,
+	openDiffPanel,
+	query,
+	matchedColumns,
+}: ChTableContentProps): React.ReactElement {
 	const isMatView = table.engine === 'MaterializedView';
 	const matViewRenderMode = table.materializedViewsConfig.renderMode;
 	let sqlText: string | null = null;
@@ -101,189 +144,169 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 			? [...changedEngine, ...nonEmptyEngineKeys, ['ENGINE ARGUMENTS', table.engineRowArguments]]
 			: [...changedEngine, ...nonEmptyEngineKeys];
 
-	const openDiffPanel = useContext(DiffPanelContext);
 	const openDiff: (() => void) | null =
 		openDiffPanel && table.diff?.definitions ? () => openDiffPanel(table.fullName) : null;
 
-	const search = useContext(SearchContext);
-	const isSearching: boolean = search.matches != null;
-	const isTableMatch: boolean = search.matches?.tables.has(table.fullName) ?? false;
-	const isActiveTable: boolean = search.activeTable === table.fullName;
-	const matchedColumns: Set<number> | null = search.matches?.columns.get(table.fullName) ?? null;
 	const columnsRendered: boolean = columnsOpen && sqlText == null;
 	const hiddenColumnMatches: number = !columnsRendered && matchedColumns ? matchedColumns.size : 0;
-	const isUnchanged: boolean = table.diff?.status === 'same' || table.diff?.status === 'environment';
-	const isDimmed: boolean = isSearching ? !isTableMatch : isUnchanged;
 
 	return (
-		<TableContainer
-			component={Paper}
-			elevation={5}
-			aria-label="ch-table-container"
-			data-search-match={isTableMatch || undefined}
-			sx={{
-				opacity: isDimmed ? (isSearching ? 0.25 : 0.55) : 1,
-				outline: isTableMatch ? `4px solid ${isActiveTable ? '#ff6d00' : '#ffb300'}` : 'none',
-				transition: 'opacity 0.15s',
-			}}
-		>
-			<StyledTable size={'small'} aria-label="ch-table" hasowndata={table.hasOwnData}>
-				<TableBody>
-					{table.diff?.label && table.diff.status !== 'same' && (
-						<TableRow export-trim="true">
-							<TableCell
-								export-trim="true"
-								colSpan={2}
-								data-diff-label="true"
-								role={openDiff ? 'button' : undefined}
-								tabIndex={openDiff ? 0 : undefined}
-								className={openDiff ? 'nodrag' : undefined}
-								onClick={
-									openDiff
-										? (event) => {
+		<StyledTable size={'small'} aria-label="ch-table" hasowndata={table.hasOwnData}>
+			<TableBody>
+				{table.diff?.label && table.diff.status !== 'same' && (
+					<TableRow export-trim="true">
+						<TableCell
+							export-trim="true"
+							colSpan={2}
+							data-diff-label="true"
+							role={openDiff ? 'button' : undefined}
+							tabIndex={openDiff ? 0 : undefined}
+							className={openDiff ? 'nodrag' : undefined}
+							onClick={
+								openDiff
+									? (event) => {
+											event.stopPropagation();
+											openDiff();
+										}
+									: undefined
+							}
+							onKeyDown={
+								openDiff
+									? (event) => {
+											if (event.key === 'Enter' || event.key === ' ') {
+												event.preventDefault();
 												event.stopPropagation();
 												openDiff();
 											}
-										: undefined
-								}
-								onKeyDown={
-									openDiff
-										? (event) => {
-												if (event.key === 'Enter' || event.key === ' ') {
-													event.preventDefault();
-													event.stopPropagation();
-													openDiff();
-												}
-											}
-										: undefined
-								}
-								style={{
-									cursor: openDiff ? 'pointer' : undefined,
-									backgroundColor: diffColors[table.diff.status].strong,
-									color: '#fff',
-									fontSize: 11,
-									fontWeight: 500,
-									lineHeight: 1.3,
-									padding: '3px 8px',
-									border: 0,
-								}}
-							>
-								<span style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-									<span>{table.diff.label}</span>
-									{openDiff && (
-										<span export-hide="true" style={{ textDecoration: 'underline', whiteSpace: 'nowrap' }}>
-											view diff
-										</span>
-									)}
-								</span>
-							</TableCell>
-						</TableRow>
-					)}
-
-					<ChTableHeader
-						name={table.presentationName}
-						hasOwnData={table.hasOwnData}
-						openState={[columnsOpen, setColumnsOpen]}
-						highlight={search.query}
-						note={
-							hiddenColumnMatches > 0
-								? `${hiddenColumnMatches} column${hiddenColumnMatches === 1 ? '' : 's'} match`
-								: null
-						}
-					/>
-
-					<TableRow>
-						<TableCell
+										}
+									: undefined
+							}
 							style={{
-								paddingBottom: 0,
-								paddingTop: 0,
-								padding: 0,
-								borderWidth: 0,
+								cursor: openDiff ? 'pointer' : undefined,
+								backgroundColor: diffColors[table.diff.status].strong,
+								color: '#fff',
+								fontSize: 11,
+								fontWeight: 500,
+								lineHeight: 1.3,
+								padding: '3px 8px',
+								border: 0,
 							}}
-							colSpan={2}
 						>
-							<Collapse in={columnsOpen} timeout="auto" unmountOnExit>
-								<Box>
-									<Table
-										size="small"
-										aria-label="table-info"
-										style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
-									>
-										<TableBody>
-											{sqlText != null ? (
-												<SqlTableInfo key={`${table.fullName}_sql`} sqlText={sqlText} />
-											) : (
-												table.columns.map((column) => (
-													<ChColumn
-														key={`${table.fullName}_${column.position}`}
-														{...column}
-														highlight={matchedColumns?.has(column.position) ? search.query : null}
-														flat={isTableMatch && search.query !== ''}
-													/>
-												))
-											)}
-										</TableBody>
-									</Table>
-								</Box>
-							</Collapse>
+							<span style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+								<span>{table.diff.label}</span>
+								{openDiff && (
+									<span export-hide="true" style={{ textDecoration: 'underline', whiteSpace: 'nowrap' }}>
+										view diff
+									</span>
+								)}
+							</span>
 						</TableCell>
 					</TableRow>
+				)}
 
-					{!columnsOpen ? (
-						<TableRow>
-							<TableCell style={{ paddingBottom: 0, paddingTop: 0, padding: 0, borderWidth: 0 }} colSpan={2}>
-								<Box sx={{ height: 2, borderRadius: 0, bgcolor: '#fff' }} />
-							</TableCell>
-						</TableRow>
-					) : (
-						<></>
-					)}
+				<ChTableHeader
+					name={table.presentationName}
+					hasOwnData={table.hasOwnData}
+					openState={[columnsOpen, setColumnsOpen]}
+					highlight={query}
+					note={
+						hiddenColumnMatches > 0
+							? `${hiddenColumnMatches} column${hiddenColumnMatches === 1 ? '' : 's'} match`
+							: null
+					}
+				/>
 
-					<ChEngineHeader
-						engineName={table.engine}
-						engineArguments={table.engineArguments}
-						hasOwnData={table.hasOwnData}
-						hasEngineKeys={engineRows.length > 0}
-						openState={[engineOpen, setEngineOpen]}
-						refreshable={table.refreshable}
-					/>
-
-					<TableRow>
-						<TableCell
-							style={{
-								paddingBottom: 0,
-								paddingTop: 0,
-								padding: 0,
-								borderWidth: 0,
-							}}
-							colSpan={2}
-						>
-							<Collapse in={engineOpen} timeout="auto" unmountOnExit>
-								<Box>
-									<Table
-										size="small"
-										aria-label="engine-info"
-										style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
-									>
-										<TableBody>
-											{engineRows.map((row, index) => (
-												<ChEngineRow
-													key={`${table.fullName}_${row[0]}`}
-													position={index + 1}
-													name={row[0]}
-													value={row[1]}
+				<TableRow>
+					<TableCell
+						style={{
+							paddingBottom: 0,
+							paddingTop: 0,
+							padding: 0,
+							borderWidth: 0,
+						}}
+						colSpan={2}
+					>
+						<Collapse in={columnsOpen} timeout="auto" unmountOnExit>
+							<Box>
+								<Table
+									size="small"
+									aria-label="table-info"
+									style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
+								>
+									<TableBody>
+										{sqlText != null ? (
+											<SqlTableInfo key={`${table.fullName}_sql`} sqlText={sqlText} />
+										) : (
+											table.columns.map((column) => (
+												<ChColumn
+													key={`${table.fullName}_${column.position}`}
+													{...column}
+													highlight={matchedColumns?.has(column.position) ? query : null}
+													flat={query !== ''}
 												/>
-											))}
-										</TableBody>
-									</Table>
-								</Box>
-							</Collapse>
+											))
+										)}
+									</TableBody>
+								</Table>
+							</Box>
+						</Collapse>
+					</TableCell>
+				</TableRow>
+
+				{!columnsOpen ? (
+					<TableRow>
+						<TableCell style={{ paddingBottom: 0, paddingTop: 0, padding: 0, borderWidth: 0 }} colSpan={2}>
+							<Box sx={{ height: 2, borderRadius: 0, bgcolor: '#fff' }} />
 						</TableCell>
 					</TableRow>
-				</TableBody>
-			</StyledTable>
-		</TableContainer>
-	);
-};
+				) : (
+					<></>
+				)}
 
-export default ChTable;
+				<ChEngineHeader
+					engineName={table.engine}
+					engineArguments={table.engineArguments}
+					hasOwnData={table.hasOwnData}
+					hasEngineKeys={engineRows.length > 0}
+					openState={[engineOpen, setEngineOpen]}
+					refreshable={table.refreshable}
+				/>
+
+				<TableRow>
+					<TableCell
+						style={{
+							paddingBottom: 0,
+							paddingTop: 0,
+							padding: 0,
+							borderWidth: 0,
+						}}
+						colSpan={2}
+					>
+						<Collapse in={engineOpen} timeout="auto" unmountOnExit>
+							<Box>
+								<Table
+									size="small"
+									aria-label="engine-info"
+									style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
+								>
+									<TableBody>
+										{engineRows.map((row, index) => (
+											<ChEngineRow
+												key={`${table.fullName}_${row[0]}`}
+												position={index + 1}
+												name={row[0]}
+												value={row[1]}
+											/>
+										))}
+									</TableBody>
+								</Table>
+							</Box>
+						</Collapse>
+					</TableCell>
+				</TableRow>
+			</TableBody>
+		</StyledTable>
+	);
+});
+
+export default memo(ChTable);
