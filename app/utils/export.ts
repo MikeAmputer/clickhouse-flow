@@ -125,6 +125,10 @@ export function keepOnly(container: Element, scope: ExportScope): void {
 	});
 }
 
+function moveFirst(container: Element): void {
+	container.querySelectorAll('[export-move-first="true"]').forEach((el) => el.parentElement?.prepend(el));
+}
+
 export function spreadEdgeBoxes(container: Element, area: Rect): void {
 	container.querySelectorAll<SVGSVGElement>('.react-flow__edges > svg:not(.react-flow__marker)').forEach((svg) => {
 		svg.setAttribute('viewBox', `${area.x} ${area.y} ${area.width} ${area.height}`);
@@ -188,6 +192,8 @@ export const exportReactFlow = async (
 		htmlEl.style.opacity = '0';
 		htmlEl.style.pointerEvents = 'none';
 	});
+
+	moveFirst(clone);
 
 	const cellsToTrim = clone.querySelectorAll('[export-trim="true"]');
 	cellsToTrim.forEach((cell) => {

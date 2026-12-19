@@ -2,6 +2,7 @@ import type { ChTableProps } from '@/app/components/ChTable';
 import type { TableEntry } from '@/app/schema/ChModel';
 import { formatRefreshStrategy } from '@/app/schema/ChRefresh';
 import type { EngineArgumentsStyle, MaterializedViewsConfig } from '@/app/config';
+import { toColumnProps } from './columnProps';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
 
 export type TablePropsOptions = {
@@ -22,13 +23,7 @@ export function toTableProps(entry: TableEntry, options: TablePropsOptions): ChT
 		engineRowArguments: engine.rowArguments,
 		hasOwnData: table.hasOwnData,
 		hasStats: Boolean(table.hasStats) || entry.kind === 'refreshable-materialized-view',
-		columns: entry.columns.map((column) => ({
-			position: column.position,
-			name: column.name,
-			type: column.type,
-			defaultKind: column.defaultKind,
-			defaultExpression: column.defaultExpression,
-		})),
+		columns: entry.columns.map((column) => toColumnProps(column, column.position)),
 		primaryKey: stripOuterParentheses(table.primaryKey),
 		sortingKey: stripOuterParentheses(table.sortingKey),
 		partitionKey: stripOuterParentheses(table.partitionKey),

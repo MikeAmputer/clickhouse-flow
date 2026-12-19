@@ -15,6 +15,7 @@ import type { ChTableProps, ChTableDefinitions, ChTableDiffProps } from '@/app/c
 import type { ChColumnProps } from '@/app/components/ChColumn';
 import type { ChTableNodeProps } from '@/app/components/ChTableNode';
 import type { EngineArgumentsStyle, MaterializedViewsConfig } from '@/app/config';
+import { toColumnProps, toRetypedColumnProps, withStatus } from './columnProps';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
 import { toTableProps } from './tableProps';
 
@@ -193,31 +194,29 @@ function findChangedRows(base: TableEntry, target: TableEntry, changes: ObjectCh
 
 function toComparedColumn(diff: ColumnDiff, index: number): ChColumnProps {
 	const column = diff.target ?? diff.base;
-	const props: ChColumnProps = {
-		position: index + 1,
-		name: column.name,
-		type: column.type,
-		defaultKind: column.defaultKind,
-		defaultExpression: column.defaultExpression,
-	};
+	const props: ChColumnProps = toColumnProps(column, index + 1);
 
 	switch (diff.status) {
 		case 'same':
 			return props;
 		case 'changed': {
+			const changed: ChColumnProps = diff.changes.includes('type')
+				? toRetypedColumnProps(diff.base.type, column, index + 1)
+				: props;
+
 			return {
-				...props,
+				...changed,
 				diff: {
 					status: 'changed',
-					previousType: diff.changes.includes('type') ? diff.base.type : null,
+					previousType: changed.diff?.previousType ?? null,
 					hint: diff.changes.includes('default')
 						? `${describeDefault(diff.base)} → ${describeDefault(diff.target)}`
-						: null,
+						: (changed.diff?.hint ?? null),
 				},
 			};
 		}
 		default:
-			return { ...props, diff: { status: diff.status, previousType: null, hint: null } };
+			return withStatus(props, diff.status);
 	}
 }
 
