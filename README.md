@@ -10,11 +10,12 @@ Web service for visualizing ClickHouse data flows. It helps developers understan
 It is especially useful in local and dev environments, where the schema changes often and you want to see what a new materialized view or migration did. With secure connections and database comparison, it works for staging and production too.
 
 - **Data flow graph.** Renders tables, views and materialized views as a directed acyclic graph, so you can trace where the data of a table comes from and what depends on it.
-- **Database comparison.** Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. See [Database comparison](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison).
-- **Nested and Enum columns.** Shortens `Nested` and long `Enum` types, and expands them into a row per field or value, at any depth. A comparison marks the exact fields and values that changed. See [Nested and Enum columns](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-and-enum-columns).
+- **Database comparison.** Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison)
+- **MCP server for AI agents.** Lets an agent explore your schema, data lineage and table stats, for example to find what would break if you renamed a column. It is read-only, never returns table rows and is off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/MCP-Server)
+- **Nested and Enum columns.** Shortens `Nested` and long `Enum` types, and expands them into a row per field or value, at any depth. A comparison marks the exact fields and values that changed. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-and-enum-columns)
 - **Live table stats.** Shows size, rows, parts and last modified on demand, or the refresh state of refreshable materialized views.
 - **Multiple environments.** Keeps several database configurations, on the same or different servers, and switches between them from a dropdown.
-- **Secure connections.** Connects over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. See [Secure connections](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections).
+- **Secure connections.** Connects over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections)
 - **Export.** Saves the whole graph or the selected tables as `PDF` or `SVG`, for docs, reviews and discussions.
 
 <p align="center">
@@ -73,6 +74,8 @@ services:
 ```
 
 You can customize behavior using [environment variables](https://github.com/MikeAmputer/clickhouse-flow/wiki/Environment-Variables) or mounting a custom [config file](https://github.com/MikeAmputer/clickhouse-flow/wiki/Config-File).
+
+To let AI agents connect, set `CHF_MCP_ENABLED` to `true` and point your MCP client at `http://localhost:3000/mcp`. Set `CHF_MCP_TOKEN` as well to require a token: without it, anyone who can reach ch-flow can read your table definitions.
 
 Published images on Docker Hub and GHCR are **multi-platform** (`linux/amd64`, `linux/arm64`). Docker selects the matching architecture automatically (including Apple Silicon).
 
