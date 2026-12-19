@@ -9,14 +9,15 @@ Web service for visualizing ClickHouse data flows. It helps developers understan
 
 It is especially useful in local and dev environments, where the schema changes often and you want to see what a new materialized view or migration did. With secure connections and database comparison, it works for staging and production too.
 
-- **Data flow graph.** Renders tables, views and materialized views as a directed acyclic graph, so you can trace where the data of a table comes from and what depends on it.
-- **Database comparison.** Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison)
-- **MCP server for AI agents.** Lets an agent explore your schema, data lineage and table stats, for example to find what would break if you renamed a column. It is read-only, never returns table rows and is off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/MCP-Server)
-- **Nested and Enum columns.** Shortens `Nested` and long `Enum` types, and expands them into a row per field or value, at any depth. A comparison marks the exact fields and values that changed. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-and-enum-columns)
-- **Live table stats.** Shows size, rows, parts and last modified on demand, or the refresh state of refreshable materialized views.
-- **Multiple environments.** Keeps several database configurations, on the same or different servers, and switches between them from a dropdown.
-- **Secure connections.** Connects over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections)
-- **Export.** Saves the whole graph or the selected tables as `PDF` or `SVG`, for docs, reviews and discussions.
+- **Data flow graph.** Trace where the data of a table comes from and what depends on it as a directed acyclic graph (DAG), including joins, dictionaries and `Distributed` tables.
+- **Database comparison.** See added, removed and changed tables, columns and dependencies between two databases, such as dev and prod, with a side-by-side diff of each definition. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison)
+- **MCP server for AI agents.** Let an agent explore your schema, data lineage, table stats and differences between two databases. Read-only, and off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/MCP-Server)
+- **Search.** Find tables and columns, fields of `Nested` columns and values of `Enum` columns with `Ctrl+F`.
+- **Nested and Enum columns.** Expand them into a row per field or value, at any depth. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-and-enum-columns)
+- **Live table stats.** Check size, rows, parts and last modified on demand, or the refresh state of refreshable materialized views.
+- **Multiple environments.** Switch between several databases, on the same or different servers.
+- **Secure connections.** Connect over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. Optional. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections)
+- **Export.** Save the whole graph or the selected tables as `PDF` or `SVG`.
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/57b19456-3363-4c41-8306-2bf2ecc1e66f" alt="Example flow" width="75%"/>
