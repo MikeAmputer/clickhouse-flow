@@ -4,7 +4,7 @@ import { edgeTypes, nodeTypes, type CustomNodeType } from '../nodes';
 import { statsInputHandleId, type ChStatsNodeData } from './ChStatsNode';
 import { statsEdgeStyle } from './ChStatsEdge';
 import { formatTableStats } from '../utils/tableStats';
-import type { EdgeBox } from '../utils/floatingEdge';
+import type { EdgeBox, EdgePoint } from '../utils/floatingEdge';
 import { findFreeSpot, type BoxSize } from '../utils/freeSpot';
 import { exportReactFlow, type ExportScope } from '../utils/export';
 import { exportWithSettledLayout } from '../utils/exportLayout';
@@ -496,7 +496,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		}
 	};
 
-	const showStats = (tableId: string): void => {
+	const showStats = (tableId: string, placed: EdgeBox[]): void => {
 		const table = findStatsTable(tableId);
 		const tableNode = reactFlowInstance.getNode(tableId);
 
@@ -522,10 +522,15 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				height: node.measured?.height ?? 100,
 			});
 
+			const obstacles: EdgeBox[] = [...reactFlowInstance.getNodes().map(toBox), ...placed];
+			const position: EdgePoint = findFreeSpot(toBox(tableNode), statsNodeSize, obstacles, statsNodeGap);
+
+			placed.push({ ...position, ...statsNodeSize });
+
 			reactFlowInstance.addNodes({
 				id,
 				type: 'ch-stats',
-				position: findFreeSpot(toBox(tableNode), statsNodeSize, reactFlowInstance.getNodes().map(toBox), statsNodeGap),
+				position,
 				data: loading,
 			});
 
@@ -611,7 +616,11 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	};
 
 	const menuHandlers: MenuHandlers = {
-		showStats: (tableIds) => tableIds.forEach(showStats),
+		showStats: (tableIds) => {
+			const placed: EdgeBox[] = [];
+
+			tableIds.forEach((tableId) => showStats(tableId, placed));
+		},
 		fitView: () => {
 			reactFlowInstance.fitView({ duration: 300 });
 		},

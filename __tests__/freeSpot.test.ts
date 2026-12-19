@@ -26,14 +26,30 @@ describe('findFreeSpot', () => {
 		expect(findFreeSpot(anchor, size, [anchor, right, below, left], 20)).toEqual({ x: 0, y: -50 });
 	});
 
-	test('moves further away when every side is taken', () => {
-		const around: EdgeBox[] = [
-			anchor,
-			{ x: 110, y: -10, width: 30, height: 50 },
-			{ x: -10, y: 110, width: 50, height: 30 },
-			{ x: -60, y: -10, width: 50, height: 50 },
-			{ x: -10, y: -40, width: 50, height: 30 },
-		];
+	const sides: EdgeBox[] = [
+		anchor,
+		{ x: 110, y: -10, width: 30, height: 50 },
+		{ x: -10, y: 110, width: 50, height: 30 },
+		{ x: -60, y: -10, width: 50, height: 50 },
+		{ x: -10, y: -40, width: 50, height: 30 },
+	];
+	const bottomRight: EdgeBox = { x: 120, y: 120, width: 50, height: 30 };
+	const bottomLeft: EdgeBox = { x: -70, y: 120, width: 50, height: 30 };
+	const topLeft: EdgeBox = { x: -70, y: -50, width: 50, height: 30 };
+	const topRight: EdgeBox = { x: 120, y: -50, width: 50, height: 30 };
+
+	test('uses a corner before moving further away when every side is taken', () => {
+		expect(findFreeSpot(anchor, size, sides, 20)).toEqual({ x: 120, y: 120 });
+	});
+
+	test('tries the corners clockwise from the bottom right', () => {
+		expect(findFreeSpot(anchor, size, [...sides, bottomRight], 20)).toEqual({ x: -70, y: 120 });
+		expect(findFreeSpot(anchor, size, [...sides, bottomRight, bottomLeft], 20)).toEqual({ x: -70, y: -50 });
+		expect(findFreeSpot(anchor, size, [...sides, bottomRight, bottomLeft, topLeft], 20)).toEqual({ x: 120, y: -50 });
+	});
+
+	test('moves further away when every side and corner is taken', () => {
+		const around: EdgeBox[] = [...sides, bottomRight, bottomLeft, topLeft, topRight];
 
 		expect(findFreeSpot(anchor, size, around, 20)).toEqual({ x: 140, y: 0 });
 	});
