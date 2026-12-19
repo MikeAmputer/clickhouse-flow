@@ -10,7 +10,12 @@ jest.mock('../app/components/ChTableHeader', () => ({
 	default: jest.fn(jest.requireActual('../app/components/ChTableHeader').default),
 }));
 
-const makeTable = (name: string, columns: string[], engine: string = 'MergeTree'): ChTableProps => ({
+const makeTable = (
+	name: string,
+	columns: string[],
+	engine: string = 'MergeTree',
+	asSelect: string = 'SELECT 1',
+): ChTableProps => ({
 	fullName: `db.${name}`,
 	presentationName: name,
 	engine,
@@ -30,7 +35,7 @@ const makeTable = (name: string, columns: string[], engine: string = 'MergeTree'
 	primaryKey: 'id',
 	samplingKey: '',
 	refreshable: null,
-	asSelect: engine === 'MaterializedView' ? 'SELECT 1' : null,
+	asSelect: engine === 'MaterializedView' ? asSelect : null,
 	createCommand: '',
 	materializedViewsConfig: { renderMode: 'AS_SELECT' },
 });
@@ -39,7 +44,7 @@ const tables: ChTableProps[] = [
 	makeTable('users', ['id', 'country']),
 	makeTable('countries', ['id', 'name']),
 	makeTable('events', ['id', 'url']),
-	makeTable('daily_mv', ['id', 'country_id'], 'MaterializedView'),
+	makeTable('daily_mv', ['id', 'country_id'], 'MaterializedView', 'SELECT id, country_id FROM users'),
 ];
 
 const search = (query: string, activeTable: string | null = null): SearchContextValue => ({
@@ -130,6 +135,24 @@ describe('ChTable during a search', () => {
 		update(view, search(''));
 
 		expect(marks('users')).toEqual([]);
+	});
+
+	it('marks the matching text in the SQL of a materialized view', () => {
+		const view: RenderResult = render(canvas(search('country')));
+
+		expect(marks('daily_mv')).toEqual([]);
+
+		fireEvent.click(within(container('daily_mv')).getAllByRole('button', { name: 'expand-table' })[0]);
+
+		expect(marks('daily_mv')).toEqual(['country']);
+
+		update(view, search('country_id'));
+
+		expect(marks('daily_mv')).toEqual(['country_id']);
+
+		update(view, search(''));
+
+		expect(marks('daily_mv')).toEqual([]);
 	});
 
 	it('notes matching columns that are not shown', () => {

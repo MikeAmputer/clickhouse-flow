@@ -235,7 +235,7 @@ const ChTableContent = memo(function ChTableContent({
 								>
 									<TableBody>
 										{sqlText != null ? (
-											<SqlTableInfo key={`${table.fullName}_sql`} sqlText={sqlText} />
+											<SqlTableInfo key={`${table.fullName}_sql`} sqlText={sqlText} highlight={query} />
 										) : (
 											table.columns.map((column) => (
 												<ChColumn

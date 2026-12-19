@@ -1,6 +1,7 @@
 import React from 'react';
 import { TableCell, TableRow } from '@mui/material';
 import { styled } from '@mui/material/styles';
+import { HighlightedText } from './ChSearch';
 
 const backgroundColor = '#ebebeb';
 
@@ -20,13 +21,14 @@ const StyledTableCell = styled(TableCell)(() => ({
 
 export type SqlTableInfoProps = {
 	sqlText: string;
+	highlight?: string | null;
 };
 
 const SqlTableInfo: React.FC<SqlTableInfoProps> = (props) => {
 	return (
 		<StyledTableRow export-trim="true">
 			<StyledTableCell export-trim="true" sql-text="true">
-				{props.sqlText}
+				<HighlightedText text={props.sqlText} query={props.highlight ?? null} />
 			</StyledTableCell>
 		</StyledTableRow>
 	);
