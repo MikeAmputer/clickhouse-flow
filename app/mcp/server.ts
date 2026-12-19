@@ -16,7 +16,10 @@ import { getColumns, type ChColumn } from '@/app/db/columns';
 import { loadRemoteClusters } from '@/app/db/clusters';
 import { findDistributedCluster, findDistributedLocalTable } from '@/app/schema/ChReferences';
 import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
+import { findColumnSpans, type ColumnSpan } from '@/app/schema/ChColumnList';
+import { parseEnumType } from '@/app/schema/ChEnum';
 import { formatSql } from '@/app/schema/ChFormat';
+import { listNestedFields, type NestedField } from '@/app/schema/ChNested';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type EdgeType, type Walk } from './lineage';
@@ -68,6 +71,7 @@ type Page = {
 type UsageLine = {
 	line: number;
 	text: string;
+	columns?: string[];
 };
 
 type UsageMatch = {
@@ -110,16 +114,37 @@ type ListOptions = {
 	offset: number;
 };
 
+type NameMatcher = (name: string) => boolean;
+
+type SearchQuery = {
+	matchesName: NameMatcher;
+	matchesValue: (value: string, column: string) => boolean;
+};
+
+type QualifiedName = {
+	table: string;
+	column: string;
+};
+
+type MatchedColumn = NestedField & {
+	matchedValues?: string[];
+};
+
 type SearchMatch = {
 	table: string;
 	engine: string;
-	matchedColumns: { name: string; type: string }[];
+	matchedColumns: MatchedColumn[];
+};
+
+type RankedMatch = {
+	rank: number;
+	match: SearchMatch;
 };
 
 class ToolError extends Error {}
 
 const instructions = `ch-flow exposes the schema, data lineage and table stats of ClickHouse databases: tables, views, materialized views and dictionaries, and how data flows between them. It is read-only and never returns table rows.
-Start with list_databases to get the connection names. Use list_tables to see what a database contains, search to find a table by name, get_table for its definition, and get_lineage to trace where its data comes from or what depends on it. Before renaming or dropping a column or table, use find_usages: search only matches names and does not look inside definitions. Use get_table_stats for size and freshness, and compare to see how the schemas of two connections differ.
+Start with list_databases to get the connection names. Use list_tables to see what a database contains, search to find a table by its name, its columns or their Enum values, get_table for its definition, and get_lineage to trace where its data comes from or what depends on it. Before renaming or dropping a column or table, use find_usages: search only matches names and Enum values and does not look inside definitions. Use get_table_stats for size and freshness, and compare to see how the schemas of two connections differ.
 For questions about a whole database, such as the biggest tables, failing refreshes or broken references, use list_tables with sortBy, stats or brokenReferences instead of reading tables one by one.
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
 
@@ -230,14 +255,21 @@ async function loadSchema(connectionName: string): Promise<Schema> {
 	return withConnection(connectionName, readSchema);
 }
 
+function withoutBackticks(name: string): string {
+	return name.replaceAll('`', '');
+}
+
 function resolveTable(schema: Schema, name: string): TableEntry {
-	const exact: TableEntry | undefined = schema.entries.get(name);
+	const unquoted: string = withoutBackticks(name);
+	const exact: TableEntry | undefined = schema.entries.get(name) ?? schema.entries.get(unquoted);
 
 	if (exact) {
 		return exact;
 	}
 
-	const candidates: TableEntry[] = [...schema.entries.values()].filter((entry) => entry.table.name === name);
+	const candidates: TableEntry[] = [...schema.entries.values()].filter((entry) =>
+		[name, unquoted].includes(entry.table.name),
+	);
 
 	if (candidates.length === 1) {
 		return candidates[0];
@@ -356,7 +388,7 @@ function describeWalk(
 }
 
 function composeUsageRegex(name: string): RegExp {
-	const escaped: string = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const escaped: string = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll("'", "\\\\?'");
 
 	return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu');
 }
@@ -366,6 +398,28 @@ function findUsageLines(entry: TableEntry, usageRegex: RegExp): UsageLine[] {
 		.split('\n')
 		.map((text, index): UsageLine => ({ line: index + 1, text: text.trim() }))
 		.filter(({ text }) => usageRegex.test(text));
+}
+
+function describeUsageLines(entry: TableEntry, usageRegex: RegExp): UsageLine[] {
+	const sql: string = formatSql(entry.table.createCommand);
+	const spans: ColumnSpan[] = findColumnSpans(sql);
+	const lineStarts: number[] = [0, ...Array.from(sql.matchAll(/\n/g)).map((lineBreak) => lineBreak.index + 1)];
+	const allUsagesRegex: RegExp = new RegExp(usageRegex, `${usageRegex.flags}g`);
+
+	return findUsageLines(entry, usageRegex).map((usage): UsageLine => {
+		const start: number = lineStarts[usage.line - 1];
+		const line: string = sql.slice(start, lineStarts[usage.line]);
+		const columns: string[] = Array.from(line.matchAll(allUsagesRegex)).flatMap((match) => {
+			const position: number = start + match.index;
+			const span: ColumnSpan | undefined = spans
+				.filter((candidate) => candidate.start <= position && position < candidate.end)
+				.at(-1);
+
+			return span ? [span.path] : [];
+		});
+
+		return { ...usage, ...(columns.length > 0 && { columns: [...new Set(columns)] }) };
+	});
 }
 
 function findUsages(schema: Schema, name: string): TableEntry[] {
@@ -385,12 +439,34 @@ function describeUsage(entry: TableEntry, name: string): UsageMatch {
 	return {
 		table: entry.fullName,
 		engine: entry.table.engine,
-		lines: findUsageLines(entry, composeUsageRegex(name)),
+		lines: describeUsageLines(entry, composeUsageRegex(name)),
 	};
 }
 
+function listFields({ name, type }: NestedField): NestedField[] {
+	return [{ name, type }, ...listNestedFields({ name, type }).flatMap(listFields)];
+}
+
+function isNestedField(entry: TableEntry, name: string): boolean {
+	const wanted: string = name.toLowerCase();
+
+	return entry.columns
+		.flatMap((column) => listNestedFields(column).flatMap(listFields))
+		.some((field) =>
+			[field.name, `${entry.table.name}.${field.name}`, `${entry.fullName}.${field.name}`].some(
+				(path) => path.toLowerCase() === wanted,
+			),
+		);
+}
+
+function isEnumValue(entry: TableEntry, name: string): boolean {
+	return entry.columns
+		.flatMap(listFields)
+		.some((field) => parseEnumType(field.type)?.values.some((value) => [name, `'${name}'`].includes(value.name)));
+}
+
 function searchUsages(schema: Schema, identifier: string): UsageSearch {
-	const name: string = identifier.replaceAll('`', '');
+	const name: string = withoutBackticks(identifier);
 	const dot: number = name.lastIndexOf('.');
 
 	if (dot <= 0 || dot === name.length - 1) {
@@ -430,11 +506,17 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 		);
 	}
 
+	if ([...schema.entries.values()].some((entry) => isNestedField(entry, name))) {
+		return searchLast(
+			`Searched for "${last}", because the definition of a Nested column names its fields without their path. Matches can include other objects with that name.`,
+		);
+	}
+
 	const isDottedColumn: boolean = [...schema.entries.values()].some((entry) =>
 		entry.columns.some((column) => column.name.toLowerCase() === name.toLowerCase()),
 	);
 
-	if (isDottedColumn) {
+	if (isDottedColumn || [...schema.entries.values()].some((entry) => isEnumValue(entry, name))) {
 		return { name, matches: findUsages(schema, name) };
 	}
 
@@ -443,23 +525,85 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 	);
 }
 
+function parseWords(query: string): string[] {
+	const written: string[] = query.toLowerCase().split(/\s+/).filter(Boolean);
+	const unquoted: string[] = written
+		.map((word) => withoutBackticks(word).replace(/^['"]+|['"]+$/g, ''))
+		.filter(Boolean);
+
+	return unquoted.length > 0 ? unquoted : written;
+}
+
+function splitQualified(word: string): QualifiedName[] {
+	return Array.from(word.matchAll(/\./g))
+		.map(({ index }): QualifiedName => ({ table: word.slice(0, index), column: word.slice(index + 1) }))
+		.filter(({ table: tableName, column }) => tableName !== '' && column !== '');
+}
+
+function composeQuery(entry: TableEntry, words: string[]): SearchQuery {
+	const tableName: string = entry.table.name.toLowerCase();
+	const fullName: string = entry.fullName.toLowerCase();
+	const isInColumn = (column: string, word: string): boolean =>
+		column.includes(word) ||
+		splitQualified(word).some(
+			(name) => (name.table.includes('.') ? fullName : tableName).includes(name.table) && column.includes(name.column),
+		);
+	const matchesName: NameMatcher = (column) => words.every((word) => isInColumn(column.toLowerCase(), word));
+
+	return {
+		matchesName,
+		matchesValue: (value, column) => {
+			const lowerValue: string = value.toLowerCase();
+
+			return (
+				words.every((word) => lowerValue.includes(word)) ||
+				(!matchesName(column) &&
+					words.every((word) => lowerValue.includes(word) || isInColumn(column.toLowerCase(), word)))
+			);
+		},
+	};
+}
+
+function findMatchingColumns({ name, type }: NestedField, query: SearchQuery): MatchedColumn[] {
+	const isNameMatch: boolean = query.matchesName(name);
+	const matchedValues: string[] = (parseEnumType(type)?.values ?? [])
+		.map((value) => value.name.slice(1, -1))
+		.filter((value) => query.matchesValue(value, name));
+	const fields: MatchedColumn[] = listNestedFields({ name, type }).flatMap((field) =>
+		findMatchingColumns(field, isNameMatch ? { ...query, matchesName: () => false } : query),
+	);
+
+	return isNameMatch || matchedValues.length > 0
+		? [{ name, type, ...(matchedValues.length > 0 && { matchedValues }) }, ...fields]
+		: fields;
+}
+
+function searchTable(entry: TableEntry, words: string[]): RankedMatch | null {
+	const query: SearchQuery = composeQuery(entry, words);
+	const matchedColumns: MatchedColumn[] = entry.columns.flatMap((column) => findMatchingColumns(column, query));
+	const names: string[] = [entry.table.name.toLowerCase(), entry.fullName.toLowerCase()];
+	const isTableMatch: boolean = words.every((word) => entry.fullName.toLowerCase().includes(word));
+	const isColumnMatch: boolean = matchedColumns.some((column) => query.matchesName(column.name));
+	const isQualifiedMatch: boolean =
+		isColumnMatch && words.some((word) => splitQualified(word).some((name) => names.includes(name.table)));
+
+	if (!isTableMatch && matchedColumns.length === 0) {
+		return null;
+	}
+
+	return {
+		rank: isTableMatch || isQualifiedMatch ? 0 : isColumnMatch ? 1 : 2,
+		match: { table: entry.fullName, engine: entry.table.engine, matchedColumns },
+	};
+}
+
 function searchTables(schema: Schema, query: string): SearchMatch[] {
-	const words: string[] = query.toLowerCase().split(/\s+/).filter(Boolean);
-	const matches = (name: string): boolean => words.every((word) => name.toLowerCase().includes(word));
+	const words: string[] = parseWords(query);
 
 	return [...schema.entries.values()]
-		.map((entry) => ({
-			nameMatches: matches(entry.fullName),
-			match: {
-				table: entry.fullName,
-				engine: entry.table.engine,
-				matchedColumns: entry.columns
-					.filter((column) => matches(column.name))
-					.map(({ name, type }) => ({ name, type })),
-			},
-		}))
-		.filter(({ nameMatches, match }) => nameMatches || match.matchedColumns.length > 0)
-		.sort((a, b) => Number(b.nameMatches) - Number(a.nameMatches) || a.match.table.localeCompare(b.match.table))
+		.map((entry) => searchTable(entry, words))
+		.filter((ranked) => ranked !== null)
+		.sort((a, b) => a.rank - b.rank || a.match.table.localeCompare(b.match.table))
 		.map(({ match }) => match);
 }
 
@@ -678,10 +822,13 @@ async function compare(from: string, to: string, name: string | undefined, limit
 		return { from, to, ...summarizeDiff(result.diff, limit) };
 	}
 
-	const matches: ObjectDiff[] = findObject(result.diff, name);
+	const exact: ObjectDiff[] = findObject(result.diff, name);
+	const matches: ObjectDiff[] = exact.length > 0 ? exact : findObject(result.diff, withoutBackticks(name));
 
 	if (matches.length === 0) {
-		throw new ToolError(`"${name}" was not found in "${from}" or in "${to}".`);
+		throw new ToolError(
+			`"${name}" was not found in "${from}" or in "${to}". It may not exist, or be in a database these connections do not cover. Use search on either connection to find tables by name, or compare without "table" to list what differs.`,
+		);
 	}
 
 	if (matches.length > 1) {
@@ -763,7 +910,7 @@ export function createChFlowMcpServer(): McpServer {
 		'search',
 		{
 			description:
-				'Find tables, views and dictionaries by their name or by the name of one of their columns (case-insensitive). Matches names only: to find what uses a column, use find_usages.',
+				'Find tables, views and dictionaries by their name, by the name of one of their columns or by the values of an Enum column (case-insensitive). A column found by its Enum values lists them in matchedValues; without matchedValues, it was found by its name. Tables found only by Enum values come last. Fields of Nested columns are matched by their path, such as orders.items.sku, and returned with the type they are declared with. When a column itself matches, its fields are not listed separately: they are in its type. Does not look inside definitions: to find what uses a column or an Enum value, use find_usages.',
 			inputSchema: z.object({
 				connection,
 				query: z
@@ -771,7 +918,7 @@ export function createChFlowMcpServer(): McpServer {
 					.trim()
 					.min(1)
 					.describe(
-						'Part of a name. Several words match names that contain all of them: "page views" finds stats_page_views.',
+						'Part of a name or of an Enum value. Several words match names that contain all of them: "page views" finds stats_page_views. They can also be split between a column and its Enum value: "status paid" finds the value paid of a status column. A column can be written with its table, as in "orders.status".',
 					),
 				limit: z.number().int().min(1).max(500).default(50),
 			}),
@@ -789,10 +936,10 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, with the matching lines. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. An object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested column, such as orders.items.sku. An object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
-				identifier: z.string().trim().min(1).describe('Column, table or other name to look for'),
+				identifier: z.string().trim().min(1).describe('Column, table or other name, or an Enum value, to look for'),
 				limit: z.number().int().min(1).max(500).default(50),
 			}),
 			annotations,
