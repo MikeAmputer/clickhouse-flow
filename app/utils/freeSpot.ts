@@ -16,6 +16,10 @@ export function findFreeSpot(anchor: EdgeBox, size: BoxSize, obstacles: EdgeBox[
 		{ x: anchor.x, y: anchor.y + anchor.height + distance },
 		{ x: anchor.x - size.width - distance, y: anchor.y },
 		{ x: anchor.x, y: anchor.y - size.height - distance },
+		{ x: anchor.x + anchor.width + distance, y: anchor.y + anchor.height + distance },
+		{ x: anchor.x - size.width - distance, y: anchor.y + anchor.height + distance },
+		{ x: anchor.x - size.width - distance, y: anchor.y - size.height - distance },
+		{ x: anchor.x + anchor.width + distance, y: anchor.y - size.height - distance },
 	];
 
 	for (let ring: number = 1; ring <= maxRings; ring++) {
