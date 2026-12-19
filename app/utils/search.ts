@@ -1,3 +1,4 @@
+import type { ChColumnProps } from '@/app/components/ChColumn';
 import type { ChTableProps } from '@/app/components/ChTable';
 
 export type SearchMatches = {
@@ -12,6 +13,18 @@ export type NodePosition = {
 
 export function normalizeQuery(query: string): string {
 	return query.trim().toLowerCase();
+}
+
+export function columnMatches(column: ChColumnProps, needle: string): boolean {
+	return (
+		column.name.toLowerCase().includes(needle) ||
+		enumValueMatches(column, needle) ||
+		(column.fields?.some((field) => columnMatches(field, needle)) ?? false)
+	);
+}
+
+export function enumValueMatches(column: ChColumnProps, needle: string): boolean {
+	return column.enumValues?.some((value) => value.toLowerCase().includes(needle)) ?? false;
 }
 
 export function findMatches(tables: ChTableProps[], query: string): SearchMatches | null {
@@ -30,7 +43,7 @@ export function findMatches(tables: ChTableProps[], query: string): SearchMatche
 		const columnPositions: Set<number> = new Set();
 
 		table.columns.forEach((column) => {
-			if (column.name.toLowerCase().includes(needle)) {
+			if (columnMatches(column, needle)) {
 				columnPositions.add(column.position);
 			}
 		});

@@ -255,4 +255,21 @@ describe('exportReactFlow', () => {
 		expect(second.getAttribute('viewBox')).toBe('-50 -60 140 140');
 		expect(marker.hasAttribute('viewBox')).toBe(false);
 	});
+
+	it('moves a hidden arrow in front of the type so it leaves no gap after it', async () => {
+		document.body.innerHTML = graph;
+		document
+			.querySelector('.react-flow__node')
+			?.insertAdjacentHTML(
+				'beforeend',
+				'<p id="type"><span>Nested(…)</span><button export-hide="true" export-move-first="true"></button></p>',
+			);
+
+		const copy = await exportedCopy();
+		const tagNames = (root: ParentNode): string[] =>
+			Array.from(root.querySelector('#type')?.children ?? []).map((el) => el.tagName);
+
+		expect(tagNames(copy)).toEqual(['BUTTON', 'SPAN']);
+		expect(tagNames(document)).toEqual(['SPAN', 'BUTTON']);
+	});
 });

@@ -52,3 +52,25 @@
   font-size: 12px;
   text-align: right;
 }
+
+.ch-nested-field > td {
+  height: 27px;
+  padding: 3px 5px;
+  border-top: 1px solid #c6c6c6;
+  background-color: #dbdbdb;
+  font-size: 12px;
+  line-height: 1.43;
+  letter-spacing: 0.01071em;
+  vertical-align: middle;
+}
+
+.ch-nested-field > .ch-column-name {
+  color: #333;
+  text-align: left;
+}
+
+.ch-nested-field > .ch-column-type {
+  padding-right: 8px;
+  color: #666;
+  text-align: right;
+}

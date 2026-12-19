@@ -11,6 +11,7 @@ It is especially useful in local and dev environments, where the schema changes 
 
 - **Data flow graph.** Renders tables, views and materialized views as a directed acyclic graph, so you can trace where the data of a table comes from and what depends on it.
 - **Database comparison.** Compares the schemas of two databases, such as dev and prod, and shows added, removed and changed tables, columns and dependencies on the graph, with a side-by-side diff of each definition. See [Database comparison](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison).
+- **Nested and Enum columns.** Shortens `Nested` and long `Enum` types, and expands them into a row per field or value, at any depth. A comparison marks the exact fields and values that changed. See [Nested and Enum columns](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-and-enum-columns).
 - **Live table stats.** Shows size, rows, parts and last modified on demand, or the refresh state of refreshable materialized views.
 - **Multiple environments.** Keeps several database configurations, on the same or different servers, and switches between them from a dropdown.
 - **Secure connections.** Connects over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. See [Secure connections](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections).
@@ -28,7 +29,7 @@ It is especially useful in local and dev environments, where the schema changes 
 ## Actions
 
 - Most actions live in the right-click context menu. Its entries differ depending on what you click (the background, a table or a stats node) and on what is selected. Among them are `Show stats`, which opens a temporary stats node next to a table (times are in UTC, hover one to see it in your browser time zone), `Export as` / `Export selected as` (PDF or SVG), `Fit view` and `Lock layout`. See the [wiki](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#context-menu) for the full list.
-- `Ctrl+F` (`Cmd+F` on macOS) searches table and column names. Matches are highlighted and other tables are faded.
+- `Ctrl+F` (`Cmd+F` on macOS) searches table and column names, fields of `Nested` columns and values of `Enum` columns. Matches are highlighted and other tables are faded.
 - `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
 - To compare two databases, open one, click `Add to comparison` next to the dropdown and pick the second. Click a count such as `12 changed` to step through those tables, and `view diff` on a table to compare its definitions.
 - Hold `Shift` and click tables to select several of them, or hold `Shift` and drag over the canvas to select an area. Selected tables can be dragged together.

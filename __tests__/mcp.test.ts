@@ -417,6 +417,13 @@ describe('tools', () => {
 		});
 	});
 
+	test.each(['get_table', 'get_lineage'])('%s accepts a name in backticks', async (tool) => {
+		expect(await callJson(tool, { connection: 'flow', table: '`events`' })).toMatchObject({ table: 'flow.events' });
+		expect(await callJson(tool, { connection: 'flow', table: '`flow`.`events`' })).toMatchObject({
+			table: 'flow.events',
+		});
+	});
+
 	test('a missing table points to find_usages for the dropped case', async () => {
 		const result = await callTool('get_table', { connection: 'flow', table: 'gone' });
 
@@ -780,6 +787,188 @@ describe('get_lineage on a cycle', () => {
 
 		expect(first.downstream).toMatchObject({ nextOffset: 1, cyclic: true, cycles: [distributedCycle] });
 		expect(last.downstream).toMatchObject({ cyclic: true, cycles: [distributedCycle] });
+	});
+});
+
+describe('Nested and Enum columns', () => {
+	const ordersType = "Nested(id UInt64, state Enum8('v1.2' = 1, 'it\\'s' = 2), items Nested(sku String))";
+
+	beforeEach(() => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('whole', 'MergeTree', `CREATE TABLE flow.whole (\`orders\` ${ordersType}) ENGINE = MergeTree`),
+				makeTable(
+					'flattened',
+					'MergeTree',
+					'CREATE TABLE flow.flattened (`orders.id` Array(UInt64), `orders.items` Array(Nested(sku String))) ENGINE = MergeTree',
+				),
+			]);
+		jest.mocked(getColumns).mockResolvedValue([
+			{ ...makeColumn('whole', 'orders'), type: ordersType },
+			{ ...makeColumn('flattened', 'orders.id'), type: 'Array(UInt64)' },
+			{ ...makeColumn('flattened', 'orders.items'), type: 'Array(Nested(sku String))' },
+		]);
+	});
+
+	const search = async (query: string): Promise<Record<string, string[]>> => {
+		const { matches } = (await callJson('search', { connection: 'flow', query })) as {
+			matches: { table: string; matchedColumns: { name: string; type: string; matchedValues?: string[] }[] }[];
+		};
+
+		return Object.fromEntries(
+			matches.map(({ table, matchedColumns }) => [
+				table,
+				matchedColumns.map(({ name, type, matchedValues }) =>
+					[name, matchedValues ? `has ${matchedValues.join(', ')}` : type].join(' '),
+				),
+			]),
+		);
+	};
+	const find = (identifier: string): Promise<unknown> => callJson('find_usages', { connection: 'flow', identifier });
+
+	test.each(['orders.id', 'id orders'])('search finds a field by its path with %s', async (query) => {
+		expect(await search(query)).toEqual({
+			'flow.flattened': ['orders.id Array(UInt64)'],
+			'flow.whole': ['orders.id UInt64'],
+		});
+	});
+
+	test('search finds a field of an inner Nested', async () => {
+		expect(await search('SKU')).toEqual({
+			'flow.flattened': ['orders.items.sku String'],
+			'flow.whole': ['orders.items.sku String'],
+		});
+	});
+
+	test('search does not list the fields of a column that matches itself', async () => {
+		expect((await search('orders'))['flow.whole']).toEqual([`orders ${ordersType}`]);
+	});
+
+	test('search finds an Enum value and tells which one matched', async () => {
+		expect(await callJson('search', { connection: 'flow', query: "IT'S" })).toEqual({
+			total: 1,
+			matches: [
+				{
+					table: 'flow.whole',
+					engine: 'MergeTree',
+					matchedColumns: [
+						{
+							name: 'orders.state',
+							type: "Enum8('v1.2' = 1, 'it\\'s' = 2)",
+							matchedValues: ["it's"],
+						},
+					],
+				},
+			],
+		});
+	});
+
+	test.each(['state v1.2', 'v1.2 orders', "state 'v1.2'"])(
+		'search finds a value together with its column by %s',
+		async (query) => {
+			expect(await search(query)).toEqual({ 'flow.whole': ['orders.state has v1.2'] });
+		},
+	);
+
+	test.each(['whole.orders.state', 'flow.whole.orders.state', '`flow`.`whole`.`orders.state`', 'WHOLE.state'])(
+		'search finds a column written with its table as %s',
+		async (query) => {
+			expect(await search(query)).toEqual({
+				'flow.whole': ["orders.state Enum8('v1.2' = 1, 'it\\'s' = 2)"],
+			});
+		},
+	);
+
+	test('search combines a column written with its table and a value', async () => {
+		expect(await search('whole.orders.state v1.2')).toEqual({ 'flow.whole': ['orders.state has v1.2'] });
+	});
+
+	test('search lists the table that is named in full first', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('a_orders', 'MergeTree', 'CREATE TABLE flow.a_orders (status String) ENGINE = MergeTree'),
+				makeTable('orders', 'MergeTree', 'CREATE TABLE flow.orders (status String) ENGINE = MergeTree'),
+			]);
+		jest.mocked(getColumns).mockResolvedValue([makeColumn('a_orders', 'status'), makeColumn('orders', 'status')]);
+
+		expect(Object.keys(await search('orders.status'))).toEqual(['flow.orders', 'flow.a_orders']);
+	});
+
+	test('search does not take the database for a table', async () => {
+		expect(await search('flow.state')).toEqual({});
+		expect(await search('flow.whole')).toEqual({ 'flow.whole': [] });
+	});
+
+	test('search ignores quotes around a value', async () => {
+		expect(await search("'v1.2'")).toEqual({ 'flow.whole': ['orders.state has v1.2'] });
+		expect(await search("'")).toEqual({ 'flow.whole': ["orders.state has it's"] });
+	});
+
+	test('search does not list every value of a column that matches by its name', async () => {
+		expect(await search('orders.state')).toEqual({
+			'flow.whole': ["orders.state Enum8('v1.2' = 1, 'it\\'s' = 2)"],
+		});
+	});
+
+	test('find_usages names the column or the Nested field of a line', async () => {
+		const lines = async (identifier: string): Promise<(string[] | undefined)[]> => {
+			const { matches } = (await find(identifier)) as { matches: { lines: { columns?: string[] }[] }[] };
+
+			return matches.flatMap((match) => match.lines.map((line) => line.columns));
+		};
+
+		expect(await lines('v1.2')).toEqual([['orders.state']]);
+		expect(await lines('sku')).toEqual([['orders.items.sku'], ['orders.items.sku']]);
+		expect(await lines('MergeTree')).toEqual([undefined, undefined]);
+	});
+
+	test('search does not match the rest of an Enum type', async () => {
+		expect(await search('enum8')).toEqual({});
+	});
+
+	test('search tells about a matching value inside a column that matches by its name', async () => {
+		jest
+			.mocked(getColumns)
+			.mockResolvedValue([{ ...makeColumn('whole', 'paid'), type: "Nested(paid_at Date, state Enum8('paid' = 1))" }]);
+
+		expect(await search('paid')).toEqual({
+			'flow.whole': ["paid Nested(paid_at Date, state Enum8('paid' = 1))", 'paid.state has paid'],
+		});
+	});
+
+	test('search lists tables found only by an Enum value last', async () => {
+		jest
+			.mocked(getColumns)
+			.mockResolvedValue([
+				{ ...makeColumn('flattened', 'state'), type: "Enum8('whole' = 1, 'sent' = 2)" },
+				makeColumn('whole', 'sent_at'),
+			]);
+
+		expect(Object.keys(await search('sent'))).toEqual(['flow.whole', 'flow.flattened']);
+		expect(Object.keys(await search('whole'))).toEqual(['flow.whole', 'flow.flattened']);
+	});
+
+	test.each(['orders.id', 'whole.orders.id', 'flow.whole.orders.id'])(
+		'find_usages looks for the field in %s without its path',
+		async (identifier) => {
+			expect(await find(identifier)).toMatchObject({
+				searchedFor: 'id',
+				note: expect.stringContaining('Nested column'),
+				matches: expect.arrayContaining([
+					expect.objectContaining({ table: 'flow.flattened' }),
+					expect.objectContaining({ table: 'flow.whole' }),
+				]),
+			});
+		},
+	);
+
+	test.each(['v1.2', "'v1.2'", "it's"])('find_usages finds the Enum value %s as it is', async (value) => {
+		const result = await find(value);
+
+		expect(result).toMatchObject({ total: 1, matches: [{ table: 'flow.whole' }] });
+		expect(result).not.toHaveProperty('searchedFor');
 	});
 });
 
@@ -1445,8 +1634,14 @@ describe('compare', () => {
 	test('reports an object that is in neither connection', async () => {
 		expect(await callTool('compare', { from: 'prod', to: 'dev', table: 'nope' })).toMatchObject({
 			isError: true,
-			content: [{ type: 'text', text: '"nope" was not found in "prod" or in "dev".' }],
+			content: [
+				{ type: 'text', text: expect.stringMatching(/^"nope" was not found in "prod" or in "dev"\..*Use search/) },
+			],
 		});
+	});
+
+	test.each(['`fresh`', '`dev`.`fresh`'])('finds an object by %s', async (name) => {
+		expect(await compare({ table: name })).toMatchObject({ name: 'fresh', status: 'added' });
 	});
 
 	test('reports an unknown connection', async () => {
