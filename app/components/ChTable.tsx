@@ -1,4 +1,4 @@
-import React, { memo, useContext, useState } from 'react';
+import React, { createContext, memo, useContext, useState } from 'react';
 import { styled } from '@mui/material/styles';
 import ChColumn, { ChColumnProps } from './ChColumn';
 import { SearchContext } from './ChSearch';
@@ -15,6 +15,8 @@ import { Table, TableBody, TableCell, TableContainer, TableRow, Paper, Collapse,
 const ownDataHeaderColor = '#000';
 const viewHeaderColor = '#383838';
 const rowsUnderlayColor = '#ebebeb';
+
+export const FadedTablesContext = createContext<ReadonlySet<string>>(new Set());
 
 interface TableStyledProps {
 	hasowndata?: boolean;
@@ -66,11 +68,13 @@ export type ChTableProps = {
 const ChTable: React.FC<ChTableProps> = (table) => {
 	const openDiffPanel = useContext(DiffPanelContext);
 	const search = useContext(SearchContext);
+	const isFaded: boolean = useContext(FadedTablesContext).has(table.fullName);
 	const isSearching: boolean = search.matches != null;
 	const isTableMatch: boolean = search.matches?.tables.has(table.fullName) ?? false;
 	const isActiveTable: boolean = search.activeTable === table.fullName;
 	const isUnchanged: boolean = table.diff?.status === 'same' || table.diff?.status === 'environment';
 	const isDimmed: boolean = isSearching ? !isTableMatch : isUnchanged;
+	const opacity: number = isDimmed ? (isSearching ? 0.25 : 0.55) : 1;
 
 	return (
 		<TableContainer
@@ -79,7 +83,7 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 			aria-label="ch-table-container"
 			data-search-match={isTableMatch || undefined}
 			style={{
-				opacity: isDimmed ? (isSearching ? 0.25 : 0.55) : 1,
+				opacity: isFaded ? Math.min(opacity, 0.35) : opacity,
 				outline: isTableMatch ? `4px solid ${isActiveTable ? '#ff6d00' : '#ffb300'}` : 'none',
 				transition: 'opacity 0.15s',
 			}}

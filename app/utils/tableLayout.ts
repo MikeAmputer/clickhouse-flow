@@ -197,7 +197,7 @@ function layoutLineages(
 	return toBoxes(placements, sizes);
 }
 
-function groupLineages(tables: string[], links: LayerLink[]): string[][] {
+export function groupLineages(tables: string[], links: LayerLink[]): string[][] {
 	const parents: Map<string, string> = new Map(tables.map((table): [string, string] => [table, table]));
 
 	const findRoot = (table: string): string => {

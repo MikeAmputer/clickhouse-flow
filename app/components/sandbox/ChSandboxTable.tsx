@@ -1,0 +1,468 @@
+import React, { useEffect, useState } from 'react';
+import { CircularProgress } from '@mui/material';
+import AddIcon from '@mui/icons-material/Add';
+import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
+import CallMergeIcon from '@mui/icons-material/CallMerge';
+import CloseIcon from '@mui/icons-material/Close';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import ContentPasteIcon from '@mui/icons-material/ContentPaste';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
+import DownloadIcon from '@mui/icons-material/FileDownloadOutlined';
+import LayersClearIcon from '@mui/icons-material/LayersClear';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import SaveIcon from '@mui/icons-material/SaveOutlined';
+import {
+	clearSandboxTables,
+	copySandboxRows,
+	deleteSandboxRows,
+	readSandboxTable,
+	type ReadSandboxResult,
+	type SandboxFailure,
+} from '../../sandbox/actions';
+import {
+	canCopyRows,
+	findDownstream,
+	findLookups,
+	isViewRole,
+	type SandboxRole,
+	type SandboxSelection,
+} from '../../sandbox/selection';
+import type { SandboxCell, SandboxInputRow, SandboxTableData } from '../../sandbox/session';
+import { generateRows } from '../../sandbox/fakeRows';
+import { parsePastedRows, type PastedRows } from '../../sandbox/pasteRows';
+import { PasteDialog, RowCountDialog } from './ChSandboxDialogs';
+import ChSandboxGrid, { type SandboxDraft, type SandboxDraftChanges } from './ChSandboxGrid';
+import { PanelButton, PanelMenu, PanelSeparator, type PanelChoice } from './ChSandboxToolbar';
+
+export type SandboxMessage = {
+	severity: 'error' | 'warning' | 'info';
+	text: string;
+};
+
+export type RunInSandbox = <T extends { ok: true }>(action: () => Promise<T | SandboxFailure>) => Promise<T | null>;
+
+export type ChSandboxTableProps = {
+	configName: string;
+	id: string;
+	table: string;
+	engine: string;
+	role: SandboxRole;
+	selection: SandboxSelection;
+	height: number;
+	drafts: readonly SandboxDraft[];
+	version: number;
+	isBusy: boolean;
+	run: RunInSandbox;
+	onDraftsChange: (drafts: SandboxDraft[]) => void;
+	onSave: () => void;
+	onMessage: (message: SandboxMessage | null) => void;
+	onGone: () => void;
+};
+
+type LoadedTable = {
+	data: SandboxTableData | null;
+	isMerged: boolean;
+	version: number;
+};
+
+type OpenDialog = 'paste' | 'generate' | 'copy' | 'copy-lookups';
+
+const generatedCount: number = 20;
+const copiedCount: number = 100;
+
+const deleteNote = 'Rows that views have already written stay where they are.';
+
+const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
+	const {
+		configName,
+		id,
+		table,
+		engine,
+		role,
+		selection,
+		drafts,
+		version,
+		isBusy,
+		run,
+		onDraftsChange,
+		onMessage,
+		onGone,
+	} = props;
+	const [loaded, setLoaded] = useState<LoadedTable | null>(null);
+	const [isMerged, setMerged] = useState<boolean>(false);
+	const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+	const [dialog, setDialog] = useState<OpenDialog | null>(null);
+	const [reloads, setReloads] = useState<number>(0);
+
+	const requested: number = version + reloads;
+	const isLoading: boolean = loaded?.version !== requested || loaded.isMerged !== isMerged;
+
+	useEffect(() => {
+		let isOutdated: boolean = false;
+
+		readSandboxTable(id, table, isMerged)
+			.catch((error: unknown): ReadSandboxResult => {
+				console.error(`Failed to read "${table}" in the sandbox:`, error);
+
+				return { ok: false, error: 'An unexpected error occurred.', gone: false };
+			})
+			.then((result) => {
+				if (isOutdated) {
+					return;
+				}
+
+				if (!result.ok && result.gone) {
+					onGone();
+					return;
+				}
+
+				if (!result.ok) {
+					onMessage({ severity: 'error', text: result.error });
+				}
+
+				setLoaded({ data: result.ok ? result.data : null, isMerged, version: requested });
+				setSelected(new Set());
+			});
+
+		return () => {
+			isOutdated = true;
+		};
+	}, [id, table, isMerged, requested, onGone, onMessage]);
+
+	const data: SandboxTableData | null = loaded?.data ?? null;
+	const rows: readonly SandboxCell[][] = data?.rows ?? [];
+	const isEditable: boolean = data?.canInsert ?? false;
+	const isView: boolean = isViewRole(role);
+	const isReadOnly: boolean = !isView && data !== null && !data.canInsert;
+	const isLocked: boolean = isBusy || isLoading;
+
+	const selectedRows: number[] = Array.from(selected)
+		.filter((index) => index < rows.length)
+		.sort((a, b) => a - b);
+	const selectedDrafts: Set<SandboxDraft> = new Set(drafts.filter((_, index) => selected.has(rows.length + index)));
+	const canDelete: boolean = selectedRows.length === 0 ? selectedDrafts.size > 0 : data?.rowIds != null;
+
+	const addRows = (added: readonly SandboxInputRow[], kept: readonly SandboxDraft[] = drafts): void => {
+		const firstKey: number = (drafts[drafts.length - 1]?.key ?? -1) + 1;
+
+		onDraftsChange([...kept, ...added.map((cells, index): SandboxDraft => ({ key: firstKey + index, cells }))]);
+	};
+
+	const changeDraft = (key: number, changes: SandboxDraftChanges): void => {
+		onDraftsChange(
+			drafts.map((draft) => {
+				if (draft.key !== key) {
+					return draft;
+				}
+
+				const cells: [string, SandboxCell | undefined][] = Object.entries({ ...draft.cells, ...changes });
+
+				return {
+					...draft,
+					cells: Object.fromEntries(cells.filter((cell): cell is [string, SandboxCell] => cell[1] !== undefined)),
+				};
+			}),
+		);
+	};
+
+	const toggleDraft = (key: number, isOpen: boolean): void => {
+		onDraftsChange(drafts.map((draft) => (draft.key === key ? { ...draft, isOpen } : draft)));
+	};
+
+	const duplicate = (): void => {
+		const copied: { name: string; index: number }[] = (data?.columns ?? [])
+			.map((column, index) => ({ ...column, index }))
+			.filter((column) => column.editable && column.kind !== 'EPHEMERAL');
+
+		addRows([
+			...selectedRows.map((row) => Object.fromEntries(copied.map(({ name, index }) => [name, rows[row][index]]))),
+			...Array.from(selectedDrafts, (draft) => draft.cells),
+		]);
+	};
+
+	const remove = async (): Promise<void> => {
+		if (!isEditable || !canDelete || isLocked) {
+			return;
+		}
+
+		const rowIds: string[] = selectedRows.map((index) => (data?.rowIds as string[])[index]);
+
+		if (selectedDrafts.size > 0) {
+			onDraftsChange(drafts.filter((draft) => !selectedDrafts.has(draft)));
+			setSelected(new Set(selectedRows));
+		}
+
+		if (rowIds.length > 0 && (await run(() => deleteSandboxRows(id, table, { rowIds: rowIds.join(',') })))) {
+			onMessage({ severity: 'info', text: `${countRows(rowIds.length)} deleted. ${deleteNote}` });
+		}
+	};
+
+	const paste = (text: string): void => {
+		if (!data || !isEditable || isBusy) {
+			return;
+		}
+
+		const pasted: PastedRows = parsePastedRows(text, data.columns);
+
+		if (!pasted.ok) {
+			onMessage({ severity: 'error', text: pasted.error });
+			return;
+		}
+
+		onMessage(
+			pasted.ignored.length > 0
+				? { severity: 'info', text: `Columns that cannot be filled were skipped: ${pasted.ignored.join(', ')}.` }
+				: null,
+		);
+		addRows(
+			pasted.rows,
+			drafts.filter((draft) => Object.keys(draft.cells).length > 0),
+		);
+	};
+
+	const closeDialog = (): void => setDialog(null);
+
+	const generate = async (count: number | null): Promise<void> => {
+		closeDialog();
+
+		if (data && count !== null) {
+			addRows(await generateRows(data.columns, count, rows.length + drafts.length + 1));
+		}
+	};
+
+	const copyRows = async (tables: string[], count: number | null): Promise<void> => {
+		closeDialog();
+
+		const result = await run(() => copySandboxRows(configName, id, tables, count));
+
+		if (result && result.problems.length > 0) {
+			onMessage({ severity: 'warning', text: result.problems.join('\n') });
+		}
+	};
+
+	const lookups: string[] = findLookups(selection, selection.lineages.get(table) ?? []);
+
+	const copyChoices: PanelChoice[] = [
+		{
+			label: canCopyRows(engine) ? 'Into this table…' : `Not possible for ${engine}: reading consumes its messages`,
+			disabled: !canCopyRows(engine),
+			run: () => setDialog('copy'),
+		},
+		{
+			label: 'Fill lookups…',
+			disabled: lookups.length === 0,
+			hint:
+				lookups.length === 0
+					? 'Copies real rows into the tables and dictionaries that views only look up. This lineage has none.'
+					: 'Copy real rows into the tables and dictionaries that views only look up, so that your rows find something to join.',
+			run: () => setDialog('copy-lookups'),
+		},
+	];
+
+	const clearChoices: PanelChoice[] = [
+		...(isView
+			? []
+			: [
+					{
+						label: 'This table',
+						disabled: isReadOnly,
+						run: () => run(() => clearSandboxTables(id, [table])),
+					},
+					{
+						label: 'This table and everything after it',
+						run: () => run(() => clearSandboxTables(id, findDownstream(selection, table))),
+					},
+				]),
+		{
+			label: 'The whole sandbox',
+			run: () => run(() => clearSandboxTables(id, [...(selection.lineages.get(table) ?? [])])),
+		},
+	];
+
+	return (
+		<>
+			<div
+				role="toolbar"
+				aria-label="sandbox-actions"
+				style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 2, padding: '4px 8px', flexShrink: 0 }}
+			>
+				{isEditable && (
+					<>
+						<PanelButton label="Row" icon={AddIcon} disabled={isBusy} onClick={() => addRows([{}])} />
+						<PanelButton
+							label="Duplicate"
+							icon={ContentCopyIcon}
+							disabled={isBusy || selected.size === 0}
+							onClick={duplicate}
+						/>
+						<PanelButton
+							label="Delete"
+							icon={DeleteOutlineIcon}
+							disabled={isLocked || !canDelete}
+							hint={describeDelete(selectedRows.length > 0 && data?.rowIds == null, isMerged)}
+							onClick={remove}
+						/>
+						<PanelButton
+							label="Save"
+							icon={SaveIcon}
+							disabled={isBusy || drafts.length === 0}
+							isHighlighted={drafts.length > 0}
+							onClick={props.onSave}
+						/>
+						<PanelButton
+							label="Cancel"
+							icon={CloseIcon}
+							disabled={isBusy || drafts.length === 0}
+							onClick={() => onDraftsChange([])}
+						/>
+						<PanelSeparator />
+						<PanelButton
+							label="Paste"
+							icon={ContentPasteIcon}
+							disabled={isBusy}
+							hint="Add rows from CSV, TSV or JSON. Ctrl+V in the table does the same."
+							onClick={() => setDialog('paste')}
+						/>
+						<PanelButton
+							label="Generate"
+							icon={AutoAwesomeIcon}
+							disabled={isBusy}
+							hint="Add rows with fake values"
+							onClick={() => setDialog('generate')}
+						/>
+						<PanelMenu label="Copy from real" icon={DownloadIcon} disabled={isBusy} choices={copyChoices} />
+						<PanelSeparator />
+					</>
+				)}
+
+				{data?.canMerge && (
+					<PanelButton
+						label="Merged"
+						icon={CallMergeIcon}
+						disabled={isBusy}
+						isPressed={isMerged}
+						hint="Show the rows as they will be after ClickHouse merges them (FINAL)"
+						onClick={() => setMerged(!isMerged)}
+					/>
+				)}
+
+				<PanelButton
+					label="Reload"
+					icon={RefreshIcon}
+					disabled={isLocked}
+					onClick={() => {
+						onMessage(null);
+						setReloads(reloads + 1);
+					}}
+				/>
+				<PanelMenu label="Clear" icon={LayersClearIcon} disabled={isBusy} choices={clearChoices} />
+			</div>
+
+			{data?.hint && <div style={{ padding: '4px 16px', fontSize: 13, color: '#555' }}>{data.hint}</div>}
+
+			{data ? (
+				<ChSandboxGrid
+					columns={data.columns}
+					rows={rows}
+					drafts={drafts}
+					selected={selected}
+					height={props.height}
+					onSelectedChange={setSelected}
+					onDraftChange={changeDraft}
+					onDraftToggle={toggleDraft}
+					onPaste={paste}
+					onDelete={remove}
+				/>
+			) : (
+				<div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+					{isLoading && <CircularProgress size={24} aria-label="Loading rows" style={{ color: '#000' }} />}
+				</div>
+			)}
+
+			<div
+				aria-label="sandbox-status"
+				style={{
+					display: 'flex',
+					alignItems: 'center',
+					gap: 12,
+					flexShrink: 0,
+					padding: '3px 16px',
+					borderTop: '1px solid #e0e0e0',
+					fontSize: 12,
+					lineHeight: 1.5,
+					color: '#555',
+				}}
+			>
+				{data && !data.hint && <span>{countRows(rows.length)}</span>}
+				{selected.size > 0 && <span>{selected.size} selected</span>}
+				{drafts.length > 0 && <span style={{ color: '#8a6d00' }}>{drafts.length} not saved</span>}
+				{(isBusy || (isLoading && data)) && (
+					<CircularProgress size={12} color="inherit" aria-label="Working" style={{ marginLeft: 'auto' }} />
+				)}
+			</div>
+
+			{dialog === 'paste' && (
+				<PasteDialog
+					table={table}
+					onClose={closeDialog}
+					onAdd={(text) => {
+						closeDialog();
+						paste(text);
+					}}
+				/>
+			)}
+
+			{dialog === 'generate' && (
+				<RowCountDialog
+					title={`Generate rows for ${table}`}
+					description="Values are chosen by the name and type of each column. You can change them before you save the rows."
+					confirmLabel="Generate"
+					initialCount={generatedCount}
+					onClose={closeDialog}
+					onConfirm={generate}
+				/>
+			)}
+
+			{dialog === 'copy' && (
+				<RowCountDialog
+					title={`Copy real rows into ${table}`}
+					description="The rows are saved in the sandbox right away, and the views process them."
+					confirmLabel="Copy"
+					initialCount={copiedCount}
+					allRowsLabel="All rows"
+					onClose={closeDialog}
+					onConfirm={(count) => copyRows([table], count)}
+				/>
+			)}
+
+			{dialog === 'copy-lookups' && (
+				<RowCountDialog
+					title="Fill lookups with real rows"
+					description={`These tables and dictionaries are only looked up by views: ${lookups.join(', ')}.`}
+					confirmLabel="Copy"
+					initialCount={copiedCount}
+					allRowsLabel="All rows"
+					startsWithAll
+					onClose={closeDialog}
+					onConfirm={(count) => copyRows(lookups, count)}
+				/>
+			)}
+		</>
+	);
+};
+
+function describeDelete(cannotIdentify: boolean, isMerged: boolean): string {
+	if (!cannotIdentify) {
+		return deleteNote;
+	}
+
+	return isMerged
+		? 'Turn off Merged to delete single rows.'
+		: 'Rows of this table cannot be deleted one by one. Use Clear instead.';
+}
+
+export function countRows(count: number): string {
+	return `${count.toLocaleString('en-US')} ${count === 1 ? 'row' : 'rows'}`;
+}
+
+export default ChSandboxTable;

@@ -1,0 +1,700 @@
+import { randomBytes } from 'crypto';
+import { Readable } from 'stream';
+import { createClient, executeQuery, type ChClientOptions, type ClickHouseClient } from '@/app/db';
+import { describeDatabaseError } from '@/app/db/errors';
+import type { SandboxConfig } from '@/app/config';
+import { quoteIdentifier, quoteTable, type QualifiedName } from './rewrite';
+import { parseType } from './columnTypes';
+import {
+	composeSandboxId,
+	composeSandboxName,
+	isSandboxId,
+	parseSandboxName,
+	restoreOriginalNames,
+	widenGrantTargets,
+	sandboxCreatedAt,
+	sandboxNamePrefix,
+	sandboxPrefix,
+	type SandboxKind,
+	type SandboxName,
+} from './names';
+import { findLoopingViews, type SandboxPlan, type SandboxStep, type SandboxTarget, type TriggerLink } from './plan';
+
+export type SandboxObject = {
+	name: string;
+	problem: string | null;
+	note: string | null;
+	isWarning: boolean;
+	engine: string | null;
+};
+
+export type OpenedSandbox = {
+	id: string;
+	objects: SandboxObject[];
+};
+
+export type SandboxColumn = {
+	name: string;
+	type: string;
+	kind: string;
+	editable: boolean;
+};
+
+export type SandboxCell = string | null;
+
+export type SandboxTableData = {
+	columns: SandboxColumn[];
+	rows: SandboxCell[][];
+	rowIds: string[] | null;
+	canInsert: boolean;
+	canMerge: boolean;
+	hint: string | null;
+};
+
+export type SandboxInputRow = Record<string, SandboxCell>;
+
+export type SandboxCopySource = {
+	client: ClickHouseClient;
+	table: QualifiedName;
+	limit: number | null;
+};
+
+export class SandboxGoneError extends Error {
+	constructor() {
+		super('This sandbox no longer exists.');
+	}
+}
+
+type ClickHouseSettings = NonNullable<Parameters<ClickHouseClient['command']>[0]['clickhouse_settings']>;
+
+type StoredObject = SandboxName & {
+	table: string;
+	engine: string;
+	engineFull: string;
+};
+
+type StoredColumn = {
+	name: string;
+	type: string;
+	defaultKind: string;
+};
+
+type ServerFacts = {
+	now: number;
+	databases: number | string;
+	rowIdSettings: number | string;
+};
+
+type DictionaryRow = {
+	name: string;
+	dependencies: string[];
+};
+
+type TriggerRow = {
+	database: string;
+	name: string;
+	views: string[];
+};
+
+export const sandboxRequestTimeout: number = 24 * 60 * 60 * 1000;
+
+const clientOptions: ChClientOptions = {
+	request_timeout: sandboxRequestTimeout,
+	clickhouse_settings: { send_progress_in_http_headers: 1, http_headers_progress_interval_ms: '110000' },
+};
+const nullText = 'ᴺᵁᴸᴸ';
+const nullWordRegex = /^(?:null|ᴺᵁᴸᴸ)$/i;
+const escapes: Readonly<Record<string, string>> = { '\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r' };
+const emptyText = '\\N\\N';
+const rowIdRegex = /^([\w-]+)\/(\d+)\/(\d+)$/;
+const mergingEngineRegex = /(?:Replacing|Summing|Aggregating|Collapsing|Graphite|Coalescing)MergeTree$/;
+
+const unreadableHints: ReadonlyMap<string, string> = new Map([
+	['Null', 'A Null table keeps no rows. Select a view that reads it to see what it received.'],
+	['Set', 'ClickHouse cannot read rows back from a Set table.'],
+]);
+
+const parameterizedHint = 'This view needs parameters, so its rows cannot be shown.';
+
+const createSettings: ClickHouseSettings = { flatten_nested: 0 };
+const dropSettings: ClickHouseSettings = { check_table_dependencies: 0 };
+const insertSettings: ClickHouseSettings = {
+	async_insert: 0,
+	date_time_input_format: 'best_effort',
+	input_format_null_as_default: 0,
+};
+
+export class SandboxSession {
+	private readonly client: ClickHouseClient;
+
+	constructor(private readonly config: SandboxConfig) {
+		this.client = createClient(config.connectionSettings, {
+			...clientOptions,
+			clickhouse_settings: this.withConfigured(clientOptions.clickhouse_settings),
+		});
+	}
+
+	public async close(): Promise<void> {
+		await this.client.close();
+	}
+
+	public async open(compose: (target: SandboxTarget) => SandboxPlan): Promise<OpenedSandbox> {
+		const { database, connectionSettings } = this.config;
+		const [facts] = await this.query<ServerFacts>(serverFactsSql, { database });
+
+		if (Number(facts.databases) === 0) {
+			throw new Error(`The sandbox database "${database}" does not exist or is not visible to the sandbox user.`);
+		}
+
+		const id: string = composeSandboxId(facts.now, randomBytes(4).toString('hex'));
+		const plan: SandboxPlan = compose({
+			id,
+			database,
+			connectionSettings,
+			supportsRowIds: Number(facts.rowIdSettings) === 2,
+		});
+
+		try {
+			await this.run(
+				id,
+				composeSandboxName(id, 'marker', ''),
+				(name) => `CREATE TABLE ${name} (expires_at UInt64) ENGINE = MergeTree ORDER BY tuple()`,
+			);
+			await this.touch(id);
+
+			return { id, objects: await this.createObjects(id, plan) };
+		} catch (error) {
+			await this.drop(id).catch((dropError: unknown) => {
+				console.error(`Failed to drop the sandbox ${id}:`, dropError);
+			});
+
+			throw error;
+		}
+	}
+
+	public async read(id: string, original: string, merged: boolean): Promise<SandboxTableData> {
+		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table', 'view', 'dictionary']);
+		const columns: StoredColumn[] = await this.loadColumns(object.table);
+		const isStored: boolean = (object.kind === 'table' || object.kind === 'source') && object.engine !== 'Dictionary';
+		const hint: string | null = columns.length === 0 ? parameterizedHint : (unreadableHints.get(object.engine) ?? null);
+		const canMerge: boolean = mergingEngineRegex.test(object.engine);
+		const isMerged: boolean = merged && canMerge;
+		const isOrdered: boolean = !isMerged && /\benable_block_number_column = 1\b/.test(object.engineFull);
+
+		const rowId: string = "concat(_partition_id, '/', toString(_block_number), '/', toString(_block_offset))";
+		const expressions: string[] = [...columns.map(composeDisplayExpression), ...(isOrdered ? [rowId] : [])];
+		const suffix: string = isOrdered ? ' ORDER BY _block_number, _block_offset' : '';
+
+		const rows: SandboxCell[][] = hint
+			? []
+			: await this.readCells(
+					`SELECT ${expressions.join(', ')} FROM ${this.ownTable(id, object.table)}${isMerged ? ' FINAL' : ''}${suffix}`,
+				);
+
+		return {
+			columns: columns.map((column) => toSandboxColumn(column, isStored)),
+			rows: isOrdered ? rows.map((row) => row.slice(0, -1)) : rows,
+			rowIds: isOrdered && isStored ? rows.map((row) => row[row.length - 1] as string) : null,
+			canInsert: isStored,
+			canMerge,
+			hint,
+		};
+	}
+
+	public async insert(id: string, original: string, rows: readonly SandboxInputRow[]): Promise<string | null> {
+		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
+		const columns: Map<string, StoredColumn> = new Map(
+			(await this.loadColumns(object.table)).map((column): [string, StoredColumn] => [column.name, column]),
+		);
+		const used: string[] = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
+		const unknown: string | undefined = used.find((name) => !columns.has(name));
+
+		if (unknown !== undefined) {
+			throw new Error(`${original} has no column "${unknown}".`);
+		}
+
+		const filled: StoredColumn[] = used.map((name) => columns.get(name) as StoredColumn);
+		const usesMaterialized: boolean = filled.some((column) => column.defaultKind === 'MATERIALIZED');
+		const hasNullWord: boolean = filled.some(
+			({ name, type }) => acceptsNullText(type) && rows.some((row) => nullWordRegex.test(row[name] ?? '')),
+		);
+
+		const inserted: Promise<unknown> = this.client.insert({
+			table: this.ownTable(id, object.table),
+			...(hasNullWord
+				? { values: Readable.from([composeTabSeparated(rows, filled)], { objectMode: false }), format: 'TabSeparated' }
+				: { values: rows.map((row) => composeTextRow(row, columns)), format: 'JSONStringsEachRow' }),
+			columns: used.length > 0 ? (used.map(quoteIdentifier) as [string, ...string[]]) : undefined,
+			clickhouse_settings: this.withConfigured({
+				...insertSettings,
+				...(usesMaterialized && { insert_allow_materialized_columns: 1 }),
+				...(hasNullWord && { input_format_tsv_empty_as_default: 1 }),
+			}),
+		});
+
+		return this.finishInsert(id, object, inserted);
+	}
+
+	public async copyRows(id: string, original: string, source: SandboxCopySource): Promise<string | null> {
+		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
+		const columns: string = (await this.loadColumns(object.table))
+			.filter((column) => column.defaultKind !== 'ALIAS' && column.defaultKind !== 'EPHEMERAL')
+			.map((column) => quoteIdentifier(column.name))
+			.join(', ');
+		const limit: string = source.limit === null ? '' : ` LIMIT ${source.limit}`;
+
+		const { stream } = await source.client.exec({
+			query: `SELECT ${columns} FROM ${quoteTable(source.table)}${limit} FORMAT Native`,
+		});
+
+		const inserted: Promise<void> = this.client
+			.exec({
+				query: `INSERT INTO ${this.ownTable(id, object.table)} (${columns}) FORMAT Native`,
+				values: stream,
+				clickhouse_settings: this.withConfigured({ ...insertSettings, insert_allow_materialized_columns: 1 }),
+			})
+			.then((result) => {
+				result.stream.resume();
+			});
+
+		return this.finishInsert(id, object, inserted);
+	}
+
+	public async deleteRows(id: string, original: string, rowIds: readonly string[]): Promise<void> {
+		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
+		const tuples: string[] = rowIds.map((rowId) => {
+			const match: RegExpMatchArray | null = rowId.match(rowIdRegex);
+
+			if (!match) {
+				throw new Error('The selected rows could not be identified.');
+			}
+
+			return `('${match[1]}', ${match[2]}, ${match[3]})`;
+		});
+
+		if (tuples.length === 0) {
+			return;
+		}
+
+		const condition: string = `(_partition_id, _block_number, _block_offset) IN (${tuples.join(', ')})`;
+
+		await this.run(id, object.table, (name) => `DELETE FROM ${name} WHERE ${condition}`, {
+			max_query_size: String(condition.length + 10000),
+		});
+		await this.reloadDictionaries(id);
+	}
+
+	public async clear(id: string, originals: readonly string[]): Promise<void> {
+		const cleared: Set<string> = new Set(originals);
+		const objects: StoredObject[] = (await this.use(id)).filter(
+			({ kind, engine, original }) =>
+				cleared.has(original) &&
+				(kind === 'table' || kind === 'source') &&
+				engine !== 'Null' &&
+				engine !== 'Dictionary',
+		);
+
+		await Promise.all(objects.map((object) => this.run(id, object.table, (name) => `TRUNCATE TABLE ${name}`)));
+		await this.reloadDictionaries(id);
+	}
+
+	public async refresh(id: string, original: string): Promise<void> {
+		const view: StoredObject = findObject(await this.use(id), original, ['view']);
+
+		await this.run(id, view.table, (name) => `SYSTEM REFRESH VIEW ${name}`);
+		await this.run(id, view.table, (name) => `SYSTEM WAIT VIEW ${name}`);
+		await this.reloadDictionaries(id);
+	}
+
+	public async drop(id: string): Promise<void> {
+		const objects: StoredObject[] = await this.listObjects(sandboxNamePrefix(id));
+
+		const dropAll = async (type: string, kinds: readonly SandboxKind[]): Promise<void> => {
+			await Promise.all(
+				objects
+					.filter((object) => kinds.includes(object.kind))
+					.map((object) => this.run(id, object.table, (name) => `DROP ${type} IF EXISTS ${name}`, dropSettings)),
+			);
+		};
+
+		await dropAll('VIEW', ['view']);
+		await dropAll('DICTIONARY', ['dictionary']);
+		await dropAll('TABLE', ['table', 'source']);
+		await dropAll('TABLE', ['marker']);
+	}
+
+	public async sweep(): Promise<void> {
+		const objects: StoredObject[] = await this.listObjects(sandboxPrefix);
+		const ids: string[] = Array.from(new Set(objects.map((object) => object.id)));
+
+		await Promise.all(
+			ids.map(async (id) => {
+				const hasMarker: boolean = objects.some((object) => object.id === id && object.kind === 'marker');
+
+				if (await this.hasExpired(id, hasMarker)) {
+					await this.drop(id);
+				}
+			}),
+		);
+	}
+
+	private async finishInsert(id: string, object: StoredObject, inserted: Promise<unknown>): Promise<string | null> {
+		const viewFailure: string | null = await inserted.then(
+			() => null,
+			(error: unknown) => {
+				if (!isViewFailure(error)) {
+					throw error;
+				}
+
+				return describeSandboxError(error);
+			},
+		);
+
+		await this.reloadDictionaries(id);
+
+		return viewFailure;
+	}
+
+	private async hasExpired(id: string, hasMarker: boolean): Promise<boolean> {
+		const from: string = hasMarker ? ` FROM ${this.ownTable(id, composeSandboxName(id, 'marker', ''))}` : '';
+		const [{ now, expiresAt }] = await this.query<{ now: number; expiresAt: number | string }>(
+			`SELECT toUnixTimestamp(now()) AS now, ${hasMarker ? 'max(expires_at)' : '0'} AS expiresAt${from}`,
+		);
+
+		return now > (Number(expiresAt) || sandboxCreatedAt(id) + this.lifetimeSeconds());
+	}
+
+	private async createObjects(id: string, plan: SandboxPlan): Promise<SandboxObject[]> {
+		const { steps, problems, notes } = plan;
+		const failures: Map<string, string> = new Map();
+
+		for (const step of steps) {
+			const missing: string | undefined = step.requires.find((name) => failures.has(name));
+
+			try {
+				if (missing !== undefined) {
+					throw new Error(`It needs ${originalOf(missing)}, which was not created.`);
+				}
+
+				await this.run(id, step.name, () => step.statement, createSettings);
+			} catch (error) {
+				failures.set(step.name, describeSandboxError(error));
+			}
+		}
+
+		const looping: Set<string> = new Set(await this.findLoops(id, steps, failures));
+
+		for (const step of steps.filter(({ name }) => looping.has(name))) {
+			await this.run(id, step.name, (name) => `DROP VIEW ${name}`);
+
+			problems.set(
+				step.object,
+				`Not the real behavior. In the sandbox the rows this view writes into ${originalOf(step.writesTo as string)} would come back to it and be written again and again, so it is not created here.`,
+			);
+			plan.warnings.add(step.object);
+		}
+
+		steps.forEach((step) => {
+			const failure: string | undefined = failures.get(step.name);
+
+			if (failure !== undefined && !problems.has(step.object)) {
+				problems.set(step.object, failure);
+			}
+		});
+
+		const names: Set<string> = new Set([...steps.map((step) => step.object), ...problems.keys(), ...notes.keys()]);
+
+		return Array.from(names, (name) => ({
+			name,
+			problem: problems.get(name) ?? null,
+			note: notes.get(name) ?? null,
+			isWarning: plan.warnings.has(name),
+			engine: plan.engines.get(name) ?? null,
+		}));
+	}
+
+	private async findLoops(
+		id: string,
+		steps: readonly SandboxStep[],
+		failures: ReadonlyMap<string, string>,
+	): Promise<string[]> {
+		const { database } = this.config;
+		const prefix: string = sandboxNamePrefix(id);
+		const triggers: TriggerRow[] = await this.query<TriggerRow>(triggersSql, { database, prefix });
+		const outside: TriggerRow | undefined = triggers.find(
+			(trigger) => trigger.database !== database || !trigger.name.startsWith(prefix),
+		);
+
+		if (outside) {
+			throw new Error(
+				`The sandbox was removed, because ${outside.database}.${outside.name} would have sent its real rows to it.`,
+			);
+		}
+
+		const links: TriggerLink[] = triggers.flatMap(({ name, views }) => views.map((view): TriggerLink => [name, view]));
+		const targets: Map<string, string> = new Map(
+			steps
+				.filter((step) => step.writesTo !== undefined && !failures.has(step.name))
+				.map((step): [string, string] => [step.name, step.writesTo as string]),
+		);
+
+		return findLoopingViews(links, targets);
+	}
+
+	private async use(id: string): Promise<StoredObject[]> {
+		const objects: StoredObject[] = isSandboxId(id) ? await this.listObjects(sandboxNamePrefix(id)) : [];
+
+		if (!objects.some((object) => object.kind === 'marker')) {
+			throw new SandboxGoneError();
+		}
+
+		await this.touch(id);
+
+		return objects;
+	}
+
+	private async touch(id: string): Promise<void> {
+		await this.run(
+			id,
+			composeSandboxName(id, 'marker', ''),
+			(name) => `INSERT INTO ${name} SELECT toUnixTimestamp(now()) + ${this.lifetimeSeconds()}`,
+			{ async_insert: 0 },
+		);
+	}
+
+	private lifetimeSeconds(): number {
+		return Math.ceil(this.config.lifetimeMinutes * 60);
+	}
+
+	private async reloadDictionaries(id: string): Promise<void> {
+		const dictionaries: DictionaryRow[] = await this.query<DictionaryRow>(dictionariesSql, {
+			database: this.config.database,
+			prefix: composeSandboxName(id, 'dictionary', ''),
+		});
+
+		for (const dictionary of orderByLoading(dictionaries)) {
+			await this.run(id, dictionary, (name) => `SYSTEM RELOAD DICTIONARY ${name}`);
+		}
+	}
+
+	private async listObjects(prefix: string): Promise<StoredObject[]> {
+		const rows = await this.query<Pick<StoredObject, 'table' | 'engine' | 'engineFull'>>(objectsSql, {
+			database: this.config.database,
+			prefix,
+		});
+
+		return rows.flatMap((row) => {
+			const parsed: SandboxName | null = parseSandboxName(row.table);
+
+			return parsed ? [{ ...parsed, ...row }] : [];
+		});
+	}
+
+	private async loadColumns(table: string): Promise<StoredColumn[]> {
+		return this.query<StoredColumn>(columnsSql, { database: this.config.database, table });
+	}
+
+	private async readCells(query: string): Promise<SandboxCell[][]> {
+		const result = await this.client.query({ query, format: 'JSONCompactStringsEachRow' });
+		const rows = await result.json<string[]>();
+
+		return rows.map((row) => row.map((cell) => (cell === nullText ? null : cell)));
+	}
+
+	private async query<T>(query: string, params?: Record<string, unknown>): Promise<T[]> {
+		return executeQuery<T>(this.client, query, params);
+	}
+
+	private async run(
+		id: string,
+		table: string,
+		compose: (name: string) => string,
+		settings: ClickHouseSettings = {},
+	): Promise<void> {
+		await this.client.command({
+			query: compose(this.ownTable(id, table)),
+			clickhouse_settings: this.withConfigured(settings),
+		});
+	}
+
+	private withConfigured(settings: ClickHouseSettings = {}): ClickHouseSettings {
+		return { ...settings, ...this.config.clickhouseSettings };
+	}
+
+	private ownTable(id: string, table: string): string {
+		if (!isSandboxId(id) || !table.startsWith(sandboxNamePrefix(id))) {
+			throw new Error(`"${table}" does not belong to the sandbox.`);
+		}
+
+		return quoteTable({ database: this.config.database, table });
+	}
+}
+
+function isViewFailure(error: unknown): boolean {
+	return error instanceof Error && error.message.includes('while pushing to view ');
+}
+
+export function describeSandboxError(error: unknown): string {
+	const { code, message, type } = (error ?? {}) as { code?: unknown; message?: unknown; type?: unknown };
+	const isConnectionError: boolean = code !== undefined && type === undefined;
+	const isLoginError: boolean = type === 'AUTHENTICATION_FAILED';
+
+	if (typeof message !== 'string' || isConnectionError || isLoginError || message === 'Timeout error.') {
+		return describeDatabaseError(error);
+	}
+
+	const text: string = restoreOriginalNames(type === 'ACCESS_DENIED' ? widenGrantTargets(message) : message);
+	const view: string | undefined = text.match(/while pushing to view (\S+?)(?:[:.,]?\s|$)/)?.[1];
+	const reason: string = text
+		.replace(/:? while (?:executing|pushing to view|converting source column)\b[\s\S]*$/i, '')
+		.replace(/\s*\(version [^)]*\(official build\)\)\s*$/, '')
+		.replace(/\s*\n:\s*(?:Row \d+:|Buffer has gone|Could not print)[\s\S]*$/, '')
+		.replace(/^\S+: (?=Not enough privileges)/, '')
+		.trim();
+
+	return view ? `${view} failed: ${reason}` : reason;
+}
+
+function originalOf(table: string): string {
+	return parseSandboxName(table)?.original ?? table;
+}
+
+function orderByLoading(dictionaries: readonly DictionaryRow[]): string[] {
+	const byName: Map<string, DictionaryRow> = new Map(
+		dictionaries.map((dictionary): [string, DictionaryRow] => [dictionary.name, dictionary]),
+	);
+	const visited: Set<string> = new Set();
+	const ordered: string[] = [];
+
+	const visit = (name: string): void => {
+		if (visited.has(name)) {
+			return;
+		}
+
+		visited.add(name);
+
+		const dictionary: DictionaryRow | undefined = byName.get(name);
+
+		if (dictionary) {
+			dictionary.dependencies.forEach(visit);
+			ordered.push(name);
+		}
+	};
+
+	dictionaries.forEach((dictionary) => visit(dictionary.name));
+
+	return ordered;
+}
+
+function findObject(objects: readonly StoredObject[], original: string, kinds: readonly SandboxKind[]): StoredObject {
+	const found: StoredObject | undefined = objects
+		.filter((object) => object.original === original && kinds.includes(object.kind))
+		.sort((left, right) => kinds.indexOf(left.kind) - kinds.indexOf(right.kind))[0];
+
+	if (!found) {
+		throw new Error(`${original} is not part of this sandbox.`);
+	}
+
+	return found;
+}
+
+function acceptsNullText(type: string): boolean {
+	const { name, isNullable } = parseType(type);
+
+	return isNullable && name !== 'Dynamic';
+}
+
+function composeTextRow(row: SandboxInputRow, columns: ReadonlyMap<string, StoredColumn>): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(row)
+			.filter(([name, value]) => value !== null || acceptsNullText((columns.get(name) as StoredColumn).type))
+			.map(([name, value]) => [name, value ?? nullText]),
+	);
+}
+
+function composeTabSeparated(rows: readonly SandboxInputRow[], columns: readonly StoredColumn[]): string {
+	return rows
+		.map((row) => `${columns.map(({ name, type }) => composeTabSeparatedCell(row[name], type)).join('\t')}\n`)
+		.join('');
+}
+
+function composeTabSeparatedCell(value: SandboxCell | undefined, type: string): string {
+	if (value === undefined || value === null) {
+		return value === null && parseType(type).isNullable ? '\\N' : '';
+	}
+
+	return value === '' ? emptyText : value.replace(/[\\\t\n\r]/g, (character) => escapes[character]);
+}
+
+function composeDisplayExpression({ name, type, defaultKind }: StoredColumn): string {
+	if (defaultKind === 'EPHEMERAL') {
+		return 'NULL';
+	}
+
+	const column: string = quoteIdentifier(name);
+
+	return type.startsWith('AggregateFunction(') ? `finalizeAggregation(${column})` : column;
+}
+
+function toSandboxColumn({ name, type, defaultKind }: StoredColumn, isStored: boolean): SandboxColumn {
+	const isVirtual: boolean = defaultKind === 'MATERIALIZED' && name.startsWith('_');
+	const isComputed: boolean = !isVirtual && (defaultKind === 'MATERIALIZED' || defaultKind === 'ALIAS');
+
+	return {
+		name,
+		type,
+		kind: defaultKind,
+		editable: isStored && !isComputed && !type.startsWith('AggregateFunction('),
+	};
+}
+
+const serverFactsSql: string = `
+select
+    toUnixTimestamp(now()) as now,
+    (select count() from system.databases where name = {database: String}) as databases,
+    (
+        select count()
+        from system.merge_tree_settings
+        where name in ('enable_block_number_column', 'enable_block_offset_column')
+    ) as rowIdSettings
+`;
+
+const dictionariesSql: string = `
+select
+    name,
+    loading_dependencies_table as dependencies
+from system.tables
+where database = {database: String} and startsWith(name, {prefix: String})
+`;
+
+const objectsSql: string = `
+select
+    name as table,
+    engine,
+    engine_full as engineFull
+from system.tables
+where database = {database: String} and startsWith(name, {prefix: String})
+`;
+
+const columnsSql: string = `
+select
+    name,
+    type,
+    default_kind as defaultKind
+from system.columns
+where database = {database: String} and table = {table: String}
+order by position
+`;
+
+const triggersSql: string = `
+select
+    database,
+    name,
+    arrayFilter(
+        (view, viewDatabase) -> viewDatabase = {database: String} and startsWith(view, {prefix: String}),
+        dependencies_table,
+        dependencies_database
+    ) as views
+from system.tables
+where notEmpty(views)
+`;

@@ -9,6 +9,8 @@ import {
 	type DatabaseInfoResult,
 } from '../app/actions';
 import type { ChFlowProviderProps } from '../app/components/ChFlow';
+import type { ChTable } from '../app/db/tables';
+import { closeSandbox, openSandbox } from '../app/sandbox/actions';
 import Home from '../app/page';
 
 jest.mock('../app/actions', () => ({
@@ -18,13 +20,25 @@ jest.mock('../app/actions', () => ({
 	getComparisonInfo: jest.fn(),
 }));
 
+jest.mock('../app/sandbox/actions', () => ({ openSandbox: jest.fn(), closeSandbox: jest.fn() }));
+
 jest.mock('../app/components/ChFlow', () => {
 	const { createPortal } = jest.requireActual<typeof import('react-dom')>('react-dom');
 
 	return {
 		__esModule: true,
-		default: ({ dbConfigName, summary, summarySlot, onLayoutReady }: ChFlowProviderProps) => (
+		default: ({
+			dbConfigName,
+			summary,
+			summarySlot,
+			sandboxSelection,
+			onSandboxOpen,
+			onLayoutReady,
+		}: ChFlowProviderProps) => (
 			<>
+				{Array.from(sandboxSelection?.roles.keys() ?? [], (name) => (
+					<button key={name} onClick={() => onSandboxOpen?.(name)}>{`open ${name}`}</button>
+				))}
 				<div data-testid="flow" onClick={() => onLayoutReady(dbConfigName!)}>
 					{dbConfigName ?? 'empty'}
 				</div>
@@ -170,6 +184,7 @@ describe('Home comparison', () => {
 			exportConfig: { format: 'PDF', padding: 20 },
 			canvasConfig: { snapToGrid: true, gridSize: 15, backgroundColor: '#e0e0dc', autoFitView: true },
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
+			sandboxEnabled: false,
 		});
 		jest.mocked(getDatabaseInfo).mockResolvedValue(success);
 		jest
@@ -325,6 +340,95 @@ describe('Home comparison', () => {
 	});
 });
 
+describe('Home sandbox', () => {
+	const object = (name: string, engine: string, createCommand: string, asSelect: string | null): ChTable => ({
+		database: 'flow',
+		name,
+		uuid: '',
+		engine,
+		engineFull: '',
+		createCommand,
+		asSelect,
+		hasOwnData: true,
+		hasStats: false,
+		partitionKey: '',
+		sortingKey: '',
+		primaryKey: '',
+		samplingKey: '',
+	});
+
+	const enable = (sandboxEnabled: boolean): void => {
+		jest.mocked(getAppSettings).mockResolvedValue({
+			exportConfig: { format: 'PDF', padding: 20 },
+			canvasConfig: { snapToGrid: true, gridSize: 15, backgroundColor: '#e0e0dc', autoFitView: true },
+			materializedViewsConfig: { renderMode: 'AS_SELECT' },
+			sandboxEnabled,
+		});
+	};
+
+	const click = async (name: string): Promise<void> => {
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name }));
+		});
+	};
+
+	beforeEach(() => {
+		enable(true);
+		jest.mocked(getAvailableDatabases).mockResolvedValue(['first', 'second']);
+		jest.mocked(getDatabaseInfo).mockResolvedValue({
+			ok: true,
+			info: {
+				...(success as Extract<DatabaseInfoResult, { ok: true }>).info,
+				tables: [
+					object('orders', 'MergeTree', 'CREATE TABLE flow.orders (id UInt64) ENGINE = MergeTree', null),
+					object(
+						'totals',
+						'View',
+						'CREATE VIEW flow.totals (id UInt64) AS SELECT id FROM flow.orders',
+						'SELECT id FROM flow.orders',
+					),
+				],
+			},
+		});
+		jest.mocked(openSandbox).mockResolvedValue({ ok: true, sandbox: { id: 'box', objects: [] } });
+		jest.mocked(closeSandbox).mockResolvedValue({ ok: true });
+	});
+
+	test('is not offered while it is off', async () => {
+		enable(false);
+		await renderHome();
+		await selectDatabase('first');
+
+		expect(screen.queryByRole('button', { name: /^open / })).toBeNull();
+	});
+
+	test('replaces the comparison button until it is closed', async () => {
+		await renderHome();
+		await selectDatabase('first');
+		await click('open flow.orders');
+
+		expect(openSandbox).toHaveBeenCalledWith('first', 'flow.orders');
+		expect(screen.getByText('Sandbox: orders')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Add to comparison' })).toBeNull();
+
+		await click('Close sandbox');
+
+		expect(closeSandbox).toHaveBeenCalledWith('box');
+		expect(screen.queryByText('Sandbox: orders')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Add to comparison' })).toBeTruthy();
+	});
+
+	test('closes when another database is loaded', async () => {
+		await renderHome();
+		await selectDatabase('first');
+		await click('open flow.totals');
+		await selectDatabase('second');
+
+		expect(closeSandbox).toHaveBeenCalledWith('box');
+		expect(screen.queryByText(/^Sandbox:/)).toBeNull();
+	});
+});
+
 describe('Home', () => {
 	beforeEach(() => {
 		jest.mocked(getAvailableDatabases).mockResolvedValue(['healthy', 'broken']);
@@ -332,6 +436,7 @@ describe('Home', () => {
 			exportConfig: { format: 'PDF', padding: 20 },
 			canvasConfig: { snapToGrid: true, gridSize: 15, backgroundColor: '#e0e0dc', autoFitView: true },
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
+			sandboxEnabled: false,
 		});
 		jest
 			.mocked(getDatabaseInfo)

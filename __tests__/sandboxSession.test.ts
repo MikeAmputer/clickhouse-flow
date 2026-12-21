@@ -1,0 +1,648 @@
+/**
+ * @jest-environment node
+ */
+jest.mock('../app/db', () => ({ createClient: jest.fn(), executeQuery: jest.fn() }));
+
+import crypto from 'crypto';
+import { text } from 'stream/consumers';
+import type { SandboxConfig } from '../app/config';
+import { createClient, executeQuery, type ClickHouseClient } from '../app/db';
+import { composeSandboxName, type SandboxKind } from '../app/sandbox/names';
+import type { SandboxPlan, SandboxStep } from '../app/sandbox/plan';
+import { describeSandboxError, SandboxGoneError, SandboxSession, type SandboxCopySource } from '../app/sandbox/session';
+
+const id = '1797781524_91ade9cf';
+const config: SandboxConfig = {
+	enabled: true,
+	connectionSettings: { url: 'http://localhost:8123', username: 'u', password: 'p' },
+	database: 'box',
+	lifetimeMinutes: 2,
+	clickhouseSettings: {},
+};
+
+type Stored = { table: string; engine: string; engineFull: string };
+type Responses = {
+	objects?: Stored[];
+	columns?: { name: string; type: string; defaultKind: string }[];
+	triggers?: { database: string; name: string; views: string[] }[];
+	dictionaries?: { name: string; dependencies: string[] }[];
+	expiry?: { now: number; expiresAt: number };
+};
+
+const command: jest.Mock = jest.fn();
+const insert: jest.Mock = jest.fn();
+const queryCells: jest.Mock = jest.fn();
+const exec: jest.Mock = jest.fn();
+
+const rowIdEngine = 'MergeTree ORDER BY id SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1';
+
+const stored = (
+	kind: SandboxKind,
+	original: string,
+	engine: string = 'MergeTree',
+	engineFull: string = rowIdEngine,
+): Stored => ({ table: composeSandboxName(id, kind, original), engine, engineFull });
+
+const marker: Stored = stored('marker', '');
+
+const respond = ({ objects = [marker], columns = [], triggers = [], dictionaries = [], expiry }: Responses): void => {
+	jest.mocked(executeQuery).mockImplementation(async (_, query): Promise<never[]> => {
+		const find = (): unknown[] => {
+			if (query.includes('rowIdSettings')) {
+				return [{ now: 1797781524, databases: 1, rowIdSettings: 2 }];
+			}
+
+			if (query.includes('expiresAt')) {
+				return [expiry];
+			}
+
+			if (query.includes('loading_dependencies_table')) {
+				return dictionaries;
+			}
+
+			if (query.includes('dependencies_table')) {
+				return triggers;
+			}
+
+			return query.includes('system.columns') ? columns : objects;
+		};
+
+		return find() as never[];
+	});
+};
+
+const statements = (): string[] =>
+	command.mock.calls
+		.map(([{ query }]: [{ query: string }]) => query)
+		.filter((query) => !query.startsWith('INSERT INTO') && !query.includes('expires_at'));
+
+const step = (kind: SandboxKind, object: string, overrides: Partial<SandboxStep> = {}): SandboxStep => {
+	const name = composeSandboxName(id, kind, object);
+
+	return { object, kind, name, statement: `CREATE ${kind} ${object}`, requires: [], ...overrides };
+};
+
+const session = (clickhouseSettings: SandboxConfig['clickhouseSettings'] = {}): SandboxSession =>
+	new SandboxSession({ ...config, clickhouseSettings });
+
+beforeEach(() => {
+	[command, insert, queryCells, exec].forEach((mock) => mock.mockReset());
+	command.mockResolvedValue(undefined);
+	insert.mockResolvedValue(undefined);
+	queryCells.mockResolvedValue([]);
+	jest.mocked(createClient).mockReturnValue({
+		command,
+		insert,
+		exec,
+		query: async ({ query }: { query: string }) => ({ json: () => queryCells(query) }),
+	} as unknown as ClickHouseClient);
+	jest.spyOn(crypto, 'randomBytes').mockReturnValue(Buffer.from('91ade9cf', 'hex') as never);
+	respond({});
+});
+
+afterEach(() => {
+	jest.restoreAllMocks();
+});
+
+describe('ClickHouse settings', () => {
+	const configured = { allow_suspicious_codecs: 1, async_insert: 1 };
+
+	test('from the config go with every statement, and win over those of ch-flow', async () => {
+		const table = stored('table', 'd.a');
+
+		respond({ objects: [marker, table], columns: [{ name: 'id', type: 'UInt64', defaultKind: '' }] });
+
+		const opened: SandboxSession = session(configured);
+
+		await opened.open(() => ({
+			steps: [step('table', 'd.a')],
+			problems: new Map(),
+			notes: new Map(),
+			warnings: new Set(),
+			engines: new Map(),
+		}));
+		await opened.insert(id, 'd.a', [{ id: '1' }]);
+
+		[...command.mock.calls, ...insert.mock.calls].forEach(([{ clickhouse_settings }]) => {
+			expect(clickhouse_settings).toMatchObject(configured);
+		});
+		expect(jest.mocked(createClient).mock.calls[0][1]?.clickhouse_settings).toMatchObject(configured);
+	});
+
+	test('that allow something are never added without the config', async () => {
+		await session().open(() => ({
+			steps: [step('table', 'd.a')],
+			problems: new Map(),
+			notes: new Map(),
+			warnings: new Set(),
+			engines: new Map(),
+		}));
+
+		expect(command.mock.calls[2][0].clickhouse_settings).toEqual({ flatten_nested: 0 });
+	});
+});
+
+describe('open', () => {
+	const open = (steps: SandboxStep[], plan: Partial<SandboxPlan> = {}): ReturnType<SandboxSession['open']> =>
+		session().open(() => ({
+			steps,
+			problems: new Map(),
+			notes: new Map(),
+			warnings: new Set(),
+			engines: new Map(),
+			...plan,
+		}));
+
+	const failOn = (text: string, message: string): void => {
+		command.mockImplementation(async ({ query }: { query: string }) => {
+			if (query.includes(text)) {
+				throw new Error(message);
+			}
+		});
+	};
+
+	test('marks the sandbox with its expiry before creating its objects', async () => {
+		const opened = await open([step('table', 'd.a')]);
+		const [createMarker, touch, createTable]: string[] = command.mock.calls.map(([{ query }]) => query);
+
+		expect(createMarker).toContain(`CREATE TABLE \`box\`.\`chflow_sandbox_${id}_marker_\``);
+		expect(touch).toContain('SELECT toUnixTimestamp(now()) + 120');
+		expect(createTable).toBe('CREATE table d.a');
+		expect(opened).toEqual({
+			id,
+			objects: [{ name: 'd.a', problem: null, note: null, isWarning: false, engine: null }],
+		});
+	});
+
+	test('a replaced object, and a Distributed table that only has a warning, carry a warning', async () => {
+		const { objects } = await open([step('table', 'd.q')], {
+			notes: new Map([
+				['d.q', 'Not the real behavior. Kafka'],
+				['d.all', 'Not the real behavior. Distributed'],
+			]),
+			warnings: new Set(['d.q', 'd.all']),
+			engines: new Map([
+				['d.q', 'MergeTree'],
+				['d.all', 'MergeTree'],
+			]),
+		});
+
+		expect(objects).toEqual([
+			{ name: 'd.q', problem: null, note: 'Not the real behavior. Kafka', isWarning: true, engine: 'MergeTree' },
+			{
+				name: 'd.all',
+				problem: null,
+				note: 'Not the real behavior. Distributed',
+				isWarning: true,
+				engine: 'MergeTree',
+			},
+		]);
+	});
+
+	test('an object that cannot be created stops only what needs it', async () => {
+		const table = step('table', 'd.a');
+		const view = step('view', 'd.v', { requires: [table.name] });
+
+		failOn('CREATE table d.a', 'Unknown data type');
+
+		const { objects } = await open([table, view, step('table', 'd.b')]);
+
+		expect(objects).toEqual([
+			{ name: 'd.a', problem: 'Unknown data type', note: null, isWarning: false, engine: null },
+			{ name: 'd.v', problem: 'It needs d.a, which was not created.', note: null, isWarning: false, engine: null },
+			{ name: 'd.b', problem: null, note: null, isWarning: false, engine: null },
+		]);
+		expect(statements()).not.toContain(view.statement);
+	});
+
+	test('a view that would feed itself is dropped, with a warning', async () => {
+		const table = step('table', 'd.a');
+		const view = step('view', 'd.mv', { writesTo: table.name });
+
+		respond({ triggers: [{ database: 'box', name: table.name, views: [view.name] }] });
+
+		const { objects } = await open([table, view]);
+
+		expect(statements().filter((query) => query.startsWith('DROP'))).toEqual([`DROP VIEW \`box\`.\`${view.name}\``]);
+		expect(objects[1]).toEqual({
+			name: 'd.mv',
+			problem:
+				'Not the real behavior. In the sandbox the rows this view writes into d.a would come back to it and be written again and again, so it is not created here.',
+			note: null,
+			isWarning: true,
+			engine: null,
+		});
+	});
+
+	test.each([
+		['a real table of another database', 'shop', 'orders'],
+		['a real table of the sandbox database', 'box', 'orders'],
+		['a table of another sandbox', 'box', 'chflow_sandbox_1_aaaaaaaa_table_d:a'],
+	])('the whole sandbox is dropped when %s triggers one of its views', async (_, database, name) => {
+		const view = step('view', 'd.mv');
+
+		respond({
+			objects: [marker, stored('view', 'd.mv', 'MaterializedView', '')],
+			triggers: [{ database, name, views: [view.name] }],
+		});
+
+		await expect(open([view])).rejects.toThrow(`${database}.${name} would have sent its real rows`);
+		expect(statements().slice(-2)).toEqual([
+			`DROP VIEW IF EXISTS \`box\`.\`${view.name}\``,
+			`DROP TABLE IF EXISTS \`box\`.\`${marker.table}\``,
+		]);
+	});
+
+	test('names the missing sandbox database', async () => {
+		jest.mocked(executeQuery).mockResolvedValue([{ now: 1, databases: 0, rowIdSettings: 2 }]);
+
+		await expect(open([])).rejects.toThrow('"box" does not exist');
+	});
+});
+
+describe('read', () => {
+	const columns = [
+		{ name: 'id', type: 'UInt64', defaultKind: '' },
+		{ name: 'up', type: 'String', defaultKind: 'ALIAS' },
+		{ name: 'st', type: 'AggregateFunction(count)', defaultKind: '' },
+		{ name: 'eph', type: 'String', defaultKind: 'EPHEMERAL' },
+		{ name: '_topic', type: 'String', defaultKind: 'MATERIALIZED' },
+	];
+
+	test('returns every row with an id that a delete can use', async () => {
+		respond({ objects: [marker, stored('table', 'd.a')], columns });
+		queryCells.mockResolvedValue([['1', 'A', '5', 'ᴺᵁᴸᴸ', 't', 'all/1/0']]);
+
+		const data = await session().read(id, 'd.a', false);
+
+		expect(queryCells.mock.calls[0][0]).toContain(
+			"SELECT `id`, `up`, finalizeAggregation(`st`), NULL, `_topic`, concat(_partition_id, '/'",
+		);
+		expect(data).toMatchObject({ rows: [['1', 'A', '5', null, 't']], rowIds: ['all/1/0'], canInsert: true });
+		expect(data.columns.map((column) => column.editable)).toEqual([true, false, false, true, true]);
+	});
+
+	test('merged rows are read with FINAL and cannot be deleted', async () => {
+		respond({ objects: [marker, stored('table', 'd.a', 'ReplacingMergeTree')], columns: columns.slice(0, 1) });
+		queryCells.mockResolvedValue([['1']]);
+
+		expect(await session().read(id, 'd.a', true)).toMatchObject({ rows: [['1']], rowIds: null, canMerge: true });
+		expect(queryCells.mock.calls[0][0]).toMatch(/ FINAL$/);
+	});
+
+	test('a plain view shows its rows, read-only', async () => {
+		const view = stored('view', 'd.v', 'View', '');
+
+		respond({ objects: [marker, view], columns: columns.slice(0, 1) });
+		queryCells.mockResolvedValue([['1']]);
+
+		const data = await session().read(id, 'd.v', false);
+
+		expect(queryCells.mock.calls[0][0]).toContain(view.table);
+		expect(data).toMatchObject({ rows: [['1']], rowIds: null, canInsert: false });
+		expect(data.columns[0].editable).toBe(false);
+	});
+
+	test('a dictionary shows the rows it holds, read-only', async () => {
+		const dictionary = stored('dictionary', 'd.dict', 'Dictionary', '');
+
+		respond({ objects: [marker, dictionary, stored('table', 'd.feed')], columns: columns.slice(0, 1) });
+		queryCells.mockResolvedValue([['1']]);
+
+		const data = await session().read(id, 'd.dict', false);
+
+		expect(queryCells.mock.calls[0][0]).toContain(dictionary.table);
+		expect(data).toMatchObject({ rows: [['1']], rowIds: null, canInsert: false });
+	});
+
+	test('a table with the Dictionary engine shows the rows of its dictionary, read-only', async () => {
+		respond({
+			objects: [marker, stored('table', 'd.dict_table', 'Dictionary', "Dictionary('box.dict')")],
+			columns: columns.slice(0, 1),
+		});
+
+		expect(await session().read(id, 'd.dict_table', false)).toMatchObject({ canInsert: false, rowIds: null });
+	});
+
+	test('a dictionary without its source in the sandbox shows the stand-in that you fill', async () => {
+		const source = stored('source', 'd.dict');
+
+		respond({ objects: [marker, stored('dictionary', 'd.dict', 'Dictionary', ''), source], columns });
+
+		expect((await session().read(id, 'd.dict', false)).canInsert).toBe(true);
+		expect(queryCells.mock.calls[0][0]).toContain(source.table);
+	});
+
+	test.each([
+		['Null', /keeps no rows/],
+		['Set', /cannot read/],
+	])('explains why a %s table shows nothing', async (engine, hint) => {
+		respond({ objects: [marker, stored('table', 'd.a', engine, engine)], columns: columns.slice(0, 1) });
+
+		expect((await session().read(id, 'd.a', false)).hint).toMatch(hint);
+		expect(queryCells).not.toHaveBeenCalled();
+	});
+
+	test('every use extends the lifetime', async () => {
+		respond({ objects: [marker, stored('table', 'd.a')], columns });
+		await session().read(id, 'd.a', false);
+
+		expect(command.mock.calls[0][0].query).toContain(`INSERT INTO \`box\`.\`${marker.table}\``);
+	});
+});
+
+describe('a sandbox that is gone', () => {
+	test.each([
+		['removed', id],
+		['never valid', "1_a'; DROP TABLE x"],
+	])('is reported when %s', async (_, usedId) => {
+		respond({ objects: [] });
+
+		await expect(session().read(usedId, 'd.a', false)).rejects.toBeInstanceOf(SandboxGoneError);
+		expect(command).not.toHaveBeenCalled();
+	});
+});
+
+describe('changes', () => {
+	const columns = [
+		{ name: 'id', type: 'UInt64', defaultKind: '' },
+		{ name: '_topic', type: 'String', defaultKind: 'MATERIALIZED' },
+		{ name: 'note', type: 'Nullable(String)', defaultKind: '' },
+		{ name: 'any', type: 'Dynamic', defaultKind: '' },
+	];
+
+	test('inserts all rows at once and leaves out blank columns and nulls they cannot take', async () => {
+		const table = stored('table', 'd.a');
+
+		respond({ objects: [marker, table], columns });
+		await session().insert(id, 'd.a', [{ id: '1' }, { id: null, _topic: 't' }, {}, { note: null, any: null }]);
+
+		expect(insert).toHaveBeenCalledTimes(1);
+		expect(insert.mock.calls[0][0]).toMatchObject({
+			table: `\`box\`.\`${table.table}\``,
+			values: [{ id: '1' }, { _topic: 't' }, {}, { note: 'ᴺᵁᴸᴸ' }],
+			columns: ['`id`', '`_topic`', '`note`', '`any`'],
+			clickhouse_settings: { async_insert: 0, input_format_null_as_default: 0, insert_allow_materialized_columns: 1 },
+		});
+	});
+
+	test('the word NULL is sent in a format that does not read it as null', async () => {
+		respond({
+			objects: [marker, stored('table', 'd.a')],
+			columns: [...columns, { name: 'place', type: 'Point', defaultKind: '' }],
+		});
+		await session().insert(id, 'd.a', [
+			{ id: '1', note: 'NULL', place: '(1,2)' },
+			{ note: null, any: 'a\tb\\c' },
+			{ id: '3', note: '' },
+		]);
+
+		const { values, format, clickhouse_settings } = insert.mock.calls[0][0];
+
+		expect(format).toBe('TabSeparated');
+		expect(await text(values)).toBe('1\tNULL\t(1,2)\t\n\t\\N\t\ta\\tb\\\\c\n3\t\\N\\N\t\t\n');
+		expect(clickhouse_settings).toMatchObject({ input_format_tsv_empty_as_default: 1 });
+	});
+
+	test('tells apart a failing view, which leaves the rows in the table, and rejected rows', async () => {
+		const message = `bad value: while pushing to view box.\`${composeSandboxName(id, 'view', 'd.mv')}\``;
+
+		respond({ objects: [marker, stored('table', 'd.a')], columns });
+		insert.mockRejectedValueOnce(new Error(message)).mockRejectedValueOnce(new Error('bad value'));
+
+		expect(await session().insert(id, 'd.a', [{ id: '1' }])).toBe('d.mv failed: bad value');
+		await expect(session().insert(id, 'd.a', [{ id: '1' }])).rejects.toThrow('bad value');
+	});
+
+	test('refuses unknown columns', async () => {
+		respond({ objects: [marker, stored('table', 'd.a')], columns });
+
+		await expect(session().insert(id, 'd.a', [{ 'x) SELECT 1 --': '1' }])).rejects.toThrow('has no column');
+		expect(insert).not.toHaveBeenCalled();
+	});
+
+	test('every change reloads the dictionaries, each after those it loads from', async () => {
+		const first = composeSandboxName(id, 'dictionary', 'd.first');
+		const second = composeSandboxName(id, 'dictionary', 'd.second');
+		const reloads = (): string[] => statements().filter((query) => query.startsWith('SYSTEM RELOAD'));
+
+		respond({
+			objects: [marker, stored('table', 'd.a')],
+			columns,
+			dictionaries: [
+				{ name: second, dependencies: [first] },
+				{ name: first, dependencies: [composeSandboxName(id, 'table', 'd.a')] },
+			],
+		});
+		await session().insert(id, 'd.a', [{ id: '1' }]);
+		await session().clear(id, ['d.a']);
+		await session().deleteRows(id, 'd.a', ['all/1/0']);
+
+		const listings: unknown[] = jest
+			.mocked(executeQuery)
+			.mock.calls.filter(([, query]) => query.includes('loading_dependencies_table'))
+			.map(([, , params]) => params);
+
+		expect(listings[0]).toEqual({ database: 'box', prefix: composeSandboxName(id, 'dictionary', '') });
+
+		expect(reloads()).toEqual(
+			Array.from({ length: 3 }, () => [
+				`SYSTEM RELOAD DICTIONARY \`box\`.\`${first}\``,
+				`SYSTEM RELOAD DICTIONARY \`box\`.\`${second}\``,
+			]).flat(),
+		);
+	});
+
+	test('rows of a dictionary without its source in the sandbox go to its stand-in', async () => {
+		const source = stored('source', 'd.dict');
+
+		respond({ objects: [marker, stored('dictionary', 'd.dict', 'Dictionary', ''), source], columns });
+		await session().insert(id, 'd.dict', [{ id: '1' }]);
+
+		expect(insert.mock.calls[0][0].table).toContain(source.table);
+	});
+
+	test('rows cannot be put into a dictionary that loads from a copied table', async () => {
+		respond({
+			objects: [marker, stored('dictionary', 'd.dict', 'Dictionary', ''), stored('table', 'd.feed')],
+			columns,
+		});
+
+		await expect(session().insert(id, 'd.dict', [{ id: '1' }])).rejects.toThrow('not part of this sandbox');
+		expect(insert).not.toHaveBeenCalled();
+	});
+
+	test('deletes exactly the selected rows', async () => {
+		const table = stored('table', 'd.a');
+
+		respond({ objects: [marker, table] });
+		await session().deleteRows(id, 'd.a', ['all/1/0', '20261201-1/3/7']);
+
+		expect(statements()).toEqual([
+			`DELETE FROM \`box\`.\`${table.table}\` WHERE (_partition_id, _block_number, _block_offset) IN (('all', 1, 0), ('20261201-1', 3, 7))`,
+		]);
+	});
+
+	test.each(["x') OR 1 = 1 --/1/1", 'all/1', 'all/1/0)'])('refuses the row id %s', async (rowId) => {
+		respond({ objects: [marker, stored('table', 'd.a')] });
+
+		await expect(session().deleteRows(id, 'd.a', [rowId])).rejects.toThrow('could not be identified');
+		expect(statements()).toEqual([]);
+	});
+
+	describe('copying real rows', () => {
+		const realRows = { name: 'stream of the real table' };
+		const readReal: jest.Mock = jest.fn();
+		const source = (limit: number | null): SandboxCopySource => ({
+			client: { exec: readReal } as unknown as ClickHouseClient,
+			table: { database: 'real', table: 'a' },
+			limit,
+		});
+
+		beforeEach(() => {
+			readReal.mockReset().mockResolvedValue({ stream: realRows });
+			exec.mockResolvedValue({ stream: { resume: jest.fn() } });
+			respond({
+				objects: [marker, stored('table', 'd.a')],
+				columns: [
+					{ name: 'id', type: 'UInt64', defaultKind: '' },
+					{ name: 'day', type: 'Date', defaultKind: 'MATERIALIZED' },
+					{ name: 'label', type: 'String', defaultKind: 'ALIAS' },
+					{ name: 'raw', type: 'String', defaultKind: 'EPHEMERAL' },
+				],
+			});
+		});
+
+		test('streams them, with the real values of calculated columns', async () => {
+			expect(await session().copyRows(id, 'd.a', source(100))).toBeNull();
+
+			const target = composeSandboxName(id, 'table', 'd.a');
+
+			expect(readReal.mock.calls).toEqual([[{ query: 'SELECT `id`, `day` FROM `real`.`a` LIMIT 100 FORMAT Native' }]]);
+			expect(exec.mock.calls).toEqual([
+				[
+					{
+						query: `INSERT INTO \`box\`.\`${target}\` (\`id\`, \`day\`) FORMAT Native`,
+						values: realRows,
+						clickhouse_settings: expect.objectContaining({ async_insert: 0, insert_allow_materialized_columns: 1 }),
+					},
+				],
+			]);
+		});
+
+		test('reads all of them without a limit', async () => {
+			await session().copyRows(id, 'd.a', source(null));
+
+			expect(readReal).toHaveBeenCalledWith({ query: 'SELECT `id`, `day` FROM `real`.`a` FORMAT Native' });
+		});
+
+		test('reads nothing for a table outside the sandbox', async () => {
+			await expect(session().copyRows(id, 'd.other', source(1))).rejects.toThrow('not part of this sandbox');
+			expect(readReal).not.toHaveBeenCalled();
+		});
+	});
+
+	test('rows of a view cannot be changed', async () => {
+		respond({ objects: [marker, stored('view', 'd.mv', 'MaterializedView', '')] });
+
+		await expect(session().insert(id, 'd.mv', [{ id: '1' }])).rejects.toThrow('not part of this sandbox');
+		await expect(session().deleteRows(id, 'd.mv', ['all/1/0'])).rejects.toThrow('not part of this sandbox');
+	});
+
+	test('clears stored rows, but nothing else', async () => {
+		const objects = [
+			marker,
+			stored('table', 'd.a'),
+			stored('table', 'd.null', 'Null', 'Null'),
+			stored('view', 'd.mv', 'MaterializedView', ''),
+			stored('table', 'd.b'),
+			stored('table', 'd.dict_table', 'Dictionary', "Dictionary('box.dict')"),
+		];
+
+		respond({ objects });
+		await session().clear(id, ['d.a', 'd.null', 'd.mv', 'd.dict_table']);
+
+		expect(statements()).toEqual([`TRUNCATE TABLE \`box\`.\`${objects[1].table}\``]);
+	});
+
+	test('waits for a refresh to end', async () => {
+		const view = stored('view', 'd.mv', 'MaterializedView', '');
+
+		respond({ objects: [marker, view] });
+		await session().refresh(id, 'd.mv');
+
+		expect(statements()).toEqual([
+			`SYSTEM REFRESH VIEW \`box\`.\`${view.table}\``,
+			`SYSTEM WAIT VIEW \`box\`.\`${view.table}\``,
+		]);
+	});
+});
+
+describe('cleanup', () => {
+	const objects: Stored[] = [
+		marker,
+		stored('source', 'd.dict'),
+		stored('dictionary', 'd.dict', 'Dictionary', ''),
+		stored('table', 'd.a'),
+		stored('view', 'd.mv', 'MaterializedView', ''),
+	];
+
+	test('drops views first and the marker last', async () => {
+		respond({ objects });
+		await session().drop(id);
+
+		expect(
+			statements().map((query) =>
+				query
+					.match(/^DROP (\w+) .*?_([a-z]+)_[^_]*`$/)
+					?.slice(1)
+					.join(' '),
+			),
+		).toEqual(['VIEW view', 'DICTIONARY dictionary', 'TABLE source', 'TABLE table', 'TABLE marker']);
+	});
+
+	test.each([
+		['was used recently', objects, { now: 100, expiresAt: 101 }, false],
+		['was not used for its lifetime', objects, { now: 102, expiresAt: 101 }, true],
+		['has no marker and is young', objects.slice(1), { now: 1797781524 + 60, expiresAt: 0 }, false],
+		['has no marker and is old', objects.slice(1), { now: 1797781524 + 121, expiresAt: 0 }, true],
+	])('the sweeper looks at a sandbox that %s', async (_, found, expiry, isDropped) => {
+		respond({ objects: found, expiry });
+		await session().sweep();
+
+		expect(statements().length > 0).toBe(isDropped);
+	});
+
+	test('the sweeper leaves tables alone that only look similar', async () => {
+		respond({ objects: [{ table: 'chflow_sandbox_notes', engine: 'MergeTree', engineFull: '' }] });
+		await session().sweep();
+
+		expect(command).not.toHaveBeenCalled();
+	});
+});
+
+describe('describeSandboxError', () => {
+	test('names the view that rejected the rows', () => {
+		const view = composeSandboxName(id, 'view', 'd.mv');
+		const message = `Cannot parse string 'x' as UInt8: while executing 'FUNCTION toUInt8(s)': while pushing to view box.\`${view}\`: While executing WaitForAsyncInsert.`;
+
+		expect(describeSandboxError({ code: '6', type: 'CANNOT_PARSE_TEXT', message })).toBe(
+			"d.mv failed: Cannot parse string 'x' as UInt8",
+		);
+	});
+
+	test('a missing right is named for the sandbox database, where it has to be granted', () => {
+		const view = composeSandboxName(id, 'view', 'd.my mv');
+		const message = `u: Not enough privileges. To execute this query, it's necessary to have the grant SYSTEM VIEWS ON box.\`${view}\`.`;
+
+		expect(describeSandboxError({ code: '497', type: 'ACCESS_DENIED', message })).toBe(
+			"Not enough privileges. To execute this query, it's necessary to have the grant SYSTEM VIEWS ON box.*.",
+		);
+	});
+
+	test('does not show connection details', () => {
+		expect(describeSandboxError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 10.0.0.1:8123' })).toBe(
+			'The database server refused the connection.',
+		);
+	});
+});

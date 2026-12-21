@@ -12,6 +12,7 @@ const handlers: MenuHandlers = {
 	fitView: jest.fn(),
 	toggleLock: jest.fn(),
 	exportDiagram: jest.fn(),
+	openSandbox: jest.fn(),
 };
 
 const base: MenuContext = {
@@ -22,6 +23,7 @@ const base: MenuContext = {
 	locked: false,
 	selectedIds: [],
 	statsTableIds: new Set(['db.a', 'db.b']),
+	sandboxTableIds: null,
 };
 
 function onTable(id: string): Partial<MenuContext> {
@@ -224,5 +226,28 @@ describe('flow context menu', () => {
 
 	test('actions are grouped so the menu can separate stats from export', () => {
 		expect(menu({ ...onTable('db.a'), ...selected('db.a') }).map((item) => item.group)).toEqual(['stats', 'export']);
+	});
+});
+
+describe('open in sandbox', () => {
+	const sandboxTableIds: ReadonlySet<string> = new Set(['db.a']);
+
+	test('is hidden without a sandbox, on the canvas and on stats', () => {
+		[menu(onTable('db.a')), menu({ sandboxTableIds }), menu({ ...onStats('db.a'), sandboxTableIds })].forEach(
+			(items) => {
+				expect(items.some((item) => item.label === 'Open in sandbox')).toBe(false);
+			},
+		);
+	});
+
+	test('is enabled only on qualified tables', () => {
+		expect(find(menu({ ...onTable('db.a'), sandboxTableIds }), 'Open in sandbox').enabled).toBe(true);
+		expect(find(menu({ ...onTable('db.b'), sandboxTableIds }), 'Open in sandbox').enabled).toBe(false);
+	});
+
+	test('opens the clicked table', () => {
+		find(menu({ ...onTable('db.a'), sandboxTableIds }), 'Open in sandbox').run();
+
+		expect(handlers.openSandbox).toHaveBeenCalledWith('db.a');
 	});
 });

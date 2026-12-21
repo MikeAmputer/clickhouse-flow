@@ -73,7 +73,7 @@ function splitNestedType(type: string): NestedParts | null {
 	return { opening, fields: splitFields(type.slice(opening.length, -closing.length)), closing };
 }
 
-function splitFields(text: string): string[] {
+export function splitFields(text: string): string[] {
 	const result: string[] = [];
 	let depth: number = 0;
 	let start: number = 0;

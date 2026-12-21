@@ -1,3 +1,4 @@
+import { sandboxPrefix } from '@/app/sandbox/names';
 import { ClickHouseClient, executeQuery } from '.';
 
 export type ChColumn = {
@@ -11,7 +12,7 @@ export type ChColumn = {
 };
 
 export const getColumns = async (client: ClickHouseClient, databases: string[]): Promise<ChColumn[]> => {
-	const params = { databases: databases };
+	const params = { databases: databases, sandboxPrefix };
 
 	const tables = await executeQuery<ChColumn>(client, getColumnsSql, params);
 
@@ -28,5 +29,5 @@ select
     default_kind as defaultKind,
     default_expression as defaultExpression
 from system.columns
-where database in {databases: Array(String)}
+where database in {databases: Array(String)} and not startsWith(table, {sandboxPrefix: String})
 `;

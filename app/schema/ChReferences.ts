@@ -15,6 +15,12 @@ export type SourceQuery = {
 	database: string;
 };
 
+export type SourceParameter = {
+	name: string;
+	value: string;
+	text: string;
+};
+
 const distributedRegex = /^Distributed\s*\(\s*'(?:[^'\\]|\\.)*'\s*,\s*'((?:[^'\\]|\\.)*)'\s*,\s*'((?:[^'\\]|\\.)*)'/;
 const distributedClusterRegex = /^Distributed\s*\(\s*'((?:[^'\\]|\\.)*)'/;
 const loopbackHostRegex = /^(?:localhost|127(?:\.\d+){3}|::1)$/i;
@@ -69,6 +75,29 @@ export function findDictionarySourceQuery(table: ChTable): SourceQuery | null {
 	return query ? { query, database: parameters?.get('DB') || table.database } : null;
 }
 
+export function listClickHouseSourceParameters(table: ChTable): SourceParameter[] | null {
+	const source = blankQuoted(table.createCommand).match(clickHouseSourceRegex);
+
+	if (!source) {
+		return null;
+	}
+
+	const parameters: SourceParameter[] = [];
+	sourceParameterRegex.lastIndex = (source.index as number) + source[0].length;
+
+	let parameter: RegExpExecArray | null = sourceParameterRegex.exec(table.createCommand);
+
+	while (parameter) {
+		const name: string = parameter[1].toUpperCase();
+		const value: string = parameter[2];
+
+		parameters.push({ name, value: value.startsWith("'") ? unquoteToken(value) : value, text: `${name} ${value}` });
+		parameter = sourceParameterRegex.exec(table.createCommand);
+	}
+
+	return parameters;
+}
+
 function findClickHouseSourceTable(table: ChTable): string | null {
 	const parameters = parseClickHouseSource(table);
 	const name: string | undefined = parameters?.get('TABLE');
@@ -77,24 +106,9 @@ function findClickHouseSourceTable(table: ChTable): string | null {
 }
 
 function parseClickHouseSource(table: ChTable): Map<string, string> | null {
-	const source = blankQuoted(table.createCommand).match(clickHouseSourceRegex);
+	const parameters: SourceParameter[] | null = listClickHouseSourceParameters(table);
 
-	if (!source) {
-		return null;
-	}
-
-	const parameters: Map<string, string> = new Map();
-	sourceParameterRegex.lastIndex = (source.index as number) + source[0].length;
-
-	let parameter: RegExpExecArray | null = sourceParameterRegex.exec(table.createCommand);
-
-	while (parameter) {
-		const value = parameter[2];
-		parameters.set(parameter[1].toUpperCase(), value.startsWith("'") ? unquoteToken(value) : value);
-		parameter = sourceParameterRegex.exec(table.createCommand);
-	}
-
-	return parameters;
+	return parameters && new Map(parameters.map(({ name, value }): [string, string] => [name, value]));
 }
 
 function qualify(name: string, database: string): string {

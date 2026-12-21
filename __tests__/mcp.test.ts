@@ -1737,6 +1737,21 @@ describe('display settings', () => {
 
 		expect(await snapshot()).toEqual(baseline);
 	});
+
+	test('an enabled sandbox does not change any result', async () => {
+		jest.mocked(getConfig).mockReturnValue({
+			mcpConfig: { enabled: true },
+			sandboxConfig: {
+				enabled: true,
+				connectionSettings: { url: 'http://sandbox:8123', username: 'u', password: 'p' },
+				database: 'flow',
+				lifetimeMinutes: 120,
+				clickhouseSettings: {},
+			},
+		} as ConfigFile);
+
+		expect(await snapshot()).toEqual(baseline);
+	});
 });
 
 describe('walk', () => {

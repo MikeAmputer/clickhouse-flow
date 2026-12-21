@@ -9,6 +9,7 @@ const handlers: MenuHandlers = {
 	fitView: jest.fn(),
 	toggleLock: jest.fn(),
 	exportDiagram: jest.fn(),
+	openSandbox: jest.fn(),
 };
 const onClose: jest.Mock = jest.fn();
 
@@ -23,6 +24,7 @@ const background: ContextMenuState = {
 		locked: false,
 		selectedIds: ['db.a'],
 		statsTableIds: new Set(['db.a']),
+		sandboxTableIds: null,
 	},
 };
 
@@ -37,6 +39,7 @@ const table: ContextMenuState = {
 		locked: false,
 		selectedIds: ['db.a', 'db.b'],
 		statsTableIds: new Set(['db.a']),
+		sandboxTableIds: null,
 	},
 };
 

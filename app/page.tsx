@@ -14,6 +14,8 @@ import { ChModel } from './schema/ChModel';
 import { suppressNativeContextMenu } from './utils/contextMenu';
 import { toTableProps } from './utils/tableProps';
 import { buildComparisonFlow, type ComparisonFlowResult } from './utils/comparison';
+import { selectSandboxObjects } from './sandbox/selection';
+import { useSandbox } from './sandbox/useSandbox';
 
 import {
 	getDatabaseInfo,
@@ -56,6 +58,7 @@ export default function Home() {
 	const latestRequest = useRef<number>(0);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [laidOutDb, setLaidOutDb] = useState<string | null>(null);
+	const { sandbox, open: openSandbox, select: selectInSandbox, close: closeSandbox } = useSandbox();
 
 	const isLoading: boolean =
 		request !== null || (flowProps.dbConfigName !== null && flowProps.dbConfigName !== laidOutDb);
@@ -133,6 +136,9 @@ export default function Home() {
 				distributedTransitions: model.getDistributedTransitions(),
 				dashJoins: dbInfo.joinEdgeStyle === 'DASHED',
 				distributedEdgeStyle: dbInfo.distributedEdgeStyle,
+				sandboxSelection: settings.sandboxEnabled
+					? selectSandboxObjects(new ChModel(dbInfo.tables, dbInfo.columns, true))
+					: null,
 				appSettings: settings,
 				dbConfigName,
 			},
@@ -196,6 +202,7 @@ export default function Home() {
 			}
 
 			setLoadError(null);
+			closeSandbox();
 			setFlowProps(result.flowProps);
 			setShown(source);
 			setCurrentDb(JSON.stringify(source));
@@ -254,7 +261,7 @@ export default function Home() {
 							callback={onBaseSelect}
 						/>
 
-						{comparing && (
+						{comparing && !sandbox && (
 							<>
 								<ToolbarButton label="Flip databases" disabled={!targetDb} onClick={flipComparison}>
 									<SwapHorizIcon />
@@ -268,7 +275,7 @@ export default function Home() {
 							</>
 						)}
 
-						{shown !== null && databases.length > 1 && (
+						{shown !== null && databases.length > 1 && !sandbox && (
 							<ToolbarButton
 								key={comparing ? 'cancel' : 'add'}
 								label={comparing ? 'Cancel comparison' : 'Add to comparison'}
@@ -276,6 +283,28 @@ export default function Home() {
 							>
 								{comparing ? <CloseIcon /> : <DifferenceOutlinedIcon />}
 							</ToolbarButton>
+						)}
+
+						{sandbox && (
+							<>
+								<span
+									style={{
+										display: 'flex',
+										alignItems: 'center',
+										height: 30,
+										padding: '0 10px',
+										borderRadius: 4,
+										backgroundColor: '#383838',
+										color: '#fff',
+										fontSize: 14,
+									}}
+								>
+									Sandbox: {findPresentationName(flowProps.tableNodes, sandbox.start)}
+								</span>
+								<ToolbarButton label="Close sandbox" onClick={closeSandbox}>
+									<CloseIcon />
+								</ToolbarButton>
+							</>
 						)}
 
 						{comparing && shown?.target && !request && <div ref={setSummarySlot} style={{ display: 'contents' }} />}
@@ -291,13 +320,29 @@ export default function Home() {
 						</Alert>
 					)}
 
-					<ChFlowProvider key={currentDb} {...flowProps} summarySlot={summarySlot} onLayoutReady={setLaidOutDb} />
+					<ChFlowProvider
+						key={currentDb}
+						{...flowProps}
+						summarySlot={summarySlot}
+						sandbox={sandbox}
+						onSandboxOpen={(start, selected) => {
+							if (flowProps.dbConfigName) {
+								openSandbox(flowProps.dbConfigName, start, selected);
+							}
+						}}
+						onSandboxSelect={selectInSandbox}
+						onLayoutReady={setLaidOutDb}
+					/>
 
 					{isLoading && <LoadingOverlay backgroundColor={appSettings.canvasConfig.backgroundColor} />}
 				</>
 			)}
 		</div>
 	);
+}
+
+function findPresentationName(tableNodes: ChTableNodeProps[], fullName: string): string {
+	return tableNodes.find((node) => node.table.fullName === fullName)?.table.presentationName ?? fullName;
 }
 
 function trimNamePrefix(input: string, prefix: string): string {

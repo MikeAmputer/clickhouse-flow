@@ -58,5 +58,17 @@
   },
   "mcpConfig": {
     "enabled": true
+  },
+  "sandboxConfig": {
+    "enabled": true,
+    "connectionSettings": {
+      "url": "http://localhost:44123",
+      "username": "developer",
+      "password": "developer"
+    },
+    "database": "flow_sandbox",
+    "clickhouseSettings": {
+      "allow_suspicious_low_cardinality_types": 1
+    }
   }
 }

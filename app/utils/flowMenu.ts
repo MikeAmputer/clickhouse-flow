@@ -5,6 +5,7 @@ import FitScreenIcon from '@mui/icons-material/FitScreen';
 import LockIcon from '@mui/icons-material/Lock';
 import PrintIcon from '@mui/icons-material/Print';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import ScienceOutlinedIcon from '@mui/icons-material/ScienceOutlined';
 
 export type ExportFormat = 'PDF' | 'SVG';
 
@@ -18,6 +19,7 @@ export type MenuContext = {
 	locked: boolean;
 	selectedIds: readonly string[];
 	statsTableIds: ReadonlySet<string>;
+	sandboxTableIds: ReadonlySet<string> | null;
 };
 
 export type MenuHandlers = {
@@ -26,6 +28,7 @@ export type MenuHandlers = {
 	fitView: () => void;
 	toggleLock: () => void;
 	exportDiagram: (format: ExportFormat, nodeIds?: string[]) => void;
+	openSandbox: (tableId: string) => void;
 };
 
 export type MenuChoice = {
@@ -137,6 +140,19 @@ export const flowMenuActions: MenuAction[] = [
 		label: () => 'Export selected as',
 		visibleWhen: selectionIsTarget,
 		choices: exportChoices((context) => [...context.selectedIds]),
+	},
+	{
+		id: 'open-sandbox',
+		group: 'sandbox',
+		icon: ScienceOutlinedIcon,
+		label: () => 'Open in sandbox',
+		visibleWhen: (context) => context.tableId != null && context.sandboxTableIds != null,
+		enabledWhen: (context) => context.tableId != null && context.sandboxTableIds?.has(context.tableId) === true,
+		run: (context, handlers) => {
+			if (context.tableId != null) {
+				handlers.openSandbox(context.tableId);
+			}
+		},
 	},
 	{
 		id: 'fit-view',

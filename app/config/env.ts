@@ -35,5 +35,15 @@ export const ENV = parseEnv(process.env, {
 	CHF_MCP_ENABLED: z.coerce.boolean().optional(),
 	CHF_MCP_TOKEN: z.string().optional(),
 
+	CHF_SANDBOX_ENABLED: z.coerce.boolean().optional(),
+	CHF_SANDBOX_DB_URL: z.string().nonempty().optional(),
+	CHF_SANDBOX_DB_USERNAME: z.string().nonempty().optional(),
+	CHF_SANDBOX_DB_PASSWORD: z.string().optional(),
+	CHF_SANDBOX_DB_NAME: z.string().nonempty().optional(),
+	CHF_SANDBOX_DB_TLS_CERT_PATH: z.string().optional(),
+	CHF_SANDBOX_DB_TLS_KEY_PATH: z.string().optional(),
+	CHF_SANDBOX_LIFETIME_MINUTES: z.coerce.number().positive().optional(),
+	CHF_SANDBOX_CLICKHOUSE_SETTINGS: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+
 	NODE_ENV: z.enum(['development', 'production', 'test']),
 });
