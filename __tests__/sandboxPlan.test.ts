@@ -130,6 +130,66 @@ describe('tables', () => {
 		);
 	});
 
+	describe('virtual columns', () => {
+		const kafka: ChTable = table('q', "Kafka('h', 't', 'g', 'f')");
+
+		const virtualColumnsOf = (result: SandboxPlan, name: string): string[] =>
+			Array.from(statementOf(result, 'table', name)?.matchAll(/`(\w+)` \S+ MATERIALIZED/g) ?? [], (match) => match[1]);
+
+		test.each(["PostgreSQL('h', 'd', 't', 'u', 'p')", "URL('http://h/x', 'CSV')", "Distributed('c', 'other', 'x')"])(
+			'of a queue are not added to %s that the same view reads',
+			(engine) => {
+				const query = 'SELECT q.id AS id, _timestamp FROM d.q AS q JOIN d.ext AS e ON q.id = e.id';
+				const result = plan([kafka, table('ext', engine), table('out'), matView('mv', 'd.out', query)], 'q');
+
+				expect(virtualColumnsOf(result, 'q')).toEqual(['_timestamp']);
+				expect(virtualColumnsOf(result, 'ext')).toEqual([]);
+				expect(result.notes.get('d.ext')).not.toContain('hold default values');
+			},
+		);
+
+		test('are not added for a column of the same name in another table', () => {
+			const result = plan(
+				[
+					kafka,
+					table('out', undefined, '`id` UInt64, `_timestamp` DateTime'),
+					table('last'),
+					matView('fill', 'd.out', 'SELECT id FROM d.q'),
+					matView('filter', 'd.last', 'SELECT id FROM d.out WHERE _timestamp > 0'),
+				],
+				'q',
+			);
+
+			expect(virtualColumnsOf(result, 'q')).toEqual([]);
+		});
+
+		test('are added when a view reads them through a Distributed table', () => {
+			const result = plan(
+				[
+					table('files', "S3('http://h/x', 'CSV')"),
+					table('all', "Distributed('c', 'd', 'files')"),
+					view('v', 'SELECT id, _path FROM d.all'),
+				],
+				'files',
+			);
+
+			expect(virtualColumnsOf(result, 'files')).toEqual(['_path']);
+		});
+
+		test('have the type that their engine gives them', () => {
+			const result = plan(
+				[
+					table('q', 'RabbitMQ SETTINGS x = 1'),
+					table('out'),
+					matView('mv', 'd.out', 'SELECT _timestamp AS id FROM d.q'),
+				],
+				'q',
+			);
+
+			expect(statementOf(result, 'table', 'q')).toContain('`_timestamp` UInt64 MATERIALIZED');
+		});
+	});
+
 	test('a column default that uses a dictionary is created after it', () => {
 		const result = plan(
 			[

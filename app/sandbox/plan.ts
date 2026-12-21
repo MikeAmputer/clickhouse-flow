@@ -71,7 +71,7 @@ type PlanContext = {
 	selection: SandboxSelection;
 	renames: ReadonlyMap<string, QualifiedName>;
 	columnNames: ReadonlySet<string>;
-	queries: readonly string[];
+	queries: ReadonlyMap<string, string>;
 	plan: SandboxPlan;
 };
 
@@ -101,28 +101,51 @@ const rowIdSettings: Readonly<Record<string, string>> = {
 	enable_block_offset_column: '1',
 };
 
-const virtualColumnTypes: Readonly<Record<string, string>> = {
-	_topic: 'LowCardinality(String)',
-	_key: 'String',
-	_offset: 'UInt64',
-	_partition: 'UInt64',
-	_timestamp: 'Nullable(DateTime)',
-	_timestamp_ms: 'Nullable(DateTime64(3))',
-	'_headers.name': 'Array(String)',
-	'_headers.value': 'Array(String)',
-	_raw_message: 'String',
-	_error: 'String',
+const queueVirtualColumns: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+	Kafka: {
+		_topic: 'LowCardinality(String)',
+		_key: 'String',
+		_offset: 'UInt64',
+		_partition: 'UInt64',
+		_timestamp: 'Nullable(DateTime)',
+		_timestamp_ms: 'Nullable(DateTime64(3))',
+		'_headers.name': 'Array(String)',
+		'_headers.value': 'Array(String)',
+		_raw_message: 'String',
+		_error: 'String',
+	},
+	RabbitMQ: {
+		_exchange_name: 'String',
+		_channel_id: 'String',
+		_delivery_tag: 'UInt64',
+		_redelivered: 'UInt8',
+		_message_id: 'String',
+		_timestamp: 'UInt64',
+		_raw_message: 'Nullable(String)',
+		_error: 'Nullable(String)',
+	},
+	NATS: {
+		_subject: 'String',
+		_raw_message: 'Nullable(String)',
+		_error: 'Nullable(String)',
+	},
+	FileLog: {
+		_filename: 'LowCardinality(String)',
+		_offset: 'UInt64',
+		_raw_record: 'Nullable(String)',
+		_error: 'Nullable(String)',
+	},
+};
+
+const fileVirtualColumns: Readonly<Record<string, string>> = {
 	_path: 'LowCardinality(String)',
 	_file: 'LowCardinality(String)',
 	_size: 'Nullable(UInt64)',
 	_time: 'Nullable(DateTime)',
-	_exchange_name: 'String',
-	_channel_id: 'String',
-	_delivery_tag: 'UInt64',
-	_redelivered: 'UInt8',
-	_message_id: 'String',
-	_subject: 'String',
 };
+
+const fileEngineRegex =
+	/^(?:File|URL|S3|GCS|OSS|COSN|AzureBlobStorage|HDFS|Hive|Hudi|\w+Queue|(?:Iceberg|DeltaLake|Paimon)\w*)$/;
 
 const enginesWithOwnBehaviour: ReadonlySet<string> = new Set(['Null', 'Set', 'Join']);
 
@@ -184,7 +207,7 @@ export function planSandbox(
 		selection,
 		renames: composeRenames(selection, lineage, target),
 		columnNames: new Set(entries.flatMap((entry) => entry.columns.map((column) => column.name))),
-		queries: entries.flatMap((entry) => entry.table.asSelect ?? []),
+		queries: new Map(entries.map((entry): [string, string] => [entry.fullName, entry.table.asSelect ?? ''])),
 		plan: { steps: [], problems: new Map(), notes: new Map(), warnings: new Set(), engines: new Map() },
 	};
 
@@ -274,7 +297,7 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	const { table, fullName } = entry;
 	const declared: string = extractColumnList(table.createCommand) ?? composeColumns(entry.columns);
 	const renamed: RenamedSql = rename(declared, table.database, context);
-	const virtualColumns: VirtualColumn[] = role === 'stand-in' ? findVirtualColumns(entry, context.queries) : [];
+	const virtualColumns: VirtualColumn[] = role === 'stand-in' ? findVirtualColumns(entry, context) : [];
 	const columns: string = [renamed.sql, ...virtualColumns.map((column) => column.definition)].join(', ');
 	const dictionary: QualifiedName | null = findReadDictionary(entry, context);
 	const engine: string = dictionary
@@ -703,11 +726,17 @@ function composeColumns(columns: readonly ChColumn[]): string {
 		.join(', ');
 }
 
-function findVirtualColumns(entry: TableEntry, queries: readonly string[]): VirtualColumn[] {
+function findVirtualColumns(entry: TableEntry, { selection, queries }: PlanContext): VirtualColumn[] {
+	const { engine } = entry.table;
 	const declared: Set<string> = new Set(entry.columns.map((column) => column.name));
+	const readers: string[] = selection.links
+		.filter((link) => link.source === entry.fullName)
+		.map((link) => queries.get(link.target) ?? '');
+	const types: Readonly<Record<string, string>> =
+		queueVirtualColumns[engine] ?? (fileEngineRegex.test(engine) ? fileVirtualColumns : {});
 
-	return Object.entries(virtualColumnTypes)
-		.filter(([name]) => !declared.has(name) && queries.some((query) => mentionsName(query, name)))
+	return Object.entries(types)
+		.filter(([name]) => !declared.has(name) && readers.some((query) => mentionsName(query, name)))
 		.map(([name, type]) => ({
 			name,
 			definition: `${quoteIdentifier(name)} ${type} MATERIALIZED defaultValueOfTypeName(${quoteString(type)})`,
