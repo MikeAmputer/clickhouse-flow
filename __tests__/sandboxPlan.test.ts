@@ -134,7 +134,10 @@ describe('tables', () => {
 		const kafka: ChTable = table('q', "Kafka('h', 't', 'g', 'f')");
 
 		const virtualColumnsOf = (result: SandboxPlan, name: string): string[] =>
-			Array.from(statementOf(result, 'table', name)?.matchAll(/`(\w+)` \S+ MATERIALIZED/g) ?? [], (match) => match[1]);
+			Array.from(
+				statementOf(result, 'table', name)?.matchAll(/`(\w+)` [^`]+ MATERIALIZED/g) ?? [],
+				(match) => match[1],
+			);
 
 		test.each(["PostgreSQL('h', 'd', 't', 'u', 'p')", "URL('http://h/x', 'CSV')", "Distributed('c', 'other', 'x')"])(
 			'of a queue are not added to %s that the same view reads',
@@ -174,6 +177,15 @@ describe('tables', () => {
 			);
 
 			expect(virtualColumnsOf(result, 'files')).toEqual(['_path']);
+		});
+
+		test.each([
+			["URL('http://h/x', 'CSV')", ['_path', '_etag', '_headers']],
+			["S3('http://h/x', 'CSV')", ['_path', '_etag']],
+		])('of %s are the ones that it has', (engine, expected) => {
+			const result = plan([table('t', engine), view('v', 'SELECT id, _path, _etag, _headers, _topic FROM d.t')], 't');
+
+			expect(virtualColumnsOf(result, 't')).toEqual(expected);
 		});
 
 		test('have the type that their engine gives them', () => {

@@ -101,7 +101,17 @@ const rowIdSettings: Readonly<Record<string, string>> = {
 	enable_block_offset_column: '1',
 };
 
-const queueVirtualColumns: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+const fileVirtualColumns: Readonly<Record<string, string>> = {
+	_path: 'LowCardinality(String)',
+	_file: 'LowCardinality(String)',
+	_size: 'Nullable(UInt64)',
+	_time: 'Nullable(DateTime)',
+	_etag: 'LowCardinality(String)',
+	_tags: 'Map(String, String)',
+	_row_number: 'Nullable(Int64)',
+};
+
+const engineVirtualColumns: Readonly<Record<string, Readonly<Record<string, string>>>> = {
 	Kafka: {
 		_topic: 'LowCardinality(String)',
 		_key: 'String',
@@ -135,17 +145,14 @@ const queueVirtualColumns: Readonly<Record<string, Readonly<Record<string, strin
 		_raw_record: 'Nullable(String)',
 		_error: 'Nullable(String)',
 	},
-};
-
-const fileVirtualColumns: Readonly<Record<string, string>> = {
-	_path: 'LowCardinality(String)',
-	_file: 'LowCardinality(String)',
-	_size: 'Nullable(UInt64)',
-	_time: 'Nullable(DateTime)',
+	URL: {
+		...fileVirtualColumns,
+		_headers: 'Map(LowCardinality(String), LowCardinality(String))',
+	},
 };
 
 const fileEngineRegex =
-	/^(?:File|URL|S3|GCS|OSS|COSN|AzureBlobStorage|HDFS|Hive|Hudi|\w+Queue|(?:Iceberg|DeltaLake|Paimon)\w*)$/;
+	/^(?:File|S3|GCS|OSS|COSN|AzureBlobStorage|HDFS|Hive|Hudi|\w+Queue|(?:Iceberg|DeltaLake|Paimon)\w*)$/;
 
 const enginesWithOwnBehaviour: ReadonlySet<string> = new Set(['Null', 'Set', 'Join']);
 
@@ -733,7 +740,7 @@ function findVirtualColumns(entry: TableEntry, { selection, queries }: PlanConte
 		.filter((link) => link.source === entry.fullName)
 		.map((link) => queries.get(link.target) ?? '');
 	const types: Readonly<Record<string, string>> =
-		queueVirtualColumns[engine] ?? (fileEngineRegex.test(engine) ? fileVirtualColumns : {});
+		engineVirtualColumns[engine] ?? (fileEngineRegex.test(engine) ? fileVirtualColumns : {});
 
 	return Object.entries(types)
 		.filter(([name]) => !declared.has(name) && readers.some((query) => mentionsName(query, name)))
