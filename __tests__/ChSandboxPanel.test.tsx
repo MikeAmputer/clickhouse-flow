@@ -111,9 +111,10 @@ type HarnessProps = {
 	id?: string | null;
 	error?: string | null;
 	objects?: SandboxObject[];
+	allowsRealData?: boolean;
 };
 
-const Harness: React.FC<HarnessProps> = ({ start, id = 'box', error = null, objects = [] }) => {
+const Harness: React.FC<HarnessProps> = ({ start, id = 'box', error = null, objects = [], allowsRealData = true }) => {
 	const [selected, setSelected] = useState<string>(start);
 	const sandbox: ActiveSandbox = {
 		start,
@@ -130,6 +131,7 @@ const Harness: React.FC<HarnessProps> = ({ start, id = 'box', error = null, obje
 			))}
 			<ChSandboxPanel
 				configName="shown"
+				allowsRealData={allowsRealData}
 				sandbox={sandbox}
 				selection={selection}
 				tables={tables}
@@ -835,6 +837,18 @@ describe('real rows', () => {
 
 		expect((await screen.findByRole('tooltip')).textContent).toMatch(
 			/^Copy real rows into the tables and dictionaries/,
+		);
+	});
+
+	test('cannot be copied when the config does not allow it, and the button says so', async () => {
+		await show({ start: 'd.source', allowsRealData: false });
+
+		expect(button('Copy from real').hasAttribute('disabled')).toBe(true);
+
+		fireEvent.mouseOver(button('Copy from real').parentElement as HTMLElement);
+
+		expect((await screen.findByRole('tooltip')).textContent).toBe(
+			'Copying real rows is turned off in the ch-flow config.',
 		);
 	});
 

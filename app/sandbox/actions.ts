@@ -101,7 +101,11 @@ export async function copySandboxRows(
 	tables: string[],
 	limit: number | null,
 ): Promise<CopySandboxResult> {
-	const outcome = await runInSandbox(`copy rows into the sandbox "${id}"`, async (session) => {
+	const outcome = await runInSandbox(`copy rows into the sandbox "${id}"`, async (session, { allowRealData }) => {
+		if (!allowRealData) {
+			throw new Error('Copying real rows is turned off in the ch-flow config.');
+		}
+
 		const { connectionSettings, targetDatabases } = findDatabaseConfig(configName);
 
 		if (limit !== null && !(Number.isInteger(limit) && limit > 0)) {

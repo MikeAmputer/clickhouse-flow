@@ -47,6 +47,7 @@ export type ChSandboxTableProps = {
 	table: string;
 	engine: string;
 	copyEngine: string;
+	allowsRealData: boolean;
 	role: SandboxRole;
 	selection: SandboxSelection;
 	height: number;
@@ -80,6 +81,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		table,
 		engine,
 		copyEngine,
+		allowsRealData,
 		role,
 		selection,
 		drafts,
@@ -333,7 +335,13 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 							hint="Add rows with fake values"
 							onClick={() => setDialog('generate')}
 						/>
-						<PanelMenu label="Copy from real" icon={DownloadIcon} disabled={isBusy} choices={copyChoices} />
+						<PanelMenu
+							label="Copy from real"
+							icon={DownloadIcon}
+							disabled={isBusy || !allowsRealData}
+							hint={allowsRealData ? undefined : 'Copying real rows is turned off in the ch-flow config.'}
+							choices={copyChoices}
+						/>
 						<PanelSeparator />
 					</>
 				)}

@@ -820,6 +820,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 						{sandbox && sandboxSelection && dbConfigName && (
 							<ChSandboxPanel
 								configName={dbConfigName}
+								allowsRealData={appSettings.sandboxAllowsRealData}
 								sandbox={sandbox}
 								selection={sandboxSelection}
 								tables={tablesByName}

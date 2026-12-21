@@ -55,13 +55,14 @@ const session = {
 	sweep: jest.fn(),
 };
 
-const enable = (enabled: boolean): void => {
+const enable = (enabled: boolean, allowRealData: boolean = true): void => {
 	jest.mocked(getConfig).mockReturnValue({
 		sandboxConfig: {
 			enabled,
 			connectionSettings: { url: 'http://secret-host:8123', username: 'secret-user', password: 'secret-password' },
 			database: 'secret_db',
 			lifetimeMinutes: 120,
+			allowRealData,
 			replaceLogTables: true,
 			replaceMemoryTables: true,
 			clickhouseSettings: {},
@@ -139,6 +140,18 @@ describe('copySandboxRows', () => {
 			[id, 'd.a', { client: expect.anything(), table: { database: 'd', table: 'a' }, limit: 100 }],
 			[id, 'd.b.c', { client: expect.anything(), table: { database: 'd', table: 'b.c' }, limit: 100 }],
 		]);
+	});
+
+	test('reads nothing when real data is not allowed', async () => {
+		enable(true, false);
+
+		expect(await copySandboxRows('shown', id, ['d.a'], 100)).toEqual({
+			ok: false,
+			gone: false,
+			error: 'Copying real rows is turned off in the ch-flow config.',
+		});
+		expect(createClient).not.toHaveBeenCalled();
+		expect(session.copyRows).not.toHaveBeenCalled();
 	});
 
 	test('a table that fails does not stop the others', async () => {
@@ -229,10 +242,12 @@ describe('closing', () => {
 });
 
 describe('settings for the browser', () => {
-	test('tell only whether the sandbox is enabled', async () => {
+	test('tell only whether the sandbox is enabled and may copy real data', async () => {
+		enable(true, false);
+
 		const settings = await getAppSettings();
 
-		expect(settings.sandboxEnabled).toBe(true);
+		expect(settings).toMatchObject({ sandboxEnabled: true, sandboxAllowsRealData: false });
 		expect(JSON.stringify(settings)).not.toContain('secret');
 	});
 });

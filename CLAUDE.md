@@ -69,7 +69,7 @@ The sandbox may share a server, and even a database, with real data. Keep these 
 
 - Create a view, or point a dictionary at its source, only if everything it reads is in the sandbox. A view's target and a dictionary's connection are always composed by ch-flow, never taken from the original definition.
 - Every statement that writes goes through `SandboxSession` and accepts only names with the prefix of that sandbox. The browser sends table names and values, never SQL.
-- Source databases are only read, and only to copy rows. Queues such as `Kafka` are never read.
+- Source databases are only read, and only to copy rows, which `allowRealData = false` in `sandboxConfig` forbids. The server checks it, not only the panel. Queues such as `Kafka` are never read.
 - `getTables` and `getColumns` skip sandbox names, so they don't reach the canvas, comparisons or MCP.
 - Let ClickHouse do the work. Data passes through real tables, materialized views and dictionaries, and defaults, computed columns, merges and refreshes come from the server. Don't calculate or imitate their results in ch-flow.
 - External tables (`Kafka`, `PostgreSQL`, `S3`, `URL`, ...) in a lineage are backed by a local table, and `Distributed` tables by the copy of their local table. The copies never read from or send to an outside system.

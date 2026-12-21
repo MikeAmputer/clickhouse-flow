@@ -157,6 +157,7 @@ export interface AppSettings {
 	canvasConfig: CanvasConfig;
 	materializedViewsConfig: MaterializedViewsConfig;
 	sandboxEnabled: boolean;
+	sandboxAllowsRealData: boolean;
 }
 
 export async function getAppSettings(): Promise<AppSettings> {
@@ -166,5 +167,6 @@ export async function getAppSettings(): Promise<AppSettings> {
 		canvasConfig: config.canvasConfig,
 		materializedViewsConfig: config.materializedViewsConfig,
 		sandboxEnabled: config.sandboxConfig.enabled,
+		sandboxAllowsRealData: config.sandboxConfig.allowRealData,
 	};
 }

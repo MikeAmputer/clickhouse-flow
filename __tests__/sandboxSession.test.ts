@@ -17,6 +17,7 @@ const config: SandboxConfig = {
 	connectionSettings: { url: 'http://localhost:8123', username: 'u', password: 'p' },
 	database: 'box',
 	lifetimeMinutes: 2,
+	allowRealData: true,
 	replaceLogTables: true,
 	replaceMemoryTables: true,
 	clickhouseSettings: {},

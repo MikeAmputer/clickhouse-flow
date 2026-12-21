@@ -185,6 +185,7 @@ describe('Home comparison', () => {
 			canvasConfig: { snapToGrid: true, gridSize: 15, backgroundColor: '#e0e0dc', autoFitView: true },
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
 			sandboxEnabled: false,
+			sandboxAllowsRealData: true,
 		});
 		jest.mocked(getDatabaseInfo).mockResolvedValue(success);
 		jest
@@ -363,6 +364,7 @@ describe('Home sandbox', () => {
 			canvasConfig: { snapToGrid: true, gridSize: 15, backgroundColor: '#e0e0dc', autoFitView: true },
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
 			sandboxEnabled,
+			sandboxAllowsRealData: true,
 		});
 	};
 
@@ -437,6 +439,7 @@ describe('Home', () => {
 			canvasConfig: { snapToGrid: true, gridSize: 15, backgroundColor: '#e0e0dc', autoFitView: true },
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
 			sandboxEnabled: false,
+			sandboxAllowsRealData: true,
 		});
 		jest
 			.mocked(getDatabaseInfo)

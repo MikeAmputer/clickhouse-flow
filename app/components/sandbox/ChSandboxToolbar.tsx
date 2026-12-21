@@ -69,10 +69,11 @@ export type PanelMenuProps = {
 	label: string;
 	icon: SvgIconComponent;
 	disabled: boolean;
+	hint?: string;
 	choices: readonly PanelChoice[];
 };
 
-export const PanelMenu: React.FC<PanelMenuProps> = ({ label, icon, disabled, choices }) => {
+export const PanelMenu: React.FC<PanelMenuProps> = ({ label, icon, disabled, hint, choices }) => {
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 
 	return (
@@ -81,6 +82,7 @@ export const PanelMenu: React.FC<PanelMenuProps> = ({ label, icon, disabled, cho
 				label={label}
 				icon={icon}
 				disabled={disabled}
+				hint={hint}
 				hasMenu
 				onClick={(event) => setAnchor(event.currentTarget)}
 			/>

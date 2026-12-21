@@ -64,6 +64,7 @@ export interface SandboxConfig {
 	connectionSettings: ChConnectionSettings;
 	database: string;
 	lifetimeMinutes: number;
+	allowRealData: boolean;
 	replaceLogTables: boolean;
 	replaceMemoryTables: boolean;
 	clickhouseSettings: ClickHouseSettingValues;
@@ -96,6 +97,7 @@ const defaultConfig: ConfigFile = {
 		connectionSettings: { url: '', username: '', password: '' },
 		database: '',
 		lifetimeMinutes: 120,
+		allowRealData: true,
 		replaceLogTables: false,
 		replaceMemoryTables: false,
 		clickhouseSettings: {},
@@ -390,6 +392,7 @@ function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
 		connectionSettings,
 		database: ENV.CHF_SANDBOX_DB_NAME ?? section.database ?? defaults.database,
 		lifetimeMinutes: ENV.CHF_SANDBOX_LIFETIME_MINUTES ?? section.lifetimeMinutes ?? defaults.lifetimeMinutes,
+		allowRealData: ENV.CHF_SANDBOX_ALLOW_REAL_DATA ?? section.allowRealData ?? defaults.allowRealData,
 		replaceLogTables: ENV.CHF_SANDBOX_REPLACE_LOG_TABLES ?? section.replaceLogTables ?? defaults.replaceLogTables,
 		replaceMemoryTables:
 			ENV.CHF_SANDBOX_REPLACE_MEMORY_TABLES ?? section.replaceMemoryTables ?? defaults.replaceMemoryTables,
@@ -414,6 +417,7 @@ function findSandboxProblems({
 	connectionSettings,
 	database,
 	lifetimeMinutes,
+	allowRealData,
 	replaceLogTables,
 	replaceMemoryTables,
 	clickhouseSettings,
@@ -438,7 +442,7 @@ function findSandboxProblems({
 		problems.push('lifetimeMinutes is not a positive number');
 	}
 
-	Object.entries({ replaceLogTables, replaceMemoryTables }).forEach(([name, value]) => {
+	Object.entries({ allowRealData, replaceLogTables, replaceMemoryTables }).forEach(([name, value]) => {
 		if (typeof value !== 'boolean') {
 			problems.push(`${name} is not true or false`);
 		}

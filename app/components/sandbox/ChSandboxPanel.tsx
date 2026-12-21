@@ -13,6 +13,7 @@ import type { ChTableProps } from '../ChTable';
 
 export type ChSandboxPanelProps = {
 	configName: string;
+	allowsRealData: boolean;
 	sandbox: ActiveSandbox;
 	selection: SandboxSelection;
 	tables: ReadonlyMap<string, ChTableProps>;
@@ -37,7 +38,7 @@ const minHeight: number = 140;
 const reservedForCanvas: number = 140;
 const maxSavedBytes: number = 49 * 1024 * 1024;
 const tooLargeToSave =
-	'These rows are larger than 50 MB, which is too much to save at once. Save them in several parts, or copy them from the real table.';
+	'These rows are larger than 50 MB, which is too much to save at once. Save them in several parts';
 
 const headerStyle: CSSProperties = {
 	display: 'flex',
@@ -133,7 +134,7 @@ type SandboxTablesProps = ChSandboxPanelProps & {
 };
 
 const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
-	const { id, sandbox, selection, tables, height, onSelect, onReopen } = props;
+	const { id, sandbox, selection, tables, height, allowsRealData, onSelect, onReopen } = props;
 	const [drafts, setDrafts] = useState<TableDrafts>({ table: sandbox.selected, rows: [] });
 	const [shownMessage, setShownMessage] = useState<ShownMessage | null>(null);
 	const [isBusy, setBusy] = useState<boolean>(false);
@@ -200,7 +201,11 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 
 		if (new Blob([JSON.stringify(serialized)]).size > maxSavedBytes) {
 			onSelect(target);
-			setShownMessage({ severity: 'error', text: tooLargeToSave, selected: target });
+			setShownMessage({
+				severity: 'error',
+				text: `${tooLargeToSave}${allowsRealData ? ', or copy them from the real table' : ''}.`,
+				selected: target,
+			});
 			return;
 		}
 
@@ -316,6 +321,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					table={stored}
 					engine={tables.get(stored)?.engine ?? ''}
 					copyEngine={shown?.engine ?? tables.get(stored)?.engine ?? ''}
+					allowsRealData={allowsRealData}
 					role={role}
 					selection={selection}
 					height={height}
