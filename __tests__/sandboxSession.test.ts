@@ -407,6 +407,28 @@ describe('changes', () => {
 		expect(clickhouse_settings).toMatchObject({ input_format_tsv_empty_as_default: 1 });
 	});
 
+	test.each([
+		['Array(String)', String.raw`['it\'s']`, String.raw`['it\'s']`],
+		['Map(String, String)', "{'a\tb':\n'c'}", "{'a\tb':\n'c'}"],
+		['Nullable(Tuple(a String))', String.raw`('a\\b')`, String.raw`('a\\b')`],
+		['Nested(a String)', String.raw`[('it\'s')]`, String.raw`[('it\'s')]`],
+		['SimpleAggregateFunction(groupArrayArray, Array(String))', String.raw`['it\'s']`, String.raw`['it\'s']`],
+		['LowCardinality(String)', String.raw`it\'s`, String.raw`it\\'s`],
+		['JSON', String.raw`{"a":"q\"b"}`, String.raw`{"a":"q\\"b"}`],
+		['Dynamic', String.raw`['it\'s']`, String.raw`['it\\'s']`],
+		['Variant(Array(String), String)', String.raw`['it\'s']`, String.raw`['it\\'s']`],
+		['Variant(Array(String), String)', String.raw`it\'s`, String.raw`it\\\\'s`],
+		['Variant(JSON, UInt8)', String.raw`{"a":"q\"b"}`, String.raw`{"a":"q\\\\"b"}`],
+	])('next to the word NULL, %s is escaped as ClickHouse reads it', async (type, value, sent) => {
+		respond({
+			objects: [marker, stored('table', 'd.a')],
+			columns: [...columns, { name: 'value', type, defaultKind: '' }],
+		});
+		await session().insert(id, 'd.a', [{ note: 'NULL', value }]);
+
+		expect(await text(insert.mock.calls[0][0].values)).toBe(`NULL\t${sent}\n`);
+	});
+
 	test('tells apart a failing view, which leaves the rows in the table, and rejected rows', async () => {
 		const message = `bad value: while pushing to view box.\`${composeSandboxName(id, 'view', 'd.mv')}\``;
 

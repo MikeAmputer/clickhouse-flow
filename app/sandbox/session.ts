@@ -4,7 +4,8 @@ import { createClient, executeQuery, type ChClientOptions, type ClickHouseClient
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
 import { quoteIdentifier, quoteTable, type QualifiedName } from './rewrite';
-import { parseType } from './columnTypes';
+import { parseCellValue } from './cellValues';
+import { parseType, type ParsedType } from './columnTypes';
 import {
 	composeSandboxId,
 	composeSandboxName,
@@ -106,6 +107,7 @@ const nullText = 'ᴺᵁᴸᴸ';
 const nullWordRegex = /^(?:null|ᴺᵁᴸᴸ)$/i;
 const escapes: Readonly<Record<string, string>> = { '\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r' };
 const emptyText = '\\N\\N';
+const verbatimTypeRegex = /^(?:Array|Map|Tuple|QBit)$/;
 const rowIdRegex = /^([\w-]+)\/(\d+)\/(\d+)$/;
 const mergingEngineRegex = /(?:Replacing|Summing|Aggregating|Collapsing|Graphite|Coalescing)MergeTree$/;
 
@@ -625,7 +627,24 @@ function composeTabSeparatedCell(value: SandboxCell | undefined, type: string): 
 		return value === null && parseType(type).isNullable ? '\\N' : '';
 	}
 
-	return value === '' ? emptyText : value.replace(/[\\\t\n\r]/g, (character) => escapes[character]);
+	if (value === '') {
+		return emptyText;
+	}
+
+	const { name, args }: ParsedType = parseType(type);
+
+	if (verbatimTypeRegex.test(name)) {
+		return value;
+	}
+
+	const isUnescapedTwice: boolean =
+		name === 'Variant' && !args.some((member) => parseCellValue(value, member) !== null);
+
+	return isUnescapedTwice ? escapeText(escapeText(value)) : escapeText(value);
+}
+
+function escapeText(value: string): string {
+	return value.replace(/[\\\t\n\r]/g, (character) => escapes[character]);
 }
 
 function composeDisplayExpression({ name, type, defaultKind }: StoredColumn): string {
