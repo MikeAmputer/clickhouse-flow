@@ -758,12 +758,31 @@ describe('removing rows', () => {
 		);
 	});
 
-	test('is not offered for single rows when they cannot be told apart', async () => {
+	test('is not offered for single rows when their engine cannot do it, and says so', async () => {
+		const copy: SandboxObject = { name: 'd.source', problem: null, note: null, isWarning: false, engine: 'Memory' };
+
 		jest.mocked(readSandboxTable).mockResolvedValue({ ok: true, data: makeData({ rowIds: null }) });
-		await show({ start: 'd.source' });
+		await show({ start: 'd.source', objects: [copy] });
 		await click(screen.getByRole('cell', { name: 'one' }));
 
 		expect(button('Delete').hasAttribute('disabled')).toBe(true);
+
+		fireEvent.mouseOver(button('Delete').parentElement as HTMLElement);
+
+		expect((await screen.findByRole('tooltip')).textContent).toBe(
+			'Single rows of a Memory table cannot be deleted. Use Clear to remove all of them.',
+		);
+	});
+
+	test('still removes new rows that are not saved', async () => {
+		jest.mocked(readSandboxTable).mockResolvedValue({ ok: true, data: makeData({ rowIds: null }) });
+		await show({ start: 'd.source' });
+		await click(button('Row'));
+		fireEvent.focus(screen.getAllByRole('textbox', { name: 'id' })[0]);
+		await click(button('Delete'));
+
+		expect(status()).toBe('2 rows');
+		expect(deleteSandboxRows).not.toHaveBeenCalled();
 	});
 
 	test.each([

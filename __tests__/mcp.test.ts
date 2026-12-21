@@ -1746,6 +1746,8 @@ describe('display settings', () => {
 				connectionSettings: { url: 'http://sandbox:8123', username: 'u', password: 'p' },
 				database: 'flow',
 				lifetimeMinutes: 120,
+				replaceLogTables: true,
+				replaceMemoryTables: true,
 				clickhouseSettings: {},
 			},
 		} as ConfigFile);

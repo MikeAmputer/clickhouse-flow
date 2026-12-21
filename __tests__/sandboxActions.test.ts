@@ -62,6 +62,8 @@ const enable = (enabled: boolean): void => {
 			connectionSettings: { url: 'http://secret-host:8123', username: 'secret-user', password: 'secret-password' },
 			database: 'secret_db',
 			lifetimeMinutes: 120,
+			replaceLogTables: true,
+			replaceMemoryTables: true,
 			clickhouseSettings: {},
 		},
 	} as ConfigFile);

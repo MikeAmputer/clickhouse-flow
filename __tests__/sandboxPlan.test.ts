@@ -11,6 +11,8 @@ const target: SandboxTarget = {
 	database: 'box',
 	connectionSettings: { url: 'http://localhost:8123', username: 'sandbox', password: "p'w" },
 	supportsRowIds: true,
+	replaceLogTables: true,
+	replaceMemoryTables: true,
 };
 
 const nameOf = (kind: string, name: string): string => `\`box\`.\`chflow_sandbox_${id}_${kind}_d:${name}\``;
@@ -87,12 +89,53 @@ describe('tables', () => {
 		expect(planTable(engine)).toContain(`ENGINE = ${engine}`);
 	});
 
-	test.each(['Memory', 'TinyLog', "Kafka('h', 't', 'g', 'f')", "PostgreSQL('h', 'd', 't', 'u', 'p')"])(
+	test.each(["Kafka('h', 't', 'g', 'f')", "PostgreSQL('h', 'd', 't', 'u', 'p')"])(
 		'%s becomes a plain table that touches no outside system',
 		(engine) => {
 			expect(planTable(engine)).toContain(`ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`);
 		},
 	);
+
+	describe('Memory and Log tables', () => {
+		const planEngine = (engineFull: string, overrides: Partial<SandboxTarget> = {}): SandboxPlan =>
+			plan([table('t', engineFull), view('v', 'SELECT id FROM d.t')], 't', overrides);
+
+		test.each(['Memory', 'Log', 'TinyLog', 'StripeLog'])('%s is replaced with a warning that says why', (engine) => {
+			const result = planEngine(engine);
+
+			expect(statementOf(result, 'table', 't')).toContain(`ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`);
+			expect(result.engines.get('d.t')).toBe('MergeTree');
+			expect(result.warnings.has('d.t')).toBe(true);
+			expect(result.notes.get('d.t')).toBe(
+				`Not the real behavior. In production this is a ${engine} table, whose rows cannot be deleted one by one. ` +
+					'Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.',
+			);
+		});
+
+		test('a replaced Memory table says that its limit is not applied', () => {
+			expect(planEngine('Memory SETTINGS max_rows_to_keep = 100').notes.get('d.t')).toContain(
+				'keeps only its newest rows',
+			);
+		});
+
+		test.each<[string, Partial<SandboxTarget>]>([
+			['Memory', { replaceMemoryTables: false }],
+			['Memory SETTINGS max_rows_to_keep = 100', { replaceMemoryTables: false }],
+			['TinyLog', { replaceLogTables: false }],
+			['Memory', { supportsRowIds: false }],
+			['Log', { supportsRowIds: false }],
+		])('%s is kept with %p', (engine, overrides) => {
+			const result = planEngine(engine, overrides);
+
+			expect(statementOf(result, 'table', 't')).toMatch(new RegExp(`ENGINE = ${engine}$`));
+			expect(result.notes.size + result.engines.size).toBe(0);
+		});
+
+		test('each option applies only to its own engines', () => {
+			expect(planEngine('Memory', { replaceLogTables: false }).engines.get('d.t')).toBe('MergeTree');
+			expect(planEngine('Log', { replaceMemoryTables: false }).engines.get('d.t')).toBe('MergeTree');
+		});
+	});
 
 	test('a copy says what was changed in it', () => {
 		const changed = plan(

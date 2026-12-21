@@ -75,11 +75,12 @@ The sandbox may share a server, and even a database, with real data. Keep these 
 - External tables (`Kafka`, `PostgreSQL`, `S3`, `URL`, ...) in a lineage are backed by a local table, and `Distributed` tables by the copy of their local table. The copies never read from or send to an outside system.
 - Virtual columns of external tables, such as `_timestamp` of `Kafka`, come from a fixed list per engine in `plan.ts`. A copy gets one only if its engine has it and a view reads it from that table. Don't look them up on the server: `system.columns` doesn't have them, and `DESCRIBE` would need a setting that `readonly = 1` users can't send, or a query per column that fails when the column is missing. When one is missing from the list, add it with the type from the ClickHouse source.
 - Whenever the sandbox behaves differently from production, such as a replaced table or a view that is not created, the panel must warn about it and say why and what it changes.
+- `Memory` and `Log` tables become `MergeTree` only so that single rows can be deleted, as `replaceMemoryTables` and `replaceLogTables` in `sandboxConfig` say. `MergeTree` tables, without replication, and `Set`, `Join` and `Null` tables always keep their engine.
 - Everything local in a lineage can be opened, and so can a local table on its own if it keeps rows. External objects on their own cannot. The tests in `__tests__/sandboxSelection.test.ts` fix these rules.
 - A type that a table can have must be created, copied, shown, inserted, pasted and generated without changing the value. The exceptions are listed under `Limits` in `Sandbox.md` in the wiki. Edit composite values item by item where possible, and as text otherwise. Add new types to a migration such as `025_special_types.up.sql`, and compare values with the real table after copying and after saving them from the panel.
 - New statements may need new rights: update the grants in `Sandbox.md` in the wiki.
 
-To check a change against the dev ClickHouse, open a sandbox for tables of different kinds (`raw_input`, `dictionary_visits`, `distributed_input`, `distributed_requests`, `kafka_clicks_queue`, `refresh_source`, `cyclic_orders_local`, `standalone_logs`, `rare_types`, `special_types`, `virtual_visits`) and make sure that no `chflow_sandbox_*` tables are left after closing it.
+To check a change against the dev ClickHouse, open a sandbox for tables of different kinds (`raw_input`, `dictionary_visits`, `distributed_input`, `distributed_requests`, `kafka_clicks_queue`, `refresh_source`, `cyclic_orders_local`, `standalone_logs`, `rare_types`, `special_types`, `virtual_visits`, `memory_latest`) and make sure that no `chflow_sandbox_*` tables are left after closing it.
 
 ## Wiki
 

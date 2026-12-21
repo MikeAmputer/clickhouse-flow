@@ -139,7 +139,7 @@ export class SandboxSession {
 	}
 
 	public async open(compose: (target: SandboxTarget) => SandboxPlan): Promise<OpenedSandbox> {
-		const { database, connectionSettings } = this.config;
+		const { database, connectionSettings, replaceLogTables, replaceMemoryTables } = this.config;
 		const [facts] = await this.query<ServerFacts>(serverFactsSql, { database });
 
 		if (Number(facts.databases) === 0) {
@@ -152,6 +152,8 @@ export class SandboxSession {
 			database,
 			connectionSettings,
 			supportsRowIds: Number(facts.rowIdSettings) === 2,
+			replaceLogTables,
+			replaceMemoryTables,
 		});
 
 		try {

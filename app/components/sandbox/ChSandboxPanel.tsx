@@ -315,6 +315,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					id={id}
 					table={stored}
 					engine={tables.get(stored)?.engine ?? ''}
+					copyEngine={shown?.engine ?? tables.get(stored)?.engine ?? ''}
 					role={role}
 					selection={selection}
 					height={height}

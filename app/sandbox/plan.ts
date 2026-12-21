@@ -44,6 +44,8 @@ export type SandboxTarget = {
 	database: string;
 	connectionSettings: ChConnectionSettings;
 	supportsRowIds: boolean;
+	replaceLogTables: boolean;
+	replaceMemoryTables: boolean;
 };
 
 export type SandboxStep = {
@@ -155,6 +157,9 @@ const fileEngineRegex =
 	/^(?:File|S3|GCS|OSS|COSN|AzureBlobStorage|HDFS|Hive|Hudi|\w+Queue|(?:Iceberg|DeltaLake|Paimon)\w*)$/;
 
 const enginesWithOwnBehaviour: ReadonlySet<string> = new Set(['Null', 'Set', 'Join']);
+const logEngineRegex = /^(?:Log|TinyLog|StripeLog)$/;
+const memoryLimitRegex = /\bmax_(?:rows|bytes)_to_keep\s*=\s*[1-9]/;
+const replicatedEngineRegex = /^(?:Replicated|Shared)/;
 
 const replacedSourceParameters: ReadonlySet<string> = new Set([
 	'HOST',
@@ -331,7 +336,11 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 
 		addWarning(context, fullName, `${describeStandIn(table, findUsage(fullName, context.selection))}${filled}`);
 	} else {
-		const note: string = describeCopy(entry, engineName);
+		const note: string = describeCopy(entry);
+
+		if (isReplacedForDeletes(table.engine, context.target)) {
+			addWarning(context, fullName, describeReplacedForDeletes(table));
+		}
 
 		if (note) {
 			addNote(context, fullName, note);
@@ -414,12 +423,20 @@ function findReadDictionary({ table }: TableEntry, { renames }: PlanContext): Qu
 	return dictionary === null ? null : (renames.get(dictionary) ?? null);
 }
 
-function describeCopy({ table }: TableEntry, engineName: string): string {
+function describeReplacedForDeletes({ engine, engineFull }: TableEntry['table']): string {
+	const limit: string = memoryLimitRegex.test(engineFull)
+		? ' The real table keeps only its newest rows, while this one keeps all of them.'
+		: '';
+
+	return `${notRealBehavior} In production this is a ${engine} table, whose rows cannot be deleted one by one. Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.${limit}`;
+}
+
+function describeCopy({ table }: TableEntry): string {
 	return [
 		table.engine === 'Dictionary'
 			? `It has no rows of its own: it shows the rows of the dictionary ${findDictionarySource(table)}.`
 			: '',
-		engineName !== table.engine ? 'The copy is not replicated.' : '',
+		replicatedEngineRegex.test(table.engine) ? 'The copy is not replicated.' : '',
 		ttlRegex.test(blankQuoted(table.createCommand))
 			? 'Its TTL is removed, so ClickHouse does not delete or move rows while you test.'
 			: '',
@@ -717,9 +734,21 @@ function composeEngine({ table }: TableEntry, context: PlanContext): string {
 		return composeLocalEngine(table.engineFull, context.target.supportsRowIds ? rowIdSettings : {});
 	}
 
-	return enginesWithOwnBehaviour.has(table.engine)
-		? composeLocalEngine(table.engineFull || table.engine, {})
-		: composeStandInEngine(context);
+	const isKept: boolean =
+		enginesWithOwnBehaviour.has(table.engine) ||
+		(isMemoryOrLog(table.engine) && !isReplacedForDeletes(table.engine, context.target));
+
+	return isKept ? composeLocalEngine(table.engineFull || table.engine, {}) : composeStandInEngine(context);
+}
+
+function isMemoryOrLog(engine: string): boolean {
+	return engine === 'Memory' || logEngineRegex.test(engine);
+}
+
+function isReplacedForDeletes(engine: string, target: SandboxTarget): boolean {
+	const isReplaced: boolean = engine === 'Memory' ? target.replaceMemoryTables : target.replaceLogTables;
+
+	return isMemoryOrLog(engine) && isReplaced && target.supportsRowIds;
 }
 
 function composeStandInEngine({ target }: PlanContext): string {

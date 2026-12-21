@@ -473,7 +473,13 @@ describe('sandbox config', () => {
 	});
 
 	test('is read from the file', () => {
-		const section = { ...complete, lifetimeMinutes: 5, clickhouseSettings: { allow_suspicious_codecs: 1 } };
+		const section = {
+			...complete,
+			lifetimeMinutes: 5,
+			replaceLogTables: true,
+			replaceMemoryTables: true,
+			clickhouseSettings: { allow_suspicious_codecs: 1 },
+		};
 
 		expect(loadSandbox(section)).toEqual(section);
 	});
@@ -487,10 +493,14 @@ describe('sandbox config', () => {
 			CHF_SANDBOX_DB_TLS_CERT_PATH: '/cert',
 			CHF_SANDBOX_DB_TLS_KEY_PATH: '/key',
 			CHF_SANDBOX_LIFETIME_MINUTES: '1.5',
+			CHF_SANDBOX_REPLACE_LOG_TABLES: 'true',
+			CHF_SANDBOX_REPLACE_MEMORY_TABLES: 'false',
 			CHF_SANDBOX_CLICKHOUSE_SETTINGS: '{"allow_suspicious_codecs": 1, "max_threads": "2", "async_insert": true}',
 		};
 
-		expect(loadSandbox({ ...complete, clickhouseSettings: { max_memory_usage: 1 } }, env)).toEqual({
+		expect(
+			loadSandbox({ ...complete, replaceMemoryTables: true, clickhouseSettings: { max_memory_usage: 1 } }, env),
+		).toEqual({
 			enabled: true,
 			connectionSettings: {
 				url: 'https://env-host:8443',
@@ -500,6 +510,8 @@ describe('sandbox config', () => {
 			},
 			database: 'env_db',
 			lifetimeMinutes: 1.5,
+			replaceLogTables: true,
+			replaceMemoryTables: false,
 			clickhouseSettings: { allow_suspicious_codecs: 1, max_threads: '2', async_insert: true },
 		});
 	});
@@ -522,6 +534,7 @@ describe('sandbox config', () => {
 		['a connection', { connectionSettings: 'http://h' }, 'connectionSettings.url is empty'],
 		['a database', { database: '' }, 'database is empty'],
 		['a positive lifetime', { lifetimeMinutes: 0 }, 'lifetimeMinutes is not a positive number'],
+		['a yes or no', { replaceLogTables: 'no' }, 'replaceLogTables is not true or false'],
 		['an object of settings', { clickhouseSettings: ['max_threads'], database: '' }, 'clickhouseSettings is not'],
 		['a value for every setting', { clickhouseSettings: { max_threads: null } }, 'clickhouseSettings is not'],
 		[
@@ -540,6 +553,8 @@ describe('sandbox config', () => {
 		expect(loadSandbox({ ...complete, connectionSettings: { ...complete.connectionSettings, tls } })).toEqual({
 			...complete,
 			lifetimeMinutes: 120,
+			replaceLogTables: false,
+			replaceMemoryTables: false,
 			clickhouseSettings: {},
 		});
 		expect(loadSandbox('on').enabled).toBe(false);

@@ -46,6 +46,7 @@ export type ChSandboxTableProps = {
 	id: string;
 	table: string;
 	engine: string;
+	copyEngine: string;
 	role: SandboxRole;
 	selection: SandboxSelection;
 	height: number;
@@ -78,6 +79,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		id,
 		table,
 		engine,
+		copyEngine,
 		role,
 		selection,
 		drafts,
@@ -140,7 +142,8 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		.filter((index) => index < rows.length)
 		.sort((a, b) => a - b);
 	const selectedDrafts: Set<SandboxDraft> = new Set(drafts.filter((_, index) => selected.has(rows.length + index)));
-	const canDelete: boolean = selectedRows.length === 0 ? selectedDrafts.size > 0 : data?.rowIds != null;
+	const hasOnlyDrafts: boolean = selectedRows.length === 0 && selectedDrafts.size > 0;
+	const canDelete: boolean = hasOnlyDrafts || (selectedRows.length > 0 && data?.rowIds != null);
 
 	const addRows = (added: readonly SandboxInputRow[], kept: readonly SandboxDraft[] = drafts): void => {
 		const firstKey: number = (drafts[drafts.length - 1]?.key ?? -1) + 1;
@@ -299,7 +302,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 							label="Delete"
 							icon={DeleteOutlineIcon}
 							disabled={isLocked || !canDelete}
-							hint={describeDelete(selectedRows.length > 0 && data?.rowIds == null, isMerged)}
+							hint={describeDelete(data !== null && data.rowIds === null && !hasOnlyDrafts, isMerged, copyEngine)}
 							onClick={remove}
 						/>
 						<PanelButton
@@ -451,14 +454,18 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 	);
 };
 
-function describeDelete(cannotIdentify: boolean, isMerged: boolean): string {
+function describeDelete(cannotIdentify: boolean, isMerged: boolean, engine: string): string {
 	if (!cannotIdentify) {
 		return deleteNote;
 	}
 
-	return isMerged
-		? 'Turn off Merged to delete single rows.'
-		: 'Rows of this table cannot be deleted one by one. Use Clear instead.';
+	if (isMerged) {
+		return 'Turn off Merged to delete single rows.';
+	}
+
+	return engine.endsWith('MergeTree')
+		? 'This version of ClickHouse cannot delete single rows. Use Clear to remove all of them.'
+		: `Single rows of a ${engine} table cannot be deleted. Use Clear to remove all of them.`;
 }
 
 export function countRows(count: number): string {
