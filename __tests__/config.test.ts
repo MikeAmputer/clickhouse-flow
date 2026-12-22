@@ -8,6 +8,12 @@ import type { ConfigFile, DatabaseConfig, SandboxConfig } from '../app/config';
 
 type ConfigModule = typeof import('../app/config');
 
+const zod: typeof import('zod') = jest.requireActual('zod');
+const znv: typeof import('znv') = jest.requireActual('znv');
+
+jest.doMock('zod', () => zod);
+jest.doMock('znv', () => znv);
+
 const originalEnv: NodeJS.ProcessEnv = process.env;
 const directory: string = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-flow-config-'));
 const configPath: string = path.join(directory, 'config.json');
