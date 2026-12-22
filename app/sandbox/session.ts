@@ -84,6 +84,7 @@ type ServerFacts = {
 	now: number;
 	databases: number | string;
 	rowIdSettings: number | string;
+	projectionModeSettings: number | string;
 };
 
 type DictionaryRow = {
@@ -154,6 +155,7 @@ export class SandboxSession {
 			database,
 			connectionSettings,
 			supportsRowIds: Number(facts.rowIdSettings) === 2,
+			supportsProjectionDeletes: Number(facts.projectionModeSettings) === 1,
 			replaceLogTables,
 			replaceMemoryTables,
 		});
@@ -677,7 +679,12 @@ select
         select count()
         from system.merge_tree_settings
         where name in ('enable_block_number_column', 'enable_block_offset_column')
-    ) as rowIdSettings
+    ) as rowIdSettings,
+    (
+        select count()
+        from system.merge_tree_settings
+        where name = 'lightweight_mutation_projection_mode'
+    ) as projectionModeSettings
 `;
 
 const dictionariesSql: string = `

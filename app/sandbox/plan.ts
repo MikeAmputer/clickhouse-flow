@@ -1,6 +1,7 @@
 import type { ChConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
 import type { ChModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/ChModel';
+import { extractProjections } from '@/app/schema/ChProjection';
 import { blankQuoted } from '@/app/schema/ChQuoting';
 import {
 	findDictionarySource,
@@ -44,6 +45,7 @@ export type SandboxTarget = {
 	database: string;
 	connectionSettings: ChConnectionSettings;
 	supportsRowIds: boolean;
+	supportsProjectionDeletes: boolean;
 	replaceLogTables: boolean;
 	replaceMemoryTables: boolean;
 };
@@ -101,6 +103,10 @@ type StandInUsage = {
 const rowIdSettings: Readonly<Record<string, string>> = {
 	enable_block_number_column: '1',
 	enable_block_offset_column: '1',
+};
+
+const projectionDeleteSettings: Readonly<Record<string, string>> = {
+	lightweight_mutation_projection_mode: "'rebuild'",
 };
 
 const fileVirtualColumns: Readonly<Record<string, string>> = {
@@ -731,7 +737,7 @@ function findRequirements({ references }: RenamedSql, { renames }: PlanContext):
 
 function composeEngine({ table }: TableEntry, context: PlanContext): string {
 	if (table.engine.endsWith('MergeTree')) {
-		return composeLocalEngine(table.engineFull, context.target.supportsRowIds ? rowIdSettings : {});
+		return composeLocalEngine(table.engineFull, composeDeleteSettings(table, context.target));
 	}
 
 	const isKept: boolean =
@@ -739,6 +745,16 @@ function composeEngine({ table }: TableEntry, context: PlanContext): string {
 		(isMemoryOrLog(table.engine) && !isReplacedForDeletes(table.engine, context.target));
 
 	return isKept ? composeLocalEngine(table.engineFull || table.engine, {}) : composeStandInEngine(context);
+}
+
+function composeDeleteSettings(table: TableEntry['table'], target: SandboxTarget): Record<string, string> {
+	const hasProjections: boolean = extractProjections(table.createCommand).length > 0;
+
+	if (!target.supportsRowIds || (hasProjections && !target.supportsProjectionDeletes)) {
+		return {};
+	}
+
+	return { ...rowIdSettings, ...(hasProjections && projectionDeleteSettings) };
 }
 
 function isMemoryOrLog(engine: string): boolean {

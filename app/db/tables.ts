@@ -1,4 +1,5 @@
 import { sandboxPrefix } from '@/app/sandbox/names';
+import type { ChProjection } from '@/app/schema/ChProjection';
 import { ClickHouseClient, executeQuery } from '.';
 
 export type ChTable = {
@@ -15,6 +16,7 @@ export type ChTable = {
 	sortingKey: string;
 	primaryKey: string;
 	samplingKey: string;
+	projections?: ChProjection[];
 };
 
 export const getTables = async (client: ClickHouseClient, databases: string[]): Promise<ChTable[]> => {

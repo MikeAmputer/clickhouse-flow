@@ -6,6 +6,8 @@ import ChEngineRow from './ChEngineRow';
 import ChTableHeader from './ChTableHeader';
 import ChEngineHeader, { ChRefreshableProps } from './ChEngineHeader';
 import SqlTableInfo from './SqlTableInfo';
+import ChProjections from './ChProjections';
+import type { ChProjection } from '../schema/ChProjection';
 import { DiffPanelContext, type OpenDiffPanel } from './ChDiffPanel';
 import { MaterializedViewsConfig } from '../config';
 import { diffColors } from '../ui/diffColors';
@@ -59,6 +61,7 @@ export type ChTableProps = {
 	sortingKey: string;
 	primaryKey: string;
 	samplingKey: string;
+	projections?: ChProjection[];
 	refreshable: ChRefreshableProps | null;
 	asSelect: string | null;
 	createCommand: string;
@@ -147,6 +150,8 @@ const ChTableContent = memo(function ChTableContent({
 		table.engineRowArguments.length > 0
 			? [...changedEngine, ...nonEmptyEngineKeys, ['ENGINE ARGUMENTS', table.engineRowArguments]]
 			: [...changedEngine, ...nonEmptyEngineKeys];
+
+	const projections: ChProjection[] = table.projections ?? [];
 
 	const openDiff: (() => void) | null =
 		openDiffPanel && table.diff?.definitions ? () => openDiffPanel(table.fullName) : null;
@@ -271,7 +276,7 @@ const ChTableContent = memo(function ChTableContent({
 					engineName={table.engine}
 					engineArguments={table.engineArguments}
 					hasOwnData={table.hasOwnData}
-					hasEngineKeys={engineRows.length > 0}
+					hasEngineKeys={engineRows.length > 0 || projections.length > 0}
 					openState={[engineOpen, setEngineOpen]}
 					refreshable={table.refreshable}
 				/>
@@ -302,6 +307,9 @@ const ChTableContent = memo(function ChTableContent({
 												value={row[1]}
 											/>
 										))}
+										{projections.length > 0 && (
+											<ChProjections position={engineRows.length + 1} projections={projections} />
+										)}
 									</TableBody>
 								</Table>
 							</Box>

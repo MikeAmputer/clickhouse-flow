@@ -18,6 +18,7 @@ import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
 import { ChTableStats, loadTableStats } from '@/app/db/stats';
 import { formatSql } from '@/app/schema/ChFormat';
+import { extractProjections, type ChProjection } from '@/app/schema/ChProjection';
 
 export async function getAvailableDatabases(): Promise<string[]> {
 	return getConfig().databaseConfigs.map((c) => c.name);
@@ -57,7 +58,7 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 		const { renderMode } = getConfig().materializedViewsConfig;
 
 		return {
-			tables: tables.map((table) => formatDisplayedQuery(table, renderMode)),
+			tables: tables.map((table) => formatDisplayedQuery(withProjections(table), renderMode)),
 			columns,
 			presentationDatabase: databaseConfig.presentationDatabase,
 			respectJoins: databaseConfig.respectJoins,
@@ -68,6 +69,15 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	} finally {
 		await client.close();
 	}
+}
+
+function withProjections(table: ChTable): ChTable {
+	const projections: ChProjection[] = extractProjections(table.createCommand).map((projection) => ({
+		...projection,
+		query: formatSql(projection.query),
+	}));
+
+	return projections.length > 0 ? { ...table, projections } : table;
 }
 
 function formatDisplayedQuery(table: ChTable, renderMode: MaterializedViewsConfig['renderMode']): ChTable {

@@ -11,6 +11,7 @@ const target: SandboxTarget = {
 	database: 'box',
 	connectionSettings: { url: 'http://localhost:8123', username: 'sandbox', password: "p'w" },
 	supportsRowIds: true,
+	supportsProjectionDeletes: true,
 	replaceLogTables: true,
 	replaceMemoryTables: true,
 };
@@ -95,6 +96,22 @@ describe('tables', () => {
 			expect(planTable(engine)).toContain(`ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`);
 		},
 	);
+
+	test.each([
+		['rebuilds them on deletes', true, ` SETTINGS ${rowIds}, lightweight_mutation_projection_mode = 'rebuild'`],
+		['gets no row ids where the server cannot delete from it', false, ''],
+	])('a table with projections keeps them and %s', (_, supportsProjectionDeletes, settings) => {
+		const columns: string = '`id` UInt64, PROJECTION p (SELECT id, count() GROUP BY id)';
+		const result: SandboxPlan = plan(
+			[table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')],
+			't',
+			{ supportsProjectionDeletes },
+		);
+
+		expect(statementOf(result, 'table', 't')).toBe(
+			`CREATE TABLE ${nameOf('table', 't')} (${columns}) ENGINE = MergeTree ORDER BY id${settings}`,
+		);
+	});
 
 	describe('Memory and Log tables', () => {
 		const planEngine = (engineFull: string, overrides: Partial<SandboxTarget> = {}): SandboxPlan =>

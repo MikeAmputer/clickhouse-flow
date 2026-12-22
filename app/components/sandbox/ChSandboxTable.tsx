@@ -47,6 +47,7 @@ export type ChSandboxTableProps = {
 	table: string;
 	engine: string;
 	copyEngine: string;
+	hasProjections: boolean;
 	allowsRealData: boolean;
 	role: SandboxRole;
 	selection: SandboxSelection;
@@ -81,6 +82,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		table,
 		engine,
 		copyEngine,
+		hasProjections,
 		allowsRealData,
 		role,
 		selection,
@@ -304,7 +306,12 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 							label="Delete"
 							icon={DeleteOutlineIcon}
 							disabled={isLocked || !canDelete}
-							hint={describeDelete(data !== null && data.rowIds === null && !hasOnlyDrafts, isMerged, copyEngine)}
+							hint={describeDelete(
+								data !== null && data.rowIds === null && !hasOnlyDrafts,
+								isMerged,
+								copyEngine,
+								hasProjections,
+							)}
 							onClick={remove}
 						/>
 						<PanelButton
@@ -462,7 +469,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 	);
 };
 
-function describeDelete(cannotIdentify: boolean, isMerged: boolean, engine: string): string {
+function describeDelete(cannotIdentify: boolean, isMerged: boolean, engine: string, hasProjections: boolean): string {
 	if (!cannotIdentify) {
 		return deleteNote;
 	}
@@ -471,9 +478,13 @@ function describeDelete(cannotIdentify: boolean, isMerged: boolean, engine: stri
 		return 'Turn off Merged to delete single rows.';
 	}
 
-	return engine.endsWith('MergeTree')
-		? 'This version of ClickHouse cannot delete single rows. Use Clear to remove all of them.'
-		: `Single rows of a ${engine} table cannot be deleted. Use Clear to remove all of them.`;
+	if (!engine.endsWith('MergeTree')) {
+		return `Single rows of a ${engine} table cannot be deleted. Use Clear to remove all of them.`;
+	}
+
+	const scope: string = hasProjections ? ' of a table with projections' : '';
+
+	return `This version of ClickHouse cannot delete single rows${scope}. Use Clear to remove all of them.`;
 }
 
 export function countRows(count: number): string {

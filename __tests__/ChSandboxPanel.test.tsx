@@ -776,6 +776,21 @@ describe('removing rows', () => {
 		);
 	});
 
+	test('says that projections are why, when the table has them', async () => {
+		const source = tables.get('d.source') as ChTableProps;
+
+		tables.set('d.source', { ...source, projections: [{ name: 'p', query: 'SELECT id', options: '' }] });
+		jest.mocked(readSandboxTable).mockResolvedValue({ ok: true, data: makeData({ rowIds: null }) });
+		await show({ start: 'd.source' });
+		await click(screen.getByRole('cell', { name: 'one' }));
+		fireEvent.mouseOver(button('Delete').parentElement as HTMLElement);
+
+		expect((await screen.findByRole('tooltip')).textContent).toBe(
+			'This version of ClickHouse cannot delete single rows of a table with projections. Use Clear to remove all of them.',
+		);
+		tables.set('d.source', source);
+	});
+
 	test('still removes new rows that are not saved', async () => {
 		jest.mocked(readSandboxTable).mockResolvedValue({ ok: true, data: makeData({ rowIds: null }) });
 		await show({ start: 'd.source' });

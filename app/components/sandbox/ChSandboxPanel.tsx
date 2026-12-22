@@ -321,6 +321,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					table={stored}
 					engine={tables.get(stored)?.engine ?? ''}
 					copyEngine={shown?.engine ?? tables.get(stored)?.engine ?? ''}
+					hasProjections={Boolean(tables.get(stored)?.projections?.length)}
 					allowsRealData={allowsRealData}
 					role={role}
 					selection={selection}
