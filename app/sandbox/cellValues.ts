@@ -13,7 +13,7 @@ import { parseEnumType } from '@/app/schema/ChEnum';
 import { unquote } from '@/app/schema/ChQuoting';
 import { quoteString } from './rewrite';
 import { parseTupleField, parseType, type ParsedType } from './columnTypes';
-import { isWrittenBare } from './pasteRows';
+import { isWrittenBare } from './cellText';
 import type { SandboxCell } from './session';
 
 export type CellValue = string | null | CellValue[];

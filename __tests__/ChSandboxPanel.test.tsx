@@ -5,8 +5,10 @@ import type { ChTableProps } from '../app/components/ChTable';
 import {
 	clearSandboxTables,
 	copySandboxRows,
+	copySandboxText,
 	deleteSandboxRows,
 	insertSandboxRows,
+	pasteSandboxRows,
 	readSandboxTable,
 	refreshSandboxView,
 } from '../app/sandbox/actions';
@@ -17,8 +19,10 @@ import type { ActiveSandbox } from '../app/sandbox/useSandbox';
 jest.mock('../app/sandbox/actions', () => ({
 	clearSandboxTables: jest.fn(),
 	copySandboxRows: jest.fn(),
+	copySandboxText: jest.fn(),
 	deleteSandboxRows: jest.fn(),
 	insertSandboxRows: jest.fn(),
+	pasteSandboxRows: jest.fn(),
 	readSandboxTable: jest.fn(),
 	refreshSandboxView: jest.fn(),
 }));
@@ -182,6 +186,14 @@ const paste = (text: string): void => {
 	fireEvent.paste(screen.getByLabelText('sandbox-rows'), { clipboardData: { getData: () => text } });
 };
 
+const addRow = async (values: Record<string, string> = {}): Promise<void> => {
+	await click(button('Row'));
+
+	for (const [label, value] of Object.entries(values)) {
+		fireEvent.change(screen.getAllByRole('textbox', { name: label }).at(-1) as HTMLElement, { target: { value } });
+	}
+};
+
 const insertedRows = (): unknown => {
 	const [id, table, { rows }] = jest.mocked(insertSandboxRows).mock.calls[0];
 
@@ -196,6 +208,7 @@ beforeEach(() => {
 	jest.mocked(deleteSandboxRows).mockResolvedValue({ ok: true, reloadFailures: [] });
 	jest.mocked(clearSandboxTables).mockResolvedValue({ ok: true, reloadFailures: [] });
 	jest.mocked(copySandboxRows).mockResolvedValue({ ok: true, problems: [] });
+	jest.mocked(pasteSandboxRows).mockResolvedValue({ ok: true, viewFailure: null, reloadFailures: [] });
 	jest.mocked(refreshSandboxView).mockResolvedValue({ ok: true, reloadFailures: [] });
 	onReopen.mockReset();
 });
@@ -240,7 +253,7 @@ describe('the selected table', () => {
 			within(actions())
 				.getAllByRole('button')
 				.map((item) => item.textContent),
-		).toEqual(['Reload', 'Clear']);
+		).toEqual(['Copy', 'Reload', 'Clear']);
 
 		await click(button('Clear'));
 
@@ -327,7 +340,7 @@ describe('the selected table', () => {
 		expect(screen.getByText(note).closest('.MuiAlert-colorWarning')).not.toBeNull();
 		expect(readSandboxTable).toHaveBeenCalledWith('box', 'd.source', false);
 
-		paste('4\tfour');
+		await addRow({ id: '4', name: 'four' });
 		await click(button('Save'));
 
 		expect(insertedRows()).toEqual([{ id: '4', name: 'four' }]);
@@ -530,9 +543,14 @@ describe('values with several parts', () => {
 		expect(insertedRows()).toEqual([{ state: "it's paid" }]);
 	});
 
-	test('a pasted Enum value that does not exist stays visible', async () => {
+	test('an Enum value that does not exist stays visible', async () => {
+		const read = await jest.mocked(readSandboxTable)('box', 'd.source', false);
+		const data = (read as { data: SandboxTableData }).data;
+		const row = data.columns.map((column) => (column.name === 'state' ? 'unknown' : null));
+		jest.mocked(readSandboxTable).mockResolvedValue({ ok: true, data: { ...data, rows: [row] } });
 		await show({ start: 'd.source' });
-		paste('3\tunknown');
+		await click(screen.getByRole('cell', { name: 'unknown' }));
+		await click(button('Duplicate'));
 
 		expect(choices('state')).toEqual(['NULL', 'new', "it's paid", 'unknown']);
 		expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'state' }).selectedOptions[0].text).toBe('unknown');
@@ -566,7 +584,7 @@ describe('values with several parts', () => {
 
 	test('a number can be cleared while typing', async () => {
 		await show({ start: 'd.source' });
-		paste("3\tnew\t[]\t[(5,'new')]");
+		await addRow({ orders: "[(5,'new')]" });
 		await openRow(1);
 		type('orders 1 count', '');
 
@@ -582,7 +600,7 @@ describe('values with several parts', () => {
 
 	test('keys and pasted text in an open row do not change the rows', async () => {
 		await show({ start: 'd.source' });
-		paste("3\tnew\t['x']");
+		await addRow({ tags: "['x']" });
 		await openRow(1);
 
 		const tag: HTMLElement = screen.getByRole('textbox', { name: 'tags 1' });
@@ -620,9 +638,9 @@ const alerts = (): [string, string | null][] =>
 describe('new rows', () => {
 	test('are saved in one insert, without the cells left blank', async () => {
 		await show({ start: 'd.source' });
-		await click(button('Row'));
-		type('id', '3');
-		paste('4\tfour\n5\tNULL');
+		await addRow({ id: '3' });
+		await addRow({ id: '4', name: 'four' });
+		await addRow({ id: '5', name: 'NULL' });
 
 		expect(status()).toMatch(/\D3 not saved$/);
 
@@ -676,7 +694,7 @@ describe('new rows', () => {
 	test('stay when they cannot be saved', async () => {
 		jest.mocked(insertSandboxRows).mockResolvedValue({ ok: false, error: 'Cannot parse abc.', gone: false });
 		await show({ start: 'd.source' });
-		paste('abc\tx');
+		await addRow({ id: 'abc', name: 'x' });
 		await click(button('Save'));
 
 		expect(screen.getByRole('alert').textContent).toBe('Cannot parse abc.');
@@ -686,7 +704,7 @@ describe('new rows', () => {
 	test('that are too large for one request stay, with the reason', async () => {
 		const size = jest.spyOn(Blob.prototype, 'size', 'get').mockReturnValue(50 * 1024 * 1024);
 		await show({ start: 'd.source' });
-		paste('3\tx');
+		await addRow({ id: '3', name: 'x' });
 		await click(button('Save'));
 		size.mockRestore();
 
@@ -702,7 +720,7 @@ describe('new rows', () => {
 			reloadFailures: [],
 		});
 		await show({ start: 'd.source' });
-		paste('3\tx');
+		await addRow({ id: '3', name: 'x' });
 		await click(button('Save'));
 
 		expect(screen.getByRole('alert').textContent).toBe(
@@ -718,7 +736,7 @@ describe('new rows', () => {
 			reloadFailures: ['Could not reload the dictionary d.dict.'],
 		});
 		await show({ start: 'd.source' });
-		paste('3\tx');
+		await addRow({ id: '3', name: 'x' });
 		await click(button('Save'));
 
 		expect(alerts()).toEqual([
@@ -730,7 +748,7 @@ describe('new rows', () => {
 
 	test('keeps what was saved when the next table cannot be read', async () => {
 		await show({ start: 'd.source' });
-		paste('3\tx');
+		await addRow({ id: '3', name: 'x' });
 		await selectNode('d.target');
 		jest.mocked(readSandboxTable).mockResolvedValue({ ok: false, error: 'Cannot read.', gone: false });
 		jest.mocked(insertSandboxRows).mockResolvedValue({
@@ -793,7 +811,7 @@ describe('new rows', () => {
 	describe('when another table is selected', () => {
 		beforeEach(async () => {
 			await show({ start: 'd.source' });
-			paste('3\tx');
+			await addRow({ id: '3', name: 'x' });
 			await selectNode('d.target');
 		});
 
@@ -920,14 +938,6 @@ describe('row limit', () => {
 		);
 	});
 
-	test('pastes nothing when the rows do not all fit', async () => {
-		await show({ start: 'd.source', maxRows: 2 });
-		await act(async () => paste('id\n1\n2\n3'));
-
-		expect(screen.getByRole('alert').textContent).toContain('Nothing was pasted');
-		expect(status()).toBe('2 rows');
-	});
-
 	test('duplicates only what fits, and says so', async () => {
 		await show({ start: 'd.source', maxRows: 1 });
 		await click(screen.getByRole('cell', { name: 'one' }));
@@ -1041,4 +1051,101 @@ test('only the visible rows of a large table are rendered', async () => {
 	fireEvent.scroll(grid);
 
 	expect(screen.getByRole('cell', { name: '4999' })).toBeTruthy();
+});
+
+describe('pasting rows', () => {
+	const header: string = '["id"]\n["UInt64"]\n';
+	const pasted = async (text: string): Promise<void> => {
+		await act(async () => paste(text));
+	};
+
+	test('inserts them right away, and keeps the rows not saved yet', async () => {
+		await show({ start: 'd.source' });
+		await addRow({ id: '9' });
+		await pasted(`${header}[1]\n[2]\n`);
+
+		expect(pasteSandboxRows).toHaveBeenCalledWith('box', 'd.source', { rows: `${header}[1]\n[2]\n` });
+		expect(screen.getByRole('alert').textContent).toBe('2 rows inserted.');
+		expect(status()).toContain('1 not saved');
+		expect(readSandboxTable).toHaveBeenCalledTimes(2);
+	});
+
+	test('sends only the rows within the limit, and says how many were dropped', async () => {
+		await show({ start: 'd.source', maxRows: 2 });
+		await pasted(`${header}[1]\n[2]\n[3]\n`);
+
+		expect(pasteSandboxRows).toHaveBeenCalledWith('box', 'd.source', { rows: `${header}[1]\n[2]\n` });
+		expect(screen.getByRole('alert').textContent).toBe('2 rows inserted. 1 row dropped because of the row limit.');
+	});
+
+	test.each([
+		['1\tone', /^Line 1 is not a complete JSON array/],
+		[header, /^There are no rows/],
+	])('sends nothing for %j', async (text, error) => {
+		await show({ start: 'd.source' });
+		await pasted(text);
+
+		expect(pasteSandboxRows).not.toHaveBeenCalled();
+		expect(screen.getByRole('alert').textContent).toMatch(error);
+	});
+});
+
+describe('copying rows', () => {
+	const writeText = jest.fn();
+	const text: string = '["id"]\n["UInt64"]\n[1]\n[2]\n';
+
+	beforeEach(() => {
+		writeText.mockReset();
+		Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+		jest.mocked(copySandboxText).mockResolvedValue({ ok: true, rows: text });
+	});
+
+	test('puts what ClickHouse wrote on the clipboard and says how much', async () => {
+		await show({ start: 'd.source' });
+		await click(button('Copy'));
+
+		expect(copySandboxText).toHaveBeenCalledWith('box', 'd.source');
+		expect(writeText).toHaveBeenCalledWith(text);
+		expect(screen.getByText('2 rows copied to the clipboard as JSONCompactEachRowWithNamesAndTypes.')).toBeTruthy();
+	});
+
+	test('says when the clipboard cannot be written', async () => {
+		jest.spyOn(console, 'error').mockImplementation(() => {});
+		writeText.mockRejectedValue(new Error('denied'));
+		await show({ start: 'd.source' });
+		await click(button('Copy'));
+
+		expect(screen.getByRole('alert').textContent).toBe('The rows could not be copied to the clipboard.');
+	});
+});
+
+describe('the Paste button', () => {
+	const text: string = '["id"]\n["UInt64"]\n[1]\n';
+
+	const useClipboard = (clipboard: object | undefined): void => {
+		Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+	};
+
+	test('inserts what the clipboard holds', async () => {
+		useClipboard({ readText: async () => text });
+		await show({ start: 'd.source' });
+		await click(button('Paste'));
+
+		expect(pasteSandboxRows).toHaveBeenCalledWith('box', 'd.source', { rows: text });
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	test.each([
+		['is not available', undefined],
+		['may not be read', { readText: () => Promise.reject(new Error('denied')) }],
+	])('asks for the text when the clipboard %s', async (_, clipboard) => {
+		useClipboard(clipboard);
+		await show({ start: 'd.source' });
+		await click(button('Paste'));
+
+		fireEvent.change(screen.getByRole('textbox', { name: 'Rows to paste' }), { target: { value: text } });
+		await click(screen.getByRole('button', { name: 'Insert rows' }));
+
+		expect(pasteSandboxRows).toHaveBeenCalledWith('box', 'd.source', { rows: text });
+	});
 });

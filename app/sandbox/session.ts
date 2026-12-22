@@ -4,6 +4,7 @@ import { createClient, executeQuery, type ChClientOptions, type ClickHouseClient
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
 import { quoteIdentifier, quoteTable, type QualifiedName } from './rewrite';
+import { composeTransferText, splitTransferText, transferFormat, type TransferLines } from './transfer';
 import { parseCellValue } from './cellValues';
 import { parseType, type ParsedType } from './columnTypes';
 import {
@@ -133,6 +134,15 @@ const insertSettings: ClickHouseSettings = {
 	input_format_null_as_default: 0,
 };
 
+const computedKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS', 'EPHEMERAL']);
+const copyTextSettings: ClickHouseSettings = {
+	date_time_output_format: 'simple',
+	output_format_json_map_as_array_of_tuples: 0,
+	output_format_json_named_tuples_as_objects: 1,
+	output_format_json_quote_64bit_integers: 0,
+	output_format_json_quote_denormals: 1,
+};
+
 export class SandboxSession {
 	private readonly client: ClickHouseClient;
 
@@ -254,6 +264,44 @@ export class SandboxSession {
 		return this.finishInsert(id, inserted);
 	}
 
+	public async copyText(id: string, original: string): Promise<string> {
+		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table', 'view', 'dictionary']);
+		const columns: string = await this.listTransferredColumns(object.table);
+		const result = await this.client.query({
+			query: `SELECT ${columns} FROM ${this.ownTable(id, object.table)} LIMIT ${this.config.maxRows}`,
+			format: transferFormat,
+			clickhouse_settings: this.withConfigured(copyTextSettings),
+		});
+
+		return result.text();
+	}
+
+	public async pasteText(id: string, original: string, text: string): Promise<SandboxInsertOutcome> {
+		const lines: TransferLines = splitTransferText(text);
+
+		if (!lines.ok) {
+			throw new Error(lines.error);
+		}
+
+		if (lines.rows.length > this.config.maxRows) {
+			throw new Error(`Too many rows to paste at once (row limit: ${this.config.maxRows.toLocaleString('en-US')}).`);
+		}
+
+		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
+		const columns: string = await this.listTransferredColumns(object.table);
+		const inserted: Promise<void> = this.client
+			.exec({
+				query: `INSERT INTO ${this.ownTable(id, object.table)} (${columns}) FORMAT ${transferFormat}`,
+				values: Readable.from([composeTransferText(lines.header, lines.rows)], { objectMode: false }),
+				clickhouse_settings: this.withConfigured({ ...insertSettings, flatten_nested: 0 }),
+			})
+			.then((result) => {
+				result.stream.resume();
+			});
+
+		return this.finishInsert(id, inserted);
+	}
+
 	public async copyRows(id: string, original: string, source: SandboxCopySource): Promise<SandboxInsertOutcome> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
 		const columns: string = (await this.loadColumns(object.table))
@@ -356,6 +404,18 @@ export class SandboxSession {
 				}
 			}),
 		);
+	}
+
+	private async listTransferredColumns(table: string): Promise<string> {
+		const columns: string[] = (await this.loadColumns(table))
+			.filter(({ type, defaultKind }) => !computedKinds.has(defaultKind) && !type.startsWith('AggregateFunction('))
+			.map((column) => quoteIdentifier(column.name));
+
+		if (columns.length === 0) {
+			throw new Error('The table has no columns whose values can be copied or pasted.');
+		}
+
+		return columns.join(', ');
 	}
 
 	private async finishInsert(id: string, inserted: Promise<unknown>): Promise<SandboxInsertOutcome> {

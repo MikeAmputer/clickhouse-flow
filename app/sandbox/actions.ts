@@ -33,6 +33,8 @@ export type InsertSandboxResult = ({ ok: true } & SandboxInsertOutcome) | Sandbo
 
 export type CopySandboxResult = { ok: true; problems: string[] } | SandboxFailure;
 
+export type CopyTextResult = ({ ok: true } & SerializedRows) | SandboxFailure;
+
 export type SerializedRows = {
 	rows: string;
 };
@@ -93,6 +95,26 @@ export async function insertSandboxRows(
 ): Promise<InsertSandboxResult> {
 	const outcome = await runInSandbox(`insert into "${table}" in the sandbox "${id}"`, (session) =>
 		session.insert(id, table, JSON.parse(rows) as SandboxInputRow[]),
+	);
+
+	return outcome.ok ? { ok: true, ...outcome.value } : outcome;
+}
+
+export async function copySandboxText(id: string, table: string): Promise<CopyTextResult> {
+	const outcome = await runInSandbox(`copy the rows of "${table}" in the sandbox "${id}"`, (session) =>
+		session.copyText(id, table),
+	);
+
+	return outcome.ok ? { ok: true, rows: outcome.value } : outcome;
+}
+
+export async function pasteSandboxRows(
+	id: string,
+	table: string,
+	{ rows }: SerializedRows,
+): Promise<InsertSandboxResult> {
+	const outcome = await runInSandbox(`paste into "${table}" in the sandbox "${id}"`, (session) =>
+		session.pasteText(id, table, rows),
 	);
 
 	return outcome.ok ? { ok: true, ...outcome.value } : outcome;

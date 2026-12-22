@@ -1,5 +1,6 @@
 import React, { useId, useState } from 'react';
 import { Button, Dialog } from '@mui/material';
+import { transferFormat } from '../../sandbox/transfer';
 import { dialogButtonStyle } from './ChSandboxToolbar';
 
 type ChSandboxDialogProps = {
@@ -57,8 +58,8 @@ export const PasteDialog: React.FC<PasteDialogProps> = ({ table, onAdd, onClose 
 	return (
 		<ChSandboxDialog
 			title={`Paste rows into ${table}`}
-			description="CSV, TSV or JSON. The first line may contain column names. Blank values take the default of the column."
-			confirmLabel="Add rows"
+			description={`Rows in ${transferFormat}: a line with column names, a line with types, then one row per line. They are inserted right away.`}
+			confirmLabel="Insert rows"
 			canConfirm={text.trim() !== ''}
 			isWide
 			onConfirm={() => onAdd(text)}

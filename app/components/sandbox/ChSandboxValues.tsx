@@ -4,7 +4,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
 import type { SandboxCell } from '../../sandbox/session';
 import { parseType } from '../../sandbox/columnTypes';
-import { isNullWord } from '../../sandbox/pasteRows';
+import { isNullWord } from '../../sandbox/cellText';
 import {
 	composeBlankValue,
 	describeShape,

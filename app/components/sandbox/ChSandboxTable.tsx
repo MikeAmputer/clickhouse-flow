@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { CircularProgress } from '@mui/material';
+import { CircularProgress, Snackbar } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import CallMergeIcon from '@mui/icons-material/CallMerge';
 import CloseIcon from '@mui/icons-material/Close';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import CopyAllIcon from '@mui/icons-material/CopyAll';
 import ContentPasteIcon from '@mui/icons-material/ContentPaste';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
 import DownloadIcon from '@mui/icons-material/FileDownloadOutlined';
@@ -14,8 +15,11 @@ import SaveIcon from '@mui/icons-material/SaveOutlined';
 import {
 	clearSandboxTables,
 	copySandboxRows,
+	copySandboxText,
 	deleteSandboxRows,
+	pasteSandboxRows,
 	readSandboxTable,
+	type CopyTextResult,
 	type ReadSandboxResult,
 	type SandboxFailure,
 } from '../../sandbox/actions';
@@ -29,7 +33,14 @@ import {
 } from '../../sandbox/selection';
 import type { SandboxCell, SandboxInputRow, SandboxTableData } from '../../sandbox/session';
 import { generateRows } from '../../sandbox/fakeRows';
-import { parsePastedRows, type PastedRows } from '../../sandbox/pasteRows';
+import { writeClipboard } from '../../sandbox/clipboard';
+import {
+	composeTransferText,
+	maxRequestBytes,
+	splitTransferText,
+	transferFormat,
+	type TransferLines,
+} from '../../sandbox/transfer';
 import { PasteDialog, RowCountDialog } from './ChSandboxDialogs';
 import ChSandboxGrid, { type SandboxDraft, type SandboxDraftChanges } from './ChSandboxGrid';
 import { PanelButton, PanelMenu, PanelSeparator, type PanelChoice } from './ChSandboxToolbar';
@@ -111,6 +122,8 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 	const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
 	const [dialog, setDialog] = useState<OpenDialog | null>(null);
 	const [reloads, setReloads] = useState<number>(0);
+	const [isCopying, setCopying] = useState<boolean>(false);
+	const [notice, setNotice] = useState<string | null>(null);
 
 	const requested: number = version + reloads;
 	const isLoading: boolean = loaded?.version !== requested || loaded.isMerged !== isMerged;
@@ -247,42 +260,83 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		}
 	};
 
-	const paste = (text: string): void => {
-		if (!data || !isEditable || isBusy) {
+	const paste = async (text: string): Promise<void> => {
+		if (!isEditable || isBusy) {
 			return;
 		}
 
-		const pasted: PastedRows = parsePastedRows(text, data.columns);
+		const lines: TransferLines = splitTransferText(text);
 
-		if (!pasted.ok) {
-			onMessage({ severity: 'error', paragraphs: [pasted.error] });
+		if (!lines.ok || lines.rows.length === 0) {
+			onMessage({ severity: 'error', paragraphs: [lines.ok ? 'There are no rows to insert.' : lines.error] });
 			return;
 		}
 
-		const kept: SandboxDraft[] = drafts.filter((draft) => Object.keys(draft.cells).length > 0);
+		const sent: string[] = lines.rows.slice(0, maxRows);
+		const rowsText: string = composeTransferText(lines.header, sent);
 
-		if (kept.length + pasted.rows.length > maxRows) {
-			const room: string = countRows(maxRows - kept.length);
-
-			onMessage({
-				severity: 'error',
-				paragraphs: [
-					`Nothing was pasted: ${countRows(pasted.rows.length)} do not fit, there is room for ${room}. ${draftLimit}`,
-				],
-			});
+		if (new Blob([JSON.stringify(rowsText)]).size > maxRequestBytes) {
+			onMessage({ severity: 'error', paragraphs: ['Nothing was pasted: the rows are larger than 50 MB.'] });
 			return;
 		}
 
-		if (pasted.ignored.length > 0) {
-			onMessage({
-				severity: 'info',
-				paragraphs: [`Columns that cannot be filled were skipped: ${pasted.ignored.join(', ')}.`],
-			});
-		} else {
-			onMessage();
+		const result = await run(() => pasteSandboxRows(id, table, { rows: rowsText }));
+
+		if (!result) {
+			return;
 		}
 
-		addRows(pasted.rows, kept);
+		const dropped: number = lines.rows.length - sent.length;
+		const left: string = dropped > 0 ? ` ${countRows(dropped)} dropped because of the row limit.` : '';
+		const done: string = `${countRows(sent.length)} inserted.${left}`;
+		const unprocessed: string[] = result.viewFailure ? [`No view processed the rows. ${result.viewFailure}`] : [];
+
+		onMessage(...composeOutcome(done, [...unprocessed, ...result.reloadFailures]));
+	};
+
+	const pasteFromClipboard = async (): Promise<void> => {
+		let text: string;
+
+		try {
+			text = await navigator.clipboard.readText();
+		} catch {
+			setDialog('paste');
+			return;
+		}
+
+		await paste(text);
+	};
+
+	const copy = async (): Promise<void> => {
+		setCopying(true);
+
+		try {
+			const result: CopyTextResult = await copySandboxText(id, table);
+
+			if (!result.ok) {
+				if (result.gone) {
+					onGone();
+				} else {
+					onMessage({ severity: 'error', paragraphs: [result.error] });
+				}
+
+				return;
+			}
+
+			const lines: TransferLines = splitTransferText(result.rows);
+
+			if (!lines.ok) {
+				throw new Error(lines.error);
+			}
+
+			await writeClipboard(result.rows);
+			setNotice(`${countRows(lines.rows.length)} copied to the clipboard as ${transferFormat}.`);
+		} catch (error) {
+			console.error(`Failed to copy the rows of "${table}":`, error);
+			onMessage({ severity: 'error', paragraphs: ['The rows could not be copied to the clipboard.'] });
+		} finally {
+			setCopying(false);
+		}
 	};
 
 	const closeDialog = (): void => setDialog(null);
@@ -393,8 +447,8 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 							label="Paste"
 							icon={ContentPasteIcon}
 							disabled={isBusy}
-							hint="Add rows from CSV, TSV or JSON. Ctrl+V in the table does the same."
-							onClick={() => setDialog('paste')}
+							hint={`Insert rows from the clipboard, given as ${transferFormat}. Ctrl+V in the table does the same.`}
+							onClick={pasteFromClipboard}
 						/>
 						<PanelButton
 							label="Generate"
@@ -413,6 +467,14 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 						<PanelSeparator />
 					</>
 				)}
+
+				<PanelButton
+					label="Copy"
+					icon={CopyAllIcon}
+					disabled={isLocked || isCopying || !data || data.hint !== null}
+					hint={`Copy up to ${countRows(maxRows)} as ${transferFormat}, in no guaranteed order. Computed columns (MATERIALIZED, ALIAS, EPHEMERAL) and AggregateFunction columns are not copied.`}
+					onClick={copy}
+				/>
 
 				{data?.canMerge && (
 					<PanelButton
@@ -479,6 +541,14 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					<CircularProgress size={12} color="inherit" aria-label="Working" style={{ marginLeft: 'auto' }} />
 				)}
 			</div>
+
+			<Snackbar
+				open={notice !== null}
+				message={notice}
+				autoHideDuration={5000}
+				anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+				onClose={() => setNotice(null)}
+			/>
 
 			{dialog === 'paste' && (
 				<PasteDialog

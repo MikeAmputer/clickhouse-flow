@@ -2,7 +2,7 @@ import type { Faker } from '@faker-js/faker';
 import { parseTupleField, parseType, type ParsedType } from './columnTypes';
 import type { SandboxCell, SandboxColumn, SandboxInputRow } from './session';
 import { listEnumNames } from './cellValues';
-import { toCell } from './pasteRows';
+import { toCell } from './cellText';
 
 type NamedValue = {
 	name: RegExp;

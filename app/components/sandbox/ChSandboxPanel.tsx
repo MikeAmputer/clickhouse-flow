@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState, type CSSProperties } f
 import { Alert, Button, CircularProgress, Dialog } from '@mui/material';
 import { insertSandboxRows, type SandboxFailure } from '../../sandbox/actions';
 import { findSandboxObject, findViewTarget, type SandboxRole, type SandboxSelection } from '../../sandbox/selection';
+import { maxRequestBytes } from '../../sandbox/transfer';
 import type { SandboxObject } from '../../sandbox/session';
 import type { ActiveSandbox } from '../../sandbox/useSandbox';
 import { formatDefinition } from '../ChDiffPanel';
@@ -38,7 +39,6 @@ const panelTabs: readonly PanelTab[] = ['Data', 'Definition'];
 const initialHeight: number = 320;
 const minHeight: number = 140;
 const reservedForCanvas: number = 140;
-const maxSavedBytes: number = 49 * 1024 * 1024;
 const tooLargeToSave =
 	'These rows are larger than 50 MB, which is too much to save at once. Save them in several parts';
 
@@ -239,7 +239,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 		const { table: target, rows } = drafts;
 		const serialized: string = JSON.stringify(rows.map((draft) => draft.cells));
 
-		if (new Blob([JSON.stringify(serialized)]).size > maxSavedBytes) {
+		if (new Blob([JSON.stringify(serialized)]).size > maxRequestBytes) {
 			onSelect(target);
 			const reason: string = `${tooLargeToSave}${allowsRealData ? ', or copy them from the real table' : ''}.`;
 

@@ -3,7 +3,7 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import type { SandboxCell, SandboxColumn, SandboxInputRow } from '../../sandbox/session';
 import { listEmptyValues, listEnumNames } from '../../sandbox/cellValues';
-import { isNullWord } from '../../sandbox/pasteRows';
+import { isNullWord } from '../../sandbox/cellText';
 import { maxDetailWidth, widenColumns, type DetailWidth } from '../../sandbox/columnWidths';
 import { composeRowDetails, hasItems, type RowDetail } from '../../sandbox/rowDetails';
 import ChSandboxResizeHandle from './ChSandboxResizeHandle';
