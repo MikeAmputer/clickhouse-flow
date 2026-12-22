@@ -55,6 +55,7 @@ export type ChSandboxTableProps = {
 	copyEngine: string;
 	hasProjections: boolean;
 	allowsRealData: boolean;
+	maxRows: number;
 	role: SandboxRole;
 	selection: SandboxSelection;
 	height: number;
@@ -66,6 +67,7 @@ export type ChSandboxTableProps = {
 	onSave: () => void;
 	onMessage: (...messages: SandboxMessage[]) => void;
 	onReadError: (error: string) => void;
+	onRead: (hasMore: boolean) => void;
 	onGone: () => void;
 };
 
@@ -91,6 +93,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		copyEngine,
 		hasProjections,
 		allowsRealData,
+		maxRows,
 		role,
 		selection,
 		drafts,
@@ -100,6 +103,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		onDraftsChange,
 		onMessage,
 		onReadError,
+		onRead,
 		onGone,
 	} = props;
 	const [loaded, setLoaded] = useState<LoadedTable | null>(null);
@@ -134,6 +138,8 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					onReadError(result.error);
 				}
 
+				onRead(result.ok && result.data.hasMore);
+
 				setLoaded({ data: result.ok ? result.data : null, isMerged, version: requested });
 				setSelected(new Set());
 			});
@@ -141,7 +147,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		return () => {
 			isOutdated = true;
 		};
-	}, [id, table, isMerged, requested, onGone, onReadError]);
+	}, [id, table, isMerged, requested, onGone, onReadError, onRead]);
 
 	const data: SandboxTableData | null = loaded?.data ?? null;
 	const rows: readonly SandboxCell[][] = data?.rows ?? [];
@@ -157,10 +163,21 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 	const hasOnlyDrafts: boolean = selectedRows.length === 0 && selectedDrafts.size > 0;
 	const canDelete: boolean = hasOnlyDrafts || (selectedRows.length > 0 && data?.rowIds != null);
 
+	const isFull: boolean = drafts.length >= maxRows;
+	const draftLimit: string = `The sandbox allows ${countRows(maxRows)} waiting to be saved. Save or cancel some to add more.`;
+
 	const addRows = (added: readonly SandboxInputRow[], kept: readonly SandboxDraft[] = drafts): void => {
 		const firstKey: number = (drafts[drafts.length - 1]?.key ?? -1) + 1;
 
 		onDraftsChange([...kept, ...added.map((cells, index): SandboxDraft => ({ key: firstKey + index, cells }))]);
+	};
+
+	const reportLeftOut = (added: number, wanted: number): void => {
+		if (added < wanted) {
+			const count: string = `${added.toLocaleString('en-US')} of ${countRows(wanted)}`;
+
+			onMessage({ severity: 'warning', paragraphs: [`Only ${count} added. ${draftLimit}`] });
+		}
 	};
 
 	const changeDraft = (key: number, changes: SandboxDraftChanges): void => {
@@ -189,10 +206,14 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			.map((column, index) => ({ ...column, index }))
 			.filter((column) => column.editable && column.kind !== 'EPHEMERAL');
 
-		addRows([
+		const duplicates: SandboxInputRow[] = [
 			...selectedRows.map((row) => Object.fromEntries(copied.map(({ name, index }) => [name, rows[row][index]]))),
 			...Array.from(selectedDrafts, (draft) => draft.cells),
-		]);
+		];
+		const added: SandboxInputRow[] = duplicates.slice(0, maxRows - drafts.length);
+
+		addRows(added);
+		reportLeftOut(added.length, duplicates.length);
 	};
 
 	const remove = async (): Promise<void> => {
@@ -238,6 +259,20 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			return;
 		}
 
+		const kept: SandboxDraft[] = drafts.filter((draft) => Object.keys(draft.cells).length > 0);
+
+		if (kept.length + pasted.rows.length > maxRows) {
+			const room: string = countRows(maxRows - kept.length);
+
+			onMessage({
+				severity: 'error',
+				paragraphs: [
+					`Nothing was pasted: ${countRows(pasted.rows.length)} do not fit, there is room for ${room}. ${draftLimit}`,
+				],
+			});
+			return;
+		}
+
 		if (pasted.ignored.length > 0) {
 			onMessage({
 				severity: 'info',
@@ -247,26 +282,26 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			onMessage();
 		}
 
-		addRows(
-			pasted.rows,
-			drafts.filter((draft) => Object.keys(draft.cells).length > 0),
-		);
+		addRows(pasted.rows, kept);
 	};
 
 	const closeDialog = (): void => setDialog(null);
 
-	const generate = async (count: number | null): Promise<void> => {
+	const generate = async (count: number): Promise<void> => {
 		closeDialog();
 
-		if (data && count !== null) {
-			addRows(await generateRows(data.columns, count, rows.length + drafts.length + 1));
+		if (data) {
+			const fitting: number = Math.min(count, maxRows - drafts.length);
+
+			addRows(await generateRows(data.columns, fitting, rows.length + drafts.length + 1));
+			reportLeftOut(fitting, count);
 		}
 	};
 
-	const copyRows = async (tables: string[], count: number | null): Promise<void> => {
+	const copyRows = async (tables: string[], count: number, reportsPartialCopies: boolean): Promise<void> => {
 		closeDialog();
 
-		const result = await run(() => copySandboxRows(configName, id, tables, count));
+		const result = await run(() => copySandboxRows(configName, id, tables, count, reportsPartialCopies));
 
 		if (result && result.problems.length > 0) {
 			onMessage({ severity: 'warning', paragraphs: result.problems });
@@ -321,11 +356,11 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			>
 				{isEditable && (
 					<>
-						<PanelButton label="Row" icon={AddIcon} disabled={isBusy} onClick={() => addRows([{}])} />
+						<PanelButton label="Row" icon={AddIcon} disabled={isBusy || isFull} onClick={() => addRows([{}])} />
 						<PanelButton
 							label="Duplicate"
 							icon={ContentCopyIcon}
-							disabled={isBusy || selected.size === 0}
+							disabled={isBusy || isFull || selected.size === 0}
 							onClick={duplicate}
 						/>
 						<PanelButton
@@ -364,7 +399,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 						<PanelButton
 							label="Generate"
 							icon={AutoAwesomeIcon}
-							disabled={isBusy}
+							disabled={isBusy || isFull}
 							hint="Add rows with fake values"
 							onClick={() => setDialog('generate')}
 						/>
@@ -461,7 +496,8 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					title={`Generate rows for ${table}`}
 					description="Values are chosen by the name and type of each column. You can change them before you save the rows."
 					confirmLabel="Generate"
-					initialCount={generatedCount}
+					initialCount={Math.min(generatedCount, maxRows)}
+					maxCount={maxRows}
 					onClose={closeDialog}
 					onConfirm={generate}
 				/>
@@ -472,10 +508,10 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					title={`Copy real rows into ${table}`}
 					description="The rows are saved in the sandbox right away, and the views process them."
 					confirmLabel="Copy"
-					initialCount={copiedCount}
-					allRowsLabel="All rows"
+					initialCount={Math.min(copiedCount, maxRows)}
+					maxCount={maxRows}
 					onClose={closeDialog}
-					onConfirm={(count) => copyRows([table], count)}
+					onConfirm={(count) => copyRows([table], count, false)}
 				/>
 			)}
 
@@ -484,11 +520,10 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					title="Fill lookups with real rows"
 					description={`These tables and dictionaries are only looked up by views: ${lookups.join(', ')}.`}
 					confirmLabel="Copy"
-					initialCount={copiedCount}
-					allRowsLabel="All rows"
-					startsWithAll
+					initialCount={maxRows}
+					maxCount={maxRows}
 					onClose={closeDialog}
-					onConfirm={(count) => copyRows(lookups, count)}
+					onConfirm={(count) => copyRows(lookups, count, true)}
 				/>
 			)}
 		</>

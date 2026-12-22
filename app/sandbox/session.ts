@@ -49,6 +49,7 @@ export type SandboxTableData = {
 	rowIds: string[] | null;
 	canInsert: boolean;
 	canMerge: boolean;
+	hasMore: boolean;
 	hint: string | null;
 };
 
@@ -62,7 +63,7 @@ export type SandboxInsertOutcome = {
 export type SandboxCopySource = {
 	client: ClickHouseClient;
 	table: QualifiedName;
-	limit: number | null;
+	limit: number;
 };
 
 export class SandboxGoneError extends Error {
@@ -196,11 +197,13 @@ export class SandboxSession {
 		const expressions: string[] = [...columns.map(composeDisplayExpression), ...(isOrdered ? [rowId] : [])];
 		const suffix: string = isOrdered ? ' ORDER BY _block_number, _block_offset' : '';
 
-		const rows: SandboxCell[][] = hint
+		const { maxRows } = this.config;
+		const read: SandboxCell[][] = hint
 			? []
 			: await this.readCells(
-					`SELECT ${expressions.join(', ')} FROM ${this.ownTable(id, object.table)}${isMerged ? ' FINAL' : ''}${suffix}`,
+					`SELECT ${expressions.join(', ')} FROM ${this.ownTable(id, object.table)}${isMerged ? ' FINAL' : ''}${suffix} LIMIT ${maxRows + 1}`,
 				);
+		const rows: SandboxCell[][] = read.slice(0, maxRows);
 
 		return {
 			columns: columns.map((column) => toSandboxColumn(column, isStored)),
@@ -208,11 +211,16 @@ export class SandboxSession {
 			rowIds: isOrdered && isStored ? rows.map((row) => row[row.length - 1] as string) : null,
 			canInsert: isStored,
 			canMerge,
+			hasMore: read.length > maxRows,
 			hint,
 		};
 	}
 
 	public async insert(id: string, original: string, rows: readonly SandboxInputRow[]): Promise<SandboxInsertOutcome> {
+		if (rows.length > this.config.maxRows) {
+			throw new Error(`Too many rows to save at once (row limit: ${this.config.maxRows.toLocaleString('en-US')}).`);
+		}
+
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
 		const columns: Map<string, StoredColumn> = new Map(
 			(await this.loadColumns(object.table)).map((column): [string, StoredColumn] => [column.name, column]),
@@ -252,10 +260,8 @@ export class SandboxSession {
 			.filter((column) => column.defaultKind !== 'ALIAS' && column.defaultKind !== 'EPHEMERAL')
 			.map((column) => quoteIdentifier(column.name))
 			.join(', ');
-		const limit: string = source.limit === null ? '' : ` LIMIT ${source.limit}`;
-
 		const { stream } = await source.client.exec({
-			query: `SELECT ${columns} FROM ${quoteTable(source.table)}${limit} FORMAT Native`,
+			query: `SELECT ${columns} FROM ${quoteTable(source.table)} LIMIT ${source.limit} FORMAT Native`,
 		});
 
 		const inserted: Promise<void> = this.client

@@ -69,6 +69,7 @@
     "database": "flow_sandbox",
     "clickhouseSettings": {
       "allow_suspicious_low_cardinality_types": 1
-    }
+    },
+    "maxRows": 1000
   }
 }

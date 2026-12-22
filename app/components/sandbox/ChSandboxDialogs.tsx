@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react';
-import { Button, Checkbox, Dialog, FormControlLabel } from '@mui/material';
+import { Button, Dialog } from '@mui/material';
 import { dialogButtonStyle } from './ChSandboxToolbar';
 
 type ChSandboxDialogProps = {
@@ -90,23 +90,21 @@ export type RowCountDialogProps = {
 	description: string;
 	confirmLabel: string;
 	initialCount: number;
-	allRowsLabel?: string;
-	startsWithAll?: boolean;
-	onConfirm: (count: number | null) => void;
+	maxCount: number;
+	onConfirm: (count: number) => void;
 	onClose: () => void;
 };
 
 export const RowCountDialog: React.FC<RowCountDialogProps> = (props) => {
 	const [count, setCount] = useState<string>(String(props.initialCount));
-	const [isAll, setAll] = useState<boolean>(props.startsWithAll ?? false);
 
 	return (
 		<ChSandboxDialog
 			title={props.title}
 			description={props.description}
 			confirmLabel={props.confirmLabel}
-			canConfirm={isAll || /^[1-9]\d*$/.test(count)}
-			onConfirm={() => props.onConfirm(isAll ? null : Number(count))}
+			canConfirm={/^[1-9]\d*$/.test(count)}
+			onConfirm={() => props.onConfirm(Number(count))}
 			onClose={props.onClose}
 		>
 			<div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -116,27 +114,23 @@ export const RowCountDialog: React.FC<RowCountDialogProps> = (props) => {
 						autoFocus
 						type="number"
 						min={1}
+						max={props.maxCount}
 						step={1}
 						value={count}
-						disabled={isAll}
-						onChange={(event) => setCount(event.target.value)}
+						onChange={(event) => {
+							const typed: string = event.target.value;
+
+							setCount(Number(typed) > props.maxCount ? String(props.maxCount) : typed);
+						}}
 						style={{
 							width: 110,
 							padding: '4px 8px',
 							border: '1px solid #bdbdbd',
 							borderRadius: 4,
-							color: isAll ? '#9e9e9e' : '#000',
+							color: '#000',
 						}}
 					/>
 				</label>
-
-				{props.allRowsLabel && (
-					<FormControlLabel
-						control={<Checkbox size="small" checked={isAll} onChange={(event) => setAll(event.target.checked)} />}
-						label={props.allRowsLabel}
-						slotProps={{ typography: { variant: 'body2' } }}
-					/>
-				)}
 			</div>
 		</ChSandboxDialog>
 	);

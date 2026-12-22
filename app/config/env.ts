@@ -44,6 +44,7 @@ export const ENV = parseEnv(process.env, {
 	CHF_SANDBOX_DB_TLS_KEY_PATH: z.string().optional(),
 	CHF_SANDBOX_LIFETIME_MINUTES: z.coerce.number().positive().optional(),
 	CHF_SANDBOX_ALLOW_REAL_DATA: z.coerce.boolean().optional(),
+	CHF_SANDBOX_MAX_ROWS: z.coerce.number().int().positive().optional(),
 	CHF_SANDBOX_REPLACE_LOG_TABLES: z.coerce.boolean().optional(),
 	CHF_SANDBOX_REPLACE_MEMORY_TABLES: z.coerce.boolean().optional(),
 	CHF_SANDBOX_CLICKHOUSE_SETTINGS: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),

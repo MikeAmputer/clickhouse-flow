@@ -92,6 +92,7 @@ const makeData = (overrides: Partial<SandboxTableData> = {}): SandboxTableData =
 	rowIds: ['a-1', 'a-2'],
 	canInsert: true,
 	canMerge: false,
+	hasMore: false,
 	hint: null,
 	...overrides,
 });
@@ -112,9 +113,17 @@ type HarnessProps = {
 	error?: string | null;
 	objects?: SandboxObject[];
 	allowsRealData?: boolean;
+	maxRows?: number;
 };
 
-const Harness: React.FC<HarnessProps> = ({ start, id = 'box', error = null, objects = [], allowsRealData = true }) => {
+const Harness: React.FC<HarnessProps> = ({
+	start,
+	id = 'box',
+	error = null,
+	objects = [],
+	allowsRealData = true,
+	maxRows = 1000,
+}) => {
 	const [selected, setSelected] = useState<string>(start);
 	const sandbox: ActiveSandbox = {
 		start,
@@ -132,6 +141,7 @@ const Harness: React.FC<HarnessProps> = ({ start, id = 'box', error = null, obje
 			<ChSandboxPanel
 				configName="shown"
 				allowsRealData={allowsRealData}
+				maxRows={maxRows}
 				sandbox={sandbox}
 				selection={selection}
 				tables={tables}
@@ -900,6 +910,49 @@ describe('removing rows', () => {
 	});
 });
 
+describe('row limit', () => {
+	test('warns when the table holds more rows than are shown', async () => {
+		jest.mocked(readSandboxTable).mockResolvedValue({ ok: true, data: makeData({ hasMore: true }) });
+		await show({ start: 'd.source', maxRows: 2 });
+
+		expect(screen.getByRole('alert').textContent).toContain(
+			'more rows in the table than the sandbox shows at once (2 rows)',
+		);
+	});
+
+	test('pastes nothing when the rows do not all fit', async () => {
+		await show({ start: 'd.source', maxRows: 2 });
+		await act(async () => paste('id\n1\n2\n3'));
+
+		expect(screen.getByRole('alert').textContent).toContain('Nothing was pasted');
+		expect(status()).toBe('2 rows');
+	});
+
+	test('duplicates only what fits, and says so', async () => {
+		await show({ start: 'd.source', maxRows: 1 });
+		await click(screen.getByRole('cell', { name: 'one' }));
+		fireEvent.click(screen.getByRole('cell', { name: '2' }), { shiftKey: true });
+		await click(button('Duplicate'));
+
+		expect(screen.getByRole('alert').textContent).toContain('Only 1 of 2 rows added');
+		expect(status()).toContain('1 not saved');
+		expect(button('Row').hasAttribute('disabled')).toBe(true);
+	});
+
+	test('does not copy more rows than the limit', async () => {
+		await show({ start: 'd.source', maxRows: 50 });
+		await choose('Copy from real', 'Into this table…');
+
+		const input = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Rows' });
+
+		expect(input.value).toBe('50');
+		fireEvent.change(input, { target: { value: '51' } });
+		expect(input.value).toBe('50');
+		await click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Copy' }));
+		expect(copySandboxRows).toHaveBeenCalledWith('shown', 'box', ['d.source'], 50, false);
+	});
+});
+
 describe('real rows', () => {
 	test('are copied into the table', async () => {
 		await show({ start: 'd.source' });
@@ -908,7 +961,7 @@ describe('real rows', () => {
 		expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Rows' }).value).toBe('100');
 		await click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Copy' }));
 
-		expect(copySandboxRows).toHaveBeenCalledWith('shown', 'box', ['d.source'], 100);
+		expect(copySandboxRows).toHaveBeenCalledWith('shown', 'box', ['d.source'], 100, false);
 	});
 
 	test('need a valid number of rows', async () => {
@@ -927,7 +980,7 @@ describe('real rows', () => {
 		await choose('Copy from real', 'Fill lookups…');
 		await click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Copy' }));
 
-		expect(copySandboxRows).toHaveBeenCalledWith('shown', 'box', ['d.lookup'], null);
+		expect(copySandboxRows).toHaveBeenCalledWith('shown', 'box', ['d.lookup'], 1000, true);
 		expect(screen.getByRole('alert').textContent).toBe('d.lookup was not copied. Reason.');
 	});
 

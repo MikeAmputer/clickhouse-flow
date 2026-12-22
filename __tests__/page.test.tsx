@@ -186,6 +186,7 @@ describe('Home comparison', () => {
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
 			sandboxEnabled: false,
 			sandboxAllowsRealData: true,
+			sandboxMaxRows: 1000,
 		});
 		jest.mocked(getDatabaseInfo).mockResolvedValue(success);
 		jest
@@ -365,6 +366,7 @@ describe('Home sandbox', () => {
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
 			sandboxEnabled,
 			sandboxAllowsRealData: true,
+			sandboxMaxRows: 1000,
 		});
 	};
 
@@ -440,6 +442,7 @@ describe('Home', () => {
 			materializedViewsConfig: { renderMode: 'AS_SELECT' },
 			sandboxEnabled: false,
 			sandboxAllowsRealData: true,
+			sandboxMaxRows: 1000,
 		});
 		jest
 			.mocked(getDatabaseInfo)

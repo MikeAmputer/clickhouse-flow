@@ -821,6 +821,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 							<ChSandboxPanel
 								configName={dbConfigName}
 								allowsRealData={appSettings.sandboxAllowsRealData}
+								maxRows={appSettings.sandboxMaxRows}
 								sandbox={sandbox}
 								selection={sandboxSelection}
 								tables={tablesByName}

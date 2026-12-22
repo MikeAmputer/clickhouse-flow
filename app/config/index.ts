@@ -65,6 +65,7 @@ export interface SandboxConfig {
 	database: string;
 	lifetimeMinutes: number;
 	allowRealData: boolean;
+	maxRows: number;
 	replaceLogTables: boolean;
 	replaceMemoryTables: boolean;
 	clickhouseSettings: ClickHouseSettingValues;
@@ -98,6 +99,7 @@ const defaultConfig: ConfigFile = {
 		database: '',
 		lifetimeMinutes: 120,
 		allowRealData: true,
+		maxRows: 1000,
 		replaceLogTables: false,
 		replaceMemoryTables: false,
 		clickhouseSettings: {},
@@ -393,6 +395,7 @@ function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
 		database: ENV.CHF_SANDBOX_DB_NAME ?? section.database ?? defaults.database,
 		lifetimeMinutes: ENV.CHF_SANDBOX_LIFETIME_MINUTES ?? section.lifetimeMinutes ?? defaults.lifetimeMinutes,
 		allowRealData: ENV.CHF_SANDBOX_ALLOW_REAL_DATA ?? section.allowRealData ?? defaults.allowRealData,
+		maxRows: ENV.CHF_SANDBOX_MAX_ROWS ?? section.maxRows ?? defaults.maxRows,
 		replaceLogTables: ENV.CHF_SANDBOX_REPLACE_LOG_TABLES ?? section.replaceLogTables ?? defaults.replaceLogTables,
 		replaceMemoryTables:
 			ENV.CHF_SANDBOX_REPLACE_MEMORY_TABLES ?? section.replaceMemoryTables ?? defaults.replaceMemoryTables,
@@ -418,6 +421,7 @@ function findSandboxProblems({
 	database,
 	lifetimeMinutes,
 	allowRealData,
+	maxRows,
 	replaceLogTables,
 	replaceMemoryTables,
 	clickhouseSettings,
@@ -440,6 +444,10 @@ function findSandboxProblems({
 
 	if (typeof lifetimeMinutes !== 'number' || !(lifetimeMinutes > 0)) {
 		problems.push('lifetimeMinutes is not a positive number');
+	}
+
+	if (!Number.isInteger(maxRows) || maxRows < 1) {
+		problems.push('maxRows is not a positive whole number');
 	}
 
 	Object.entries({ allowRealData, replaceLogTables, replaceMemoryTables }).forEach(([name, value]) => {

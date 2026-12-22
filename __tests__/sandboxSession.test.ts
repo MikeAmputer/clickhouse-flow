@@ -18,6 +18,7 @@ const config: SandboxConfig = {
 	database: 'box',
 	lifetimeMinutes: 2,
 	allowRealData: true,
+	maxRows: 1000,
 	replaceLogTables: true,
 	replaceMemoryTables: true,
 	clickhouseSettings: {},
@@ -285,12 +286,32 @@ describe('read', () => {
 		expect(data.columns.map((column) => column.editable)).toEqual([true, false, false, true, true]);
 	});
 
+	test('returns no more rows than the limit, and tells that there are more', async () => {
+		respond({ objects: [marker, stored('table', 'd.a', 'MergeTree', '')], columns: columns.slice(0, 1) });
+		queryCells.mockResolvedValue([['1'], ['2'], ['3']]);
+
+		const limited = new SandboxSession({ ...config, maxRows: 2 });
+
+		expect(await limited.read(id, 'd.a', false)).toMatchObject({ rows: [['1'], ['2']], hasMore: true });
+		expect(queryCells.mock.calls[0][0]).toMatch(/ LIMIT 3$/);
+
+		queryCells.mockResolvedValue([['1'], ['2']]);
+		expect(await limited.read(id, 'd.a', false)).toMatchObject({ rows: [['1'], ['2']], hasMore: false });
+	});
+
+	test('saves no more rows at once than the limit', async () => {
+		const limited = new SandboxSession({ ...config, maxRows: 1 });
+
+		await expect(limited.insert(id, 'd.a', [{ id: '1' }, { id: '2' }])).rejects.toThrow('row limit: 1');
+		expect(insert).not.toHaveBeenCalled();
+	});
+
 	test('merged rows are read with FINAL and cannot be deleted', async () => {
 		respond({ objects: [marker, stored('table', 'd.a', 'ReplacingMergeTree')], columns: columns.slice(0, 1) });
 		queryCells.mockResolvedValue([['1']]);
 
 		expect(await session().read(id, 'd.a', true)).toMatchObject({ rows: [['1']], rowIds: null, canMerge: true });
-		expect(queryCells.mock.calls[0][0]).toMatch(/ FINAL$/);
+		expect(queryCells.mock.calls[0][0]).toMatch(/ FINAL LIMIT 1001$/);
 	});
 
 	test('a plain view shows its rows, read-only', async () => {
@@ -549,7 +570,7 @@ describe('changes', () => {
 	describe('copying real rows', () => {
 		const realRows = { name: 'stream of the real table' };
 		const readReal: jest.Mock = jest.fn();
-		const source = (limit: number | null): SandboxCopySource => ({
+		const source = (limit: number): SandboxCopySource => ({
 			client: { exec: readReal } as unknown as ClickHouseClient,
 			table: { database: 'real', table: 'a' },
 			limit,
@@ -584,12 +605,6 @@ describe('changes', () => {
 					},
 				],
 			]);
-		});
-
-		test('reads all of them without a limit', async () => {
-			await session().copyRows(id, 'd.a', source(null));
-
-			expect(readReal).toHaveBeenCalledWith({ query: 'SELECT `id`, `day` FROM `real`.`a` FORMAT Native' });
 		});
 
 		test('reads nothing for a table outside the sandbox', async () => {

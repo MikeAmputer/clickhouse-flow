@@ -14,6 +14,7 @@ import type { ChTableProps } from '../ChTable';
 export type ChSandboxPanelProps = {
 	configName: string;
 	allowsRealData: boolean;
+	maxRows: number;
 	sandbox: ActiveSandbox;
 	selection: SandboxSelection;
 	tables: ReadonlyMap<string, ChTableProps>;
@@ -143,9 +144,10 @@ type SandboxTablesProps = ChSandboxPanelProps & {
 };
 
 const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
-	const { id, sandbox, selection, tables, height, allowsRealData, onSelect, onReopen } = props;
+	const { id, sandbox, selection, tables, height, allowsRealData, maxRows, onSelect, onReopen } = props;
 	const [drafts, setDrafts] = useState<TableDrafts>({ table: sandbox.selected, rows: [] });
 	const [shownMessages, setShownMessages] = useState<ShownMessages | null>(null);
+	const [cutOffTable, setCutOffTable] = useState<string | null>(null);
 	const [isBusy, setBusy] = useState<boolean>(false);
 	const [isGone, setGone] = useState<boolean>(false);
 	const [version, setVersion] = useState<number>(0);
@@ -163,6 +165,15 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 		? (object?.problem ?? null)
 		: describeLeftOut(selection, current, table?.engine ?? '');
 	const messages: SandboxMessage[] = shownMessages?.selected === selected ? shownMessages.messages : [];
+	const cutOffWarning: SandboxMessage | null =
+		cutOffTable === selected
+			? {
+					severity: 'warning',
+					paragraphs: [
+						`There are more rows in the table than the sandbox shows at once (${countRows(maxRows)}). ClickHouse may return rows in a different order, so some that you expect can be missing.`,
+					],
+				}
+			: null;
 	const isMaterialized: boolean = role === 'materialized-view' || role === 'refreshable-view';
 	const target: string | null = isMaterialized ? findViewTarget(selection, stored) : null;
 
@@ -184,7 +195,15 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 			return { selected, messages: [...kept, { severity: 'error', paragraphs: [error] }] };
 		});
 	}, []);
+	const onRead = useCallback((hasMore: boolean): void => {
+		setCutOffTable(hasMore ? latestSelected.current : null);
+	}, []);
 	const dismiss = (dismissed: SandboxMessage): void => {
+		if (dismissed === cutOffWarning) {
+			setCutOffTable(null);
+			return;
+		}
+
 		setShownMessages((latest) => latest && { ...latest, messages: latest.messages.filter((m) => m !== dismissed) });
 	};
 	const onGone = useCallback((): void => setGone(true), []);
@@ -297,7 +316,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 				</Alert>
 			)}
 
-			{messages.map((message, index) => (
+			{[...(cutOffWarning ? [cutOffWarning] : []), ...messages].map((message, index) => (
 				<Alert
 					key={index}
 					severity={message.severity}
@@ -344,6 +363,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					copyEngine={shown?.engine ?? tables.get(stored)?.engine ?? ''}
 					hasProjections={Boolean(tables.get(stored)?.projections?.length)}
 					allowsRealData={allowsRealData}
+					maxRows={props.maxRows}
 					role={role}
 					selection={selection}
 					height={height}
@@ -355,6 +375,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					onSave={save}
 					onMessage={onMessage}
 					onReadError={onReadError}
+					onRead={onRead}
 					onGone={onGone}
 				/>
 			)}

@@ -1747,6 +1747,7 @@ describe('display settings', () => {
 				database: 'flow',
 				lifetimeMinutes: 120,
 				allowRealData: true,
+				maxRows: 1000,
 				replaceLogTables: true,
 				replaceMemoryTables: true,
 				clickhouseSettings: {},

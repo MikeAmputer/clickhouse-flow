@@ -168,6 +168,7 @@ export interface AppSettings {
 	materializedViewsConfig: MaterializedViewsConfig;
 	sandboxEnabled: boolean;
 	sandboxAllowsRealData: boolean;
+	sandboxMaxRows: number;
 }
 
 export async function getAppSettings(): Promise<AppSettings> {
@@ -178,5 +179,6 @@ export async function getAppSettings(): Promise<AppSettings> {
 		materializedViewsConfig: config.materializedViewsConfig,
 		sandboxEnabled: config.sandboxConfig.enabled,
 		sandboxAllowsRealData: config.sandboxConfig.allowRealData,
+		sandboxMaxRows: config.sandboxConfig.maxRows,
 	};
 }

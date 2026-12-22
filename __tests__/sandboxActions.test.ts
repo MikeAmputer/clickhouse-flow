@@ -63,6 +63,7 @@ const enable = (enabled: boolean, allowRealData: boolean = true): void => {
 			database: 'secret_db',
 			lifetimeMinutes: 120,
 			allowRealData,
+			maxRows: 1000,
 			replaceLogTables: true,
 			replaceMemoryTables: true,
 			clickhouseSettings: {},
@@ -135,7 +136,7 @@ describe('copySandboxRows', () => {
 	});
 
 	test('reads the real tables through the connection of the shown database', async () => {
-		expect(await copySandboxRows('shown', id, ['d.a', 'd.b.c'], 100)).toEqual({ ok: true, problems: [] });
+		expect(await copySandboxRows('shown', id, ['d.a', 'd.b.c'], 100, false)).toEqual({ ok: true, problems: [] });
 		expect(session.copyRows.mock.calls).toEqual([
 			[id, 'd.a', { client: expect.anything(), table: { database: 'd', table: 'a' }, limit: 100 }],
 			[id, 'd.b.c', { client: expect.anything(), table: { database: 'd', table: 'b.c' }, limit: 100 }],
@@ -145,7 +146,7 @@ describe('copySandboxRows', () => {
 	test('reads nothing when real data is not allowed', async () => {
 		enable(true, false);
 
-		expect(await copySandboxRows('shown', id, ['d.a'], 100)).toEqual({
+		expect(await copySandboxRows('shown', id, ['d.a'], 100, false)).toEqual({
 			ok: false,
 			gone: false,
 			error: 'Copying real rows is turned off in the ch-flow config.',
@@ -159,7 +160,7 @@ describe('copySandboxRows', () => {
 			.mockRejectedValueOnce(new Error('Not enough privileges.'))
 			.mockResolvedValueOnce({ viewFailure: 'd.v failed: bad value', reloadFailures: [] });
 
-		expect(await copySandboxRows('shown', id, ['d.a', 'd.b'], null)).toEqual({
+		expect(await copySandboxRows('shown', id, ['d.a', 'd.b'], 1000, false)).toEqual({
 			ok: true,
 			problems: [
 				'd.a was not copied. Not enough privileges.',
@@ -174,7 +175,7 @@ describe('copySandboxRows', () => {
 			reloadFailures: ['Could not reload the dictionary d.dict.'],
 		});
 
-		expect(await copySandboxRows('shown', id, ['d.a', 'd.b'], null)).toEqual({
+		expect(await copySandboxRows('shown', id, ['d.a', 'd.b'], 1000, false)).toEqual({
 			ok: true,
 			problems: ['Could not reload the dictionary d.dict.'],
 		});
@@ -183,7 +184,7 @@ describe('copySandboxRows', () => {
 	test.each(['Kafka', 'RabbitMQ', 'NATS', 'S3Queue'])('does not consume the messages of %s', async (engine) => {
 		jest.mocked(executeQuery).mockResolvedValue([{ engine }]);
 
-		expect(await copySandboxRows('shown', id, ['d.a'], 5)).toEqual({
+		expect(await copySandboxRows('shown', id, ['d.a'], 5, false)).toEqual({
 			ok: true,
 			problems: [`d.a was not copied. Reading a ${engine} table would consume its messages.`],
 		});
@@ -191,22 +192,37 @@ describe('copySandboxRows', () => {
 	});
 
 	test('reads only the databases that are shown', async () => {
-		expect(await copySandboxRows('shown', id, ['system.users'], 5)).toEqual({
+		expect(await copySandboxRows('shown', id, ['system.users'], 5, false)).toEqual({
 			ok: true,
 			problems: ['system.users was not copied. It is not one of the tables shown here.'],
 		});
 		expect(executeQuery).not.toHaveBeenCalled();
 	});
 
-	test.each([0, -1, 1.5, '1; DROP TABLE d.a'])('refuses %s as a number of rows', async (limit) => {
-		expect(await copySandboxRows('shown', id, ['d.a'], limit as number)).toMatchObject({ ok: false });
+	test.each([0, -1, 1.5, 1001, null, '1; DROP TABLE d.a'])('refuses %s as a number of rows', async (limit) => {
+		expect(await copySandboxRows('shown', id, ['d.a'], limit as number, false)).toMatchObject({ ok: false });
 		expect(session.copyRows).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		['101', ['d.a was copied only in part (row limit: 100). Some joins may find no match.']],
+		['100', []],
+	])('tells that a lookup was cut off when %s rows are found', async (found, problems) => {
+		jest
+			.mocked(executeQuery)
+			.mockResolvedValueOnce([{ engine: 'MergeTree' }])
+			.mockResolvedValueOnce([{ found }]);
+
+		expect(await copySandboxRows('shown', id, ['d.a'], 100, true)).toEqual({ ok: true, problems });
+		expect(jest.mocked(executeQuery).mock.calls[1][1]).toBe(
+			'SELECT count() AS found FROM (SELECT 1 FROM `d`.`a` LIMIT 101)',
+		);
 	});
 
 	test('tells when the sandbox is gone', async () => {
 		session.copyRows.mockRejectedValue(new SandboxGoneError());
 
-		expect(await copySandboxRows('shown', id, ['d.a'], 5)).toMatchObject({ ok: false, gone: true });
+		expect(await copySandboxRows('shown', id, ['d.a'], 5, false)).toMatchObject({ ok: false, gone: true });
 	});
 });
 
