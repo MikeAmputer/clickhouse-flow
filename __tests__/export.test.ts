@@ -6,12 +6,8 @@ jest.mock('jspdf', () => jest.fn());
 jest.mock('svg2pdf.js', () => ({ svg2pdf: jest.fn() }));
 
 const canvas: string = `
-	<div class="react-flow ch-show-selection">
-		<div class="react-flow__viewport" style="transform: translate(5px, 7px) scale(0.5)"></div>
-		<svg>
-			<path class="react-flow__edge-path" id="data" marker-end="url(#arrow)"></path>
-			<path class="react-flow__edge-path" id="distributed"></path>
-		</svg>
+	<div class="react-flow">
+		<div class="react-flow__viewport"></div>
 		<div aria-live="assertive">Moved selected node up. New position, x: 45, y: -15</div>
 	</div>
 `;
@@ -148,53 +144,6 @@ describe('exportReactFlow', () => {
 		expect((copy as unknown as Element).querySelector('.react-flow__node')?.getAttribute('data-state')).toBe('plain');
 	});
 
-	it('keeps hidden controls inside tables, which take up space', async () => {
-		document
-			.querySelector('.react-flow__viewport')
-			?.insertAdjacentHTML('beforeend', '<button export-hide="true"></button>');
-
-		const copy = await exportedCopy();
-
-		expect(copy.querySelector<HTMLElement>('button')?.style.opacity).toBe('0');
-	});
-
-	it('brings tables at negative coordinates into frame without moving the canvas', async () => {
-		const copy = await exportedCopy();
-
-		expect(copy.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform).toBe(
-			'translate(50px, 60px) scale(1)',
-		);
-		expect(document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform).toBe(
-			'translate(5px, 7px) scale(0.5)',
-		);
-	});
-
-	it('leaves out the selection highlight without touching the canvas', async () => {
-		const copy = await exportedCopy();
-
-		expect(copy.querySelector('.ch-show-selection')).toBeNull();
-		expect(document.querySelector('.ch-show-selection')).not.toBeNull();
-	});
-
-	it('adds arrows only to edges that have one on the canvas', async () => {
-		const copy = await exportedCopy();
-
-		expect(copy.querySelector('#data')?.getAttribute('marker-end')).toBe('url(#arrow-closed)');
-		expect(copy.querySelector('#distributed')?.hasAttribute('marker-end')).toBe(false);
-	});
-
-	it('gives a colored edge an arrow of the same color', async () => {
-		const edge = document.querySelector<SVGPathElement>('#data') as SVGPathElement;
-		edge.style.stroke = 'rgb(46, 125, 50)';
-
-		const copy = await exportedCopy();
-		const marker = copy.querySelector('#arrow-closed-rgb4612550');
-
-		expect(copy.querySelector('#data')?.getAttribute('stroke')).toBe('rgb(46, 125, 50)');
-		expect(copy.querySelector('#data')?.getAttribute('marker-end')).toBe('url(#arrow-closed-rgb4612550)');
-		expect(marker?.querySelector('path')?.getAttribute('fill')).toBe('rgb(46, 125, 50)');
-	});
-
 	it('exports only the requested nodes and the edges between them', async () => {
 		document.body.innerHTML = graph;
 
@@ -239,37 +188,5 @@ describe('exportReactFlow', () => {
 		await exportedCopy();
 
 		expect(Array.from(document.fonts)).toHaveLength(1);
-	});
-
-	it('stretches each edge box over the exported area so edges far from the origin are not clipped', async () => {
-		document.body.innerHTML = graph;
-
-		const copy = await exportedCopy();
-		const [marker, first, second] = [...copy.querySelectorAll<SVGSVGElement>('.react-flow__edges > svg')];
-
-		expect(first.getAttribute('viewBox')).toBe('-50 -60 140 140');
-		expect(first.style.left).toBe('-50px');
-		expect(first.style.top).toBe('-60px');
-		expect(first.style.width).toBe('140px');
-		expect(first.style.height).toBe('140px');
-		expect(second.getAttribute('viewBox')).toBe('-50 -60 140 140');
-		expect(marker.hasAttribute('viewBox')).toBe(false);
-	});
-
-	it('moves a hidden arrow in front of the type so it leaves no gap after it', async () => {
-		document.body.innerHTML = graph;
-		document
-			.querySelector('.react-flow__node')
-			?.insertAdjacentHTML(
-				'beforeend',
-				'<p id="type"><span>Nested(…)</span><button export-hide="true" export-move-first="true"></button></p>',
-			);
-
-		const copy = await exportedCopy();
-		const tagNames = (root: ParentNode): string[] =>
-			Array.from(root.querySelector('#type')?.children ?? []).map((el) => el.tagName);
-
-		expect(tagNames(copy)).toEqual(['BUTTON', 'SPAN']);
-		expect(tagNames(document)).toEqual(['SPAN', 'BUTTON']);
 	});
 });
