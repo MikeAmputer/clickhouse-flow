@@ -80,7 +80,11 @@ const alertStyle = {
 	'.ch-sandbox-alert + &': { borderTop: '1px solid rgba(0, 0, 0, 0.25)' },
 } as const;
 
-const selectedTabStyle: CSSProperties = { borderBottomColor: '#1976d2', backgroundColor: '#fff', color: '#1976d2' };
+const selectedTabStyle: CSSProperties = {
+	borderBottom: '2px solid #1976d2',
+	backgroundColor: '#fff',
+	color: '#1976d2',
+};
 
 const ChSandboxPanel: React.FC<ChSandboxPanelProps> = (props) => {
 	const { sandbox, onReopen } = props;

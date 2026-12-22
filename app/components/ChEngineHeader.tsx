@@ -5,6 +5,7 @@ import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { TableCell, TableRow, IconButton, Tooltip } from '@mui/material';
 import AccessTimeIcon from '@mui/icons-material/AccessTime';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
+import { ownDataStyling } from '@/app/ui/ownDataStyling';
 
 const padding = '4px 5px';
 const horizontalPadding = '4px';
@@ -16,11 +17,17 @@ interface EngineStyledProps {
 	hasowndata?: boolean;
 }
 
-const EngineHeaderRow = styled(TableRow)<EngineStyledProps>(({ hasowndata }) => ({
+const EngineHeaderRow = styled(
+	TableRow,
+	ownDataStyling,
+)<EngineStyledProps>(({ hasowndata }) => ({
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 }));
 
-const EngineNameCell = styled(TableCell)<EngineStyledProps>(({ hasowndata }) => ({
+const EngineNameCell = styled(
+	TableCell,
+	ownDataStyling,
+)<EngineStyledProps>(({ hasowndata }) => ({
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	color: '#fff',
 	fontSize: 14,
@@ -31,7 +38,10 @@ const EngineNameCell = styled(TableCell)<EngineStyledProps>(({ hasowndata }) => 
 	paddingLeft: horizontalPadding,
 }));
 
-const ExpandCell = styled(TableCell)<EngineStyledProps>(({ hasowndata }) => ({
+const ExpandCell = styled(
+	TableCell,
+	ownDataStyling,
+)<EngineStyledProps>(({ hasowndata }) => ({
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	textAlign: 'right',
 	padding: padding,
@@ -39,7 +49,10 @@ const ExpandCell = styled(TableCell)<EngineStyledProps>(({ hasowndata }) => ({
 	paddingRight: horizontalPadding,
 }));
 
-const ExpandButton = styled(IconButton)<EngineStyledProps>(({ hasowndata }) => ({
+const ExpandButton = styled(
+	IconButton,
+	ownDataStyling,
+)<EngineStyledProps>(({ hasowndata }) => ({
 	height: 25,
 	width: 25,
 	color: '#fff',

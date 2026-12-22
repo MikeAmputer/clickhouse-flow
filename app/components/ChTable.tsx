@@ -11,6 +11,7 @@ import type { ChProjection } from '../schema/ChProjection';
 import { DiffPanelContext, type OpenDiffPanel } from './ChDiffPanel';
 import { MaterializedViewsConfig } from '../config';
 import { diffColors } from '../ui/diffColors';
+import { ownDataStyling } from '@/app/ui/ownDataStyling';
 
 import { Table, TableBody, TableCell, TableContainer, TableRow, Paper, Collapse, Box } from '@mui/material';
 
@@ -25,7 +26,10 @@ interface TableStyledProps {
 	borderwidth?: number;
 }
 
-const StyledTable = styled(Table)<TableStyledProps>(({ hasowndata, borderwidth }) => ({
+const StyledTable = styled(
+	Table,
+	ownDataStyling,
+)<TableStyledProps>(({ hasowndata, borderwidth }) => ({
 	borderCollapse: 'separate',
 	borderSpacing: 0,
 	background: hasowndata ? ownDataHeaderColor : viewHeaderColor,

@@ -4,6 +4,7 @@ import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { TableCell, TableRow, IconButton } from '@mui/material';
 import { HighlightedText } from './ChSearch';
+import { ownDataStyling } from '@/app/ui/ownDataStyling';
 
 const padding = '3px 5px 4px';
 const horizontalPadding = '4px';
@@ -15,11 +16,17 @@ interface TableStyledHeaderProps {
 	hasowndata?: boolean;
 }
 
-const TableHeadRow = styled(TableRow)<TableStyledHeaderProps>(({ hasowndata }) => ({
+const TableHeadRow = styled(
+	TableRow,
+	ownDataStyling,
+)<TableStyledHeaderProps>(({ hasowndata }) => ({
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 }));
 
-const TableNameCell = styled(TableCell)<TableStyledHeaderProps>(({ hasowndata }) => ({
+const TableNameCell = styled(
+	TableCell,
+	ownDataStyling,
+)<TableStyledHeaderProps>(({ hasowndata }) => ({
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	color: '#fff',
 	fontSize: 14,
@@ -29,7 +36,10 @@ const TableNameCell = styled(TableCell)<TableStyledHeaderProps>(({ hasowndata })
 	paddingLeft: horizontalPadding,
 }));
 
-const ExpandCell = styled(TableCell)<TableStyledHeaderProps>(({ hasowndata }) => ({
+const ExpandCell = styled(
+	TableCell,
+	ownDataStyling,
+)<TableStyledHeaderProps>(({ hasowndata }) => ({
 	backgroundColor: hasowndata ? ownDataHeaderColor : viewHeaderColor,
 	textAlign: 'right',
 	padding: padding,
@@ -37,7 +47,10 @@ const ExpandCell = styled(TableCell)<TableStyledHeaderProps>(({ hasowndata }) =>
 	paddingRight: horizontalPadding,
 }));
 
-const ExpandButton = styled(IconButton)<TableStyledHeaderProps>(({ hasowndata }) => ({
+const ExpandButton = styled(
+	IconButton,
+	ownDataStyling,
+)<TableStyledHeaderProps>(({ hasowndata }) => ({
 	height: 25,
 	width: 25,
 	color: '#fff',
