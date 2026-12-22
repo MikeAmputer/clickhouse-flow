@@ -88,6 +88,19 @@ User-facing docs (usage, config file format, `CHF_*` env vars) live in the GitHu
 
 Wikis have no pull requests and only `master` is published, so review happens before the push. When a code change needs a docs update, draft it in the local clone (uncommitted or on a local branch) and show the diff alongside the code PR. Merge into `master` and push only when asked, ideally after the release containing the feature is out.
 
+## Tests
+
+Every second of `npm test` is paid by each developer and pipeline, so the repository holds only tests of logic. Cover behavior that could break, not every detail.
+
+- Commit tests of logic: SQL parsing and rewriting, schema, edge detection and lineage, comparison, database queries and errors, config, MCP, sandbox rules, value parsing and formatting.
+- **Never commit UI tests**, not even for a bug fix. That means anything that:
+  - renders a component or a page, or uses `render`, `screen`, `fireEvent` or snapshots;
+  - checks styles, colors, sizes, positions, table placement or how an export looks;
+  - checks what a menu, form, dialog or other control contains, or that a click calls its handler.
+- When a component holds logic worth testing, move that logic to a plain function and test the function. A hook with logic of its own may be tested with `renderHook`, as in `__tests__/useSandbox.test.tsx`.
+- To check UI while working, use the browser preview or a temporary test. Name it `__tests__/tmp-<name>.test.tsx`, run only that file with `npm test -- tmp-<name>`, and delete it before finishing the task, whether it passed or not. Never commit it, and make sure that `git status` shows no `tmp-` files.
+- Don't raise the run time without need: no real timers or waiting, and no module reloads per test when one load is enough.
+
 ## Conventions
 
 - Imports use the `@/` alias (maps to repo root), e.g. `@/app/db`.
@@ -97,7 +110,6 @@ Wikis have no pull requests and only `master` is published, so review happens be
 - Scope: keep changes limited to what was asked. Don't refactor, reformat, rename, or restyle code unrelated to the task, and don't retrofit existing code to newer conventions, unless asked. Mention such opportunities instead of acting on them. The conventions below apply to code you write or modify.
 - Types: be explicit. Every function (declarations, arrow functions assigned to variables, methods, exported or not) declares parameter types and an explicit return type; inline callbacks passed to `map`/`filter`/etc. may rely on inference. Annotate variables whenever the type isn't plain from the initializer (empty arrays/objects, `null` initial values, results of untyped calls) and model data with named `type`s rather than inline shapes. Never annotate types that are trivially inferable (`const n: number = 0`, `const s: string = 'a'`, `const x: Foo = new Foo()`, default parameters like `flag: boolean = false`) — it's noise and ESLint's `no-inferrable-types` flags the primitive cases. Never use `any` as a shortcut even though the lint rule is off.
 - Comments: write none by default. No `//` comments, and no one-line `/** ... */` comments on fields, types, or functions — names and types should carry the meaning. The only allowed comment is a multi-line block at the top of a file that documents an external syntax or format the file handles (e.g. the grammar of the ClickHouse clause a parser targets). Don't restate what the code does, add `@param`/`@returns` tags, or document obvious behavior.
-- Tests: cover behavior that could break, not every detail. Don't test layout, positions or styling of UI elements.
 - Adding a new setting: add the type + default + env substitution in `app/config/index.ts`, the env var in `app/config/env.ts`, and, if the client needs it, expose it through `AppSettings` in `app/actions.ts`. `AppSettings` is sent to the browser, so server-only settings and secrets (such as `mcpConfig` and `sandboxConfig`) stay out of it. Env vars are documented in the project wiki, so note user-facing additions in the PR.
 - Server-only code (config, db, ENV) must stay out of client components; reach it through server actions.
 
