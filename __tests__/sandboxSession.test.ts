@@ -9,7 +9,13 @@ import type { SandboxConfig } from '../app/config';
 import { createClient, executeQuery, type ClickHouseClient } from '../app/db';
 import { composeSandboxName, type SandboxKind } from '../app/sandbox/names';
 import type { SandboxPlan, SandboxStep } from '../app/sandbox/plan';
-import { describeSandboxError, SandboxGoneError, SandboxSession, type SandboxCopySource } from '../app/sandbox/session';
+import {
+	describeSandboxError,
+	SandboxGoneError,
+	SandboxSession,
+	type SandboxCopySource,
+	type SandboxInputRow,
+} from '../app/sandbox/session';
 
 const id = '1797781524_91ade9cf';
 const config: SandboxConfig = {
@@ -410,22 +416,33 @@ describe('changes', () => {
 		});
 	});
 
-	test('the word NULL is sent in a format that does not read it as null', async () => {
-		respond({
-			objects: [marker, stored('table', 'd.a')],
-			columns: [...columns, { name: 'place', type: 'Point', defaultKind: '' }],
-		});
-		await session().insert(id, 'd.a', [
-			{ id: '1', note: 'NULL', place: '(1,2)' },
-			{ note: null, any: 'a\tb\\c' },
-			{ id: '3', note: '' },
-		]);
+	test.each<[string, string, SandboxInputRow[], string]>([
+		[
+			'the word NULL',
+			'',
+			[{ id: '1', note: 'NULL' }, { note: null, any: 'a\tb\\c' }, { id: null, note: '', any: null }, { id: null }],
+			'id=1\tnote=NULL\nnote=\\N\tany=a\\tb\\\\c\nnote=\n\n',
+		],
+		[
+			'a null in a Dynamic column with a default',
+			'DEFAULT',
+			[{ id: '1', any: null }, { id: '2' }],
+			'id=1\tany=\\N\nid=2\n',
+		],
+	])('%s is sent in a format that can hold it', async (_, defaultKind, rows, sent) => {
+		const table = stored('table', 'd.a');
 
-		const { values, format, clickhouse_settings } = insert.mock.calls[0][0];
+		respond({ objects: [marker, table], columns: [...columns.slice(0, 3), { ...columns[3], defaultKind }] });
+		exec.mockResolvedValue({ stream: { resume: jest.fn() } });
+		await session().insert(id, 'd.a', rows);
 
-		expect(format).toBe('TabSeparated');
-		expect(await text(values)).toBe('1\tNULL\t(1,2)\t\n\t\\N\t\ta\\tb\\\\c\n3\t\\N\\N\t\t\n');
-		expect(clickhouse_settings).toMatchObject({ input_format_tsv_empty_as_default: 1 });
+		const { query, values, clickhouse_settings } = exec.mock.calls[0][0];
+		const names: string = Array.from(new Set(rows.flatMap(Object.keys)), (name) => `\`${name}\``).join(', ');
+
+		expect(insert).not.toHaveBeenCalled();
+		expect(query).toBe(`INSERT INTO \`box\`.\`${table.table}\` (${names}) FORMAT TSKV`);
+		expect(await text(values)).toBe(sent);
+		expect(clickhouse_settings).toMatchObject({ async_insert: 0, input_format_null_as_default: 0 });
 	});
 
 	test.each([
@@ -436,18 +453,31 @@ describe('changes', () => {
 		['SimpleAggregateFunction(groupArrayArray, Array(String))', String.raw`['it\'s']`, String.raw`['it\'s']`],
 		['LowCardinality(String)', String.raw`it\'s`, String.raw`it\\'s`],
 		['JSON', String.raw`{"a":"q\"b"}`, String.raw`{"a":"q\\"b"}`],
-		['Dynamic', String.raw`['it\'s']`, String.raw`['it\\'s']`],
+		['Dynamic', String.raw`['it\'s']`, String.raw`['it\'s']`],
+		['Dynamic', "['a\tb']", String.raw`['a\tb']`],
+		['Dynamic', String.raw`it\'s`, String.raw`it\\'s`],
 		['Variant(Array(String), String)', String.raw`['it\'s']`, String.raw`['it\\'s']`],
 		['Variant(Array(String), String)', String.raw`it\'s`, String.raw`it\\\\'s`],
 		['Variant(JSON, UInt8)', String.raw`{"a":"q\"b"}`, String.raw`{"a":"q\\\\"b"}`],
 	])('next to the word NULL, %s is escaped as ClickHouse reads it', async (type, value, sent) => {
 		respond({
 			objects: [marker, stored('table', 'd.a')],
-			columns: [...columns, { name: 'value', type, defaultKind: '' }],
+			columns: [...columns, { name: 'a=b\tc', type, defaultKind: '' }],
 		});
-		await session().insert(id, 'd.a', [{ note: 'NULL', value }]);
+		exec.mockResolvedValue({ stream: { resume: jest.fn() } });
+		await session().insert(id, 'd.a', [{ note: 'NULL', 'a=b\tc': value }]);
 
-		expect(await text(insert.mock.calls[0][0].values)).toBe(`NULL\t${sent}\n`);
+		expect(await text(exec.mock.calls[0][0].values)).toBe(`note=NULL\ta\\=b\\tc=${sent}\n`);
+	});
+
+	test('the word NULL in a column without nulls does not change the format', async () => {
+		respond({
+			objects: [marker, stored('table', 'd.a')],
+			columns: [...columns, { name: 'text', type: 'String', defaultKind: '' }],
+		});
+		await session().insert(id, 'd.a', [{ text: 'NULL', any: 'NULL' }]);
+
+		expect(insert.mock.calls[0][0]).toMatchObject({ format: 'JSONStringsEachRow' });
 	});
 
 	test('tells apart a failing view, which leaves the rows in the table, and rejected rows', async () => {

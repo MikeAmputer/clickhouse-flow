@@ -114,8 +114,8 @@ const clientOptions: ChClientOptions = {
 const nullText = 'ᴺᵁᴸᴸ';
 const nullWordRegex = /^(?:null|ᴺᵁᴸᴸ)$/i;
 const escapes: Readonly<Record<string, string>> = { '\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r' };
-const emptyText = '\\N\\N';
 const verbatimTypeRegex = /^(?:Array|Map|Tuple|QBit)$/;
+const untypedRegex = /^(?:Variant|Dynamic)$/;
 const rowIdRegex = /^([\w-]+)\/(\d+)\/(\d+)$/;
 const mergingEngineRegex = /(?:Replacing|Summing|Aggregating|Collapsing|Graphite|Coalescing)MergeTree$/;
 
@@ -244,22 +244,25 @@ export class SandboxSession {
 
 		const filled: StoredColumn[] = used.map((name) => columns.get(name) as StoredColumn);
 		const usesMaterialized: boolean = filled.some((column) => column.defaultKind === 'MATERIALIZED');
-		const hasNullWord: boolean = filled.some(
-			({ name, type }) => acceptsNullText(type) && rows.some((row) => nullWordRegex.test(row[name] ?? '')),
-		);
+		const settings: ClickHouseSettings = {
+			...insertSettings,
+			...(usesMaterialized && { insert_allow_materialized_columns: 1 }),
+		};
+		const names: string[] = used.map(quoteIdentifier);
 
-		const inserted: Promise<unknown> = this.client.insert({
-			table: this.ownTable(id, object.table),
-			...(hasNullWord
-				? { values: Readable.from([composeTabSeparated(rows, filled)], { objectMode: false }), format: 'TabSeparated' }
-				: { values: rows.map((row) => composeTextRow(row, columns)), format: 'JSONStringsEachRow' }),
-			columns: used.length > 0 ? (used.map(quoteIdentifier) as [string, ...string[]]) : undefined,
-			clickhouse_settings: this.withConfigured({
-				...insertSettings,
-				...(usesMaterialized && { insert_allow_materialized_columns: 1 }),
-				...(hasNullWord && { input_format_tsv_empty_as_default: 1 }),
-			}),
-		});
+		const inserted: Promise<unknown> = filled.some((column) => rows.some((row) => needsTskv(row[column.name], column)))
+			? this.insertText(
+					`INSERT INTO ${this.ownTable(id, object.table)} (${names.join(', ')}) FORMAT TSKV`,
+					rows.map((row) => composeTskvRow(row, columns)).join(''),
+					settings,
+				)
+			: this.client.insert({
+					table: this.ownTable(id, object.table),
+					values: rows.map((row) => composeTextRow(row, columns)),
+					format: 'JSONStringsEachRow',
+					columns: names.length > 0 ? (names as [string, ...string[]]) : undefined,
+					clickhouse_settings: this.withConfigured(settings),
+				});
 
 		return this.finishInsert(id, inserted);
 	}
@@ -289,15 +292,11 @@ export class SandboxSession {
 
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
 		const columns: string = await this.listTransferredColumns(object.table);
-		const inserted: Promise<void> = this.client
-			.exec({
-				query: `INSERT INTO ${this.ownTable(id, object.table)} (${columns}) FORMAT ${transferFormat}`,
-				values: Readable.from([composeTransferText(lines.header, lines.rows)], { objectMode: false }),
-				clickhouse_settings: this.withConfigured({ ...insertSettings, flatten_nested: 0 }),
-			})
-			.then((result) => {
-				result.stream.resume();
-			});
+		const inserted: Promise<void> = this.insertText(
+			`INSERT INTO ${this.ownTable(id, object.table)} (${columns}) FORMAT ${transferFormat}`,
+			composeTransferText(lines.header, lines.rows),
+			insertSettings,
+		);
 
 		return this.finishInsert(id, inserted);
 	}
@@ -416,6 +415,16 @@ export class SandboxSession {
 		}
 
 		return columns.join(', ');
+	}
+
+	private async insertText(query: string, text: string, settings: ClickHouseSettings): Promise<void> {
+		const { stream } = await this.client.exec({
+			query,
+			values: Readable.from([text], { objectMode: false }),
+			clickhouse_settings: this.withConfigured(settings),
+		});
+
+		stream.resume();
 	}
 
 	private async finishInsert(id: string, inserted: Promise<unknown>): Promise<SandboxInsertOutcome> {
@@ -696,6 +705,12 @@ function acceptsNullText(type: string): boolean {
 	return isNullable && name !== 'Dynamic';
 }
 
+function needsTskv(value: SandboxCell | undefined, { type, defaultKind }: StoredColumn): boolean {
+	return value === null
+		? parseType(type).name === 'Dynamic' && defaultKind !== ''
+		: value !== undefined && nullWordRegex.test(value) && acceptsNullText(type);
+}
+
 function composeTextRow(row: SandboxInputRow, columns: ReadonlyMap<string, StoredColumn>): Record<string, string> {
 	return Object.fromEntries(
 		Object.entries(row)
@@ -704,24 +719,32 @@ function composeTextRow(row: SandboxInputRow, columns: ReadonlyMap<string, Store
 	);
 }
 
-function composeTabSeparated(rows: readonly SandboxInputRow[], columns: readonly StoredColumn[]): string {
-	return rows
-		.map((row) => `${columns.map(({ name, type }) => composeTabSeparatedCell(row[name], type)).join('\t')}\n`)
-		.join('');
+function composeTskvRow(row: SandboxInputRow, columns: ReadonlyMap<string, StoredColumn>): string {
+	const fields: string[] = Object.entries(row).flatMap(([name, value]) => {
+		const column: StoredColumn = columns.get(name) as StoredColumn;
+
+		if (value === null && !takesTskvNull(column)) {
+			return [];
+		}
+
+		return `${escapeText(name).replace(/=/g, '\\=')}=${value === null ? '\\N' : composeTskvCell(value, column.type)}`;
+	});
+
+	return `${fields.join('\t')}\n`;
 }
 
-function composeTabSeparatedCell(value: SandboxCell | undefined, type: string): string {
-	if (value === undefined || value === null) {
-		return value === null && parseType(type).isNullable ? '\\N' : '';
-	}
+function takesTskvNull({ type, defaultKind }: StoredColumn): boolean {
+	const { name, isNullable } = parseType(type);
 
-	if (value === '') {
-		return emptyText;
-	}
+	return isNullable && (defaultKind !== '' || !untypedRegex.test(name));
+}
 
+function composeTskvCell(value: string, type: string): string {
 	const { name, args }: ParsedType = parseType(type);
+	const isDynamicArray: boolean =
+		name === 'Dynamic' && !/[\t\n\r]/.test(value) && parseCellValue(value, 'Array(String)') !== null;
 
-	if (verbatimTypeRegex.test(name)) {
+	if (verbatimTypeRegex.test(name) || isDynamicArray) {
 		return value;
 	}
 
