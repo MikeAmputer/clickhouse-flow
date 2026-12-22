@@ -54,6 +54,11 @@ export type SandboxTableData = {
 
 export type SandboxInputRow = Record<string, SandboxCell>;
 
+export type SandboxInsertOutcome = {
+	viewFailure: string | null;
+	reloadFailures: string[];
+};
+
 export type SandboxCopySource = {
 	client: ClickHouseClient;
 	table: QualifiedName;
@@ -207,7 +212,7 @@ export class SandboxSession {
 		};
 	}
 
-	public async insert(id: string, original: string, rows: readonly SandboxInputRow[]): Promise<string | null> {
+	public async insert(id: string, original: string, rows: readonly SandboxInputRow[]): Promise<SandboxInsertOutcome> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
 		const columns: Map<string, StoredColumn> = new Map(
 			(await this.loadColumns(object.table)).map((column): [string, StoredColumn] => [column.name, column]),
@@ -238,10 +243,10 @@ export class SandboxSession {
 			}),
 		});
 
-		return this.finishInsert(id, object, inserted);
+		return this.finishInsert(id, inserted);
 	}
 
-	public async copyRows(id: string, original: string, source: SandboxCopySource): Promise<string | null> {
+	public async copyRows(id: string, original: string, source: SandboxCopySource): Promise<SandboxInsertOutcome> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
 		const columns: string = (await this.loadColumns(object.table))
 			.filter((column) => column.defaultKind !== 'ALIAS' && column.defaultKind !== 'EPHEMERAL')
@@ -263,10 +268,10 @@ export class SandboxSession {
 				result.stream.resume();
 			});
 
-		return this.finishInsert(id, object, inserted);
+		return this.finishInsert(id, inserted);
 	}
 
-	public async deleteRows(id: string, original: string, rowIds: readonly string[]): Promise<void> {
+	public async deleteRows(id: string, original: string, rowIds: readonly string[]): Promise<string[]> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
 		const tuples: string[] = rowIds.map((rowId) => {
 			const match: RegExpMatchArray | null = rowId.match(rowIdRegex);
@@ -279,7 +284,7 @@ export class SandboxSession {
 		});
 
 		if (tuples.length === 0) {
-			return;
+			return [];
 		}
 
 		const condition: string = `(_partition_id, _block_number, _block_offset) IN (${tuples.join(', ')})`;
@@ -287,10 +292,11 @@ export class SandboxSession {
 		await this.run(id, object.table, (name) => `DELETE FROM ${name} WHERE ${condition}`, {
 			max_query_size: String(condition.length + 10000),
 		});
-		await this.reloadDictionaries(id);
+
+		return this.reloadDictionaries(id);
 	}
 
-	public async clear(id: string, originals: readonly string[]): Promise<void> {
+	public async clear(id: string, originals: readonly string[]): Promise<string[]> {
 		const cleared: Set<string> = new Set(originals);
 		const objects: StoredObject[] = (await this.use(id)).filter(
 			({ kind, engine, original }) =>
@@ -301,15 +307,17 @@ export class SandboxSession {
 		);
 
 		await Promise.all(objects.map((object) => this.run(id, object.table, (name) => `TRUNCATE TABLE ${name}`)));
-		await this.reloadDictionaries(id);
+
+		return this.reloadDictionaries(id);
 	}
 
-	public async refresh(id: string, original: string): Promise<void> {
+	public async refresh(id: string, original: string): Promise<string[]> {
 		const view: StoredObject = findObject(await this.use(id), original, ['view']);
 
 		await this.run(id, view.table, (name) => `SYSTEM REFRESH VIEW ${name}`);
 		await this.run(id, view.table, (name) => `SYSTEM WAIT VIEW ${name}`);
-		await this.reloadDictionaries(id);
+
+		return this.reloadDictionaries(id);
 	}
 
 	public async drop(id: string): Promise<void> {
@@ -344,7 +352,7 @@ export class SandboxSession {
 		);
 	}
 
-	private async finishInsert(id: string, object: StoredObject, inserted: Promise<unknown>): Promise<string | null> {
+	private async finishInsert(id: string, inserted: Promise<unknown>): Promise<SandboxInsertOutcome> {
 		const viewFailure: string | null = await inserted.then(
 			() => null,
 			(error: unknown) => {
@@ -356,9 +364,7 @@ export class SandboxSession {
 			},
 		);
 
-		await this.reloadDictionaries(id);
-
-		return viewFailure;
+		return { viewFailure, reloadFailures: await this.reloadDictionaries(id) };
 	}
 
 	private async hasExpired(id: string, hasMarker: boolean): Promise<boolean> {
@@ -472,15 +478,29 @@ export class SandboxSession {
 		return Math.ceil(this.config.lifetimeMinutes * 60);
 	}
 
-	private async reloadDictionaries(id: string): Promise<void> {
-		const dictionaries: DictionaryRow[] = await this.query<DictionaryRow>(dictionariesSql, {
-			database: this.config.database,
-			prefix: composeSandboxName(id, 'dictionary', ''),
-		});
+	private async reloadDictionaries(id: string): Promise<string[]> {
+		const failures: string[] = [];
+		const report = (subject: string, error: unknown): void => {
+			console.error(`Failed to reload ${subject} in the sandbox ${id}:`, error);
+			failures.push(`Could not reload ${subject}, so it may not have the latest rows. ${describeSandboxError(error)}`);
+		};
 
-		for (const dictionary of orderByLoading(dictionaries)) {
-			await this.run(id, dictionary, (name) => `SYSTEM RELOAD DICTIONARY ${name}`);
+		try {
+			const dictionaries: DictionaryRow[] = await this.query<DictionaryRow>(dictionariesSql, {
+				database: this.config.database,
+				prefix: composeSandboxName(id, 'dictionary', ''),
+			});
+
+			for (const dictionary of orderByLoading(dictionaries)) {
+				await this.run(id, dictionary, (name) => `SYSTEM RELOAD DICTIONARY ${name}`).catch((error: unknown) => {
+					report(`the dictionary ${originalOf(dictionary)}`, error);
+				});
+			}
+		} catch (error) {
+			report('the dictionaries', error);
 		}
+
+		return failures;
 	}
 
 	private async listObjects(prefix: string): Promise<StoredObject[]> {

@@ -435,7 +435,10 @@ describe('changes', () => {
 		respond({ objects: [marker, stored('table', 'd.a')], columns });
 		insert.mockRejectedValueOnce(new Error(message)).mockRejectedValueOnce(new Error('bad value'));
 
-		expect(await session().insert(id, 'd.a', [{ id: '1' }])).toBe('d.mv failed: bad value');
+		expect(await session().insert(id, 'd.a', [{ id: '1' }])).toEqual({
+			viewFailure: 'd.mv failed: bad value',
+			reloadFailures: [],
+		});
 		await expect(session().insert(id, 'd.a', [{ id: '1' }])).rejects.toThrow('bad value');
 	});
 
@@ -476,6 +479,34 @@ describe('changes', () => {
 				`SYSTEM RELOAD DICTIONARY \`box\`.\`${second}\``,
 			]).flat(),
 		);
+	});
+
+	test('a dictionary that fails to reload does not fail the change, or stop the other reloads', async () => {
+		const broken = composeSandboxName(id, 'dictionary', 'd.broken');
+		const working = composeSandboxName(id, 'dictionary', 'd.working');
+		const view = stored('view', 'd.mv', 'MaterializedView', '');
+		const failure = 'Could not reload the dictionary d.broken, so it may not have the latest rows. Cannot parse abc.';
+
+		respond({
+			objects: [marker, stored('table', 'd.a'), view],
+			columns,
+			dictionaries: [
+				{ name: broken, dependencies: [] },
+				{ name: working, dependencies: [] },
+			],
+		});
+		command.mockImplementation(async ({ query }: { query: string }) => {
+			if (query.startsWith('SYSTEM RELOAD') && query.includes(broken)) {
+				throw new Error('Cannot parse abc.');
+			}
+		});
+		jest.spyOn(console, 'error').mockImplementation(() => {});
+
+		expect(await session().insert(id, 'd.a', [{ id: '1' }])).toEqual({ viewFailure: null, reloadFailures: [failure] });
+		expect(await session().deleteRows(id, 'd.a', ['all/1/0'])).toEqual([failure]);
+		expect(await session().clear(id, ['d.a'])).toEqual([failure]);
+		expect(await session().refresh(id, 'd.mv')).toEqual([failure]);
+		expect(statements().filter((query) => query.includes(working))).toHaveLength(4);
 	});
 
 	test('rows of a dictionary without its source in the sandbox go to its stand-in', async () => {
@@ -539,7 +570,7 @@ describe('changes', () => {
 		});
 
 		test('streams them, with the real values of calculated columns', async () => {
-			expect(await session().copyRows(id, 'd.a', source(100))).toBeNull();
+			expect(await session().copyRows(id, 'd.a', source(100))).toEqual({ viewFailure: null, reloadFailures: [] });
 
 			const target = composeSandboxName(id, 'table', 'd.a');
 

@@ -36,8 +36,14 @@ import { PanelButton, PanelMenu, PanelSeparator, type PanelChoice } from './ChSa
 
 export type SandboxMessage = {
 	severity: 'error' | 'warning' | 'info';
-	text: string;
+	paragraphs: string[];
 };
+
+export function composeOutcome(done: string, failures: string[]): SandboxMessage[] {
+	const success: SandboxMessage = { severity: 'info', paragraphs: [done] };
+
+	return failures.length > 0 ? [success, { severity: 'warning', paragraphs: failures }] : [success];
+}
 
 export type RunInSandbox = <T extends { ok: true }>(action: () => Promise<T | SandboxFailure>) => Promise<T | null>;
 
@@ -58,7 +64,8 @@ export type ChSandboxTableProps = {
 	run: RunInSandbox;
 	onDraftsChange: (drafts: SandboxDraft[]) => void;
 	onSave: () => void;
-	onMessage: (message: SandboxMessage | null) => void;
+	onMessage: (...messages: SandboxMessage[]) => void;
+	onReadError: (error: string) => void;
 	onGone: () => void;
 };
 
@@ -92,6 +99,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		run,
 		onDraftsChange,
 		onMessage,
+		onReadError,
 		onGone,
 	} = props;
 	const [loaded, setLoaded] = useState<LoadedTable | null>(null);
@@ -123,7 +131,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 				}
 
 				if (!result.ok) {
-					onMessage({ severity: 'error', text: result.error });
+					onReadError(result.error);
 				}
 
 				setLoaded({ data: result.ok ? result.data : null, isMerged, version: requested });
@@ -133,7 +141,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		return () => {
 			isOutdated = true;
 		};
-	}, [id, table, isMerged, requested, onGone, onMessage]);
+	}, [id, table, isMerged, requested, onGone, onReadError]);
 
 	const data: SandboxTableData | null = loaded?.data ?? null;
 	const rows: readonly SandboxCell[][] = data?.rows ?? [];
@@ -199,8 +207,22 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			setSelected(new Set(selectedRows));
 		}
 
-		if (rowIds.length > 0 && (await run(() => deleteSandboxRows(id, table, { rowIds: rowIds.join(',') })))) {
-			onMessage({ severity: 'info', text: `${countRows(rowIds.length)} deleted. ${deleteNote}` });
+		if (rowIds.length === 0) {
+			return;
+		}
+
+		const result = await run(() => deleteSandboxRows(id, table, { rowIds: rowIds.join(',') }));
+
+		if (result) {
+			onMessage(...composeOutcome(`${countRows(rowIds.length)} deleted. ${deleteNote}`, result.reloadFailures));
+		}
+	};
+
+	const clear = async (tables: string[]): Promise<void> => {
+		const result = await run(() => clearSandboxTables(id, tables));
+
+		if (result && result.reloadFailures.length > 0) {
+			onMessage({ severity: 'warning', paragraphs: result.reloadFailures });
 		}
 	};
 
@@ -212,15 +234,19 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		const pasted: PastedRows = parsePastedRows(text, data.columns);
 
 		if (!pasted.ok) {
-			onMessage({ severity: 'error', text: pasted.error });
+			onMessage({ severity: 'error', paragraphs: [pasted.error] });
 			return;
 		}
 
-		onMessage(
-			pasted.ignored.length > 0
-				? { severity: 'info', text: `Columns that cannot be filled were skipped: ${pasted.ignored.join(', ')}.` }
-				: null,
-		);
+		if (pasted.ignored.length > 0) {
+			onMessage({
+				severity: 'info',
+				paragraphs: [`Columns that cannot be filled were skipped: ${pasted.ignored.join(', ')}.`],
+			});
+		} else {
+			onMessage();
+		}
+
 		addRows(
 			pasted.rows,
 			drafts.filter((draft) => Object.keys(draft.cells).length > 0),
@@ -243,7 +269,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		const result = await run(() => copySandboxRows(configName, id, tables, count));
 
 		if (result && result.problems.length > 0) {
-			onMessage({ severity: 'warning', text: result.problems.join('\n') });
+			onMessage({ severity: 'warning', paragraphs: result.problems });
 		}
 	};
 
@@ -273,16 +299,16 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					{
 						label: 'This table',
 						disabled: isReadOnly,
-						run: () => run(() => clearSandboxTables(id, [table])),
+						run: () => clear([table]),
 					},
 					{
 						label: 'This table and everything after it',
-						run: () => run(() => clearSandboxTables(id, findDownstream(selection, table))),
+						run: () => clear(findDownstream(selection, table)),
 					},
 				]),
 		{
 			label: 'The whole sandbox',
-			run: () => run(() => clearSandboxTables(id, [...(selection.lineages.get(table) ?? [])])),
+			run: () => clear([...(selection.lineages.get(table) ?? [])]),
 		},
 	];
 
@@ -369,7 +395,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					icon={RefreshIcon}
 					disabled={isLocked}
 					onClick={() => {
-						onMessage(null);
+						onMessage();
 						setReloads(reloads + 1);
 					}}
 				/>

@@ -130,7 +130,7 @@ describe('openSandbox', () => {
 
 describe('copySandboxRows', () => {
 	beforeEach(() => {
-		session.copyRows.mockResolvedValue(null);
+		session.copyRows.mockResolvedValue({ viewFailure: null, reloadFailures: [] });
 		jest.mocked(executeQuery).mockResolvedValue([{ engine: 'MergeTree' }]);
 	});
 
@@ -157,7 +157,7 @@ describe('copySandboxRows', () => {
 	test('a table that fails does not stop the others', async () => {
 		session.copyRows
 			.mockRejectedValueOnce(new Error('Not enough privileges.'))
-			.mockResolvedValueOnce('d.v failed: bad value');
+			.mockResolvedValueOnce({ viewFailure: 'd.v failed: bad value', reloadFailures: [] });
 
 		expect(await copySandboxRows('shown', id, ['d.a', 'd.b'], null)).toEqual({
 			ok: true,
@@ -165,6 +165,18 @@ describe('copySandboxRows', () => {
 				'd.a was not copied. Not enough privileges.',
 				'd.b has the copied rows, but no view processed them. d.v failed: bad value',
 			],
+		});
+	});
+
+	test('rows are reported as copied when a dictionary fails to reload, and the failure only once', async () => {
+		session.copyRows.mockResolvedValue({
+			viewFailure: null,
+			reloadFailures: ['Could not reload the dictionary d.dict.'],
+		});
+
+		expect(await copySandboxRows('shown', id, ['d.a', 'd.b'], null)).toEqual({
+			ok: true,
+			problems: ['Could not reload the dictionary d.dict.'],
 		});
 	});
 
@@ -199,7 +211,7 @@ describe('copySandboxRows', () => {
 });
 
 test('rows and row ids are sent as text in an object, because server actions refuse very long lists', async () => {
-	session.insert.mockResolvedValue(null);
+	session.insert.mockResolvedValue({ viewFailure: null, reloadFailures: [] });
 	await insertSandboxRows(id, 'd.a', { rows: '[{"id":"1"},{"id":null}]' });
 	await deleteSandboxRows(id, 'd.a', { rowIds: 'all/1/0,all/1/1' });
 

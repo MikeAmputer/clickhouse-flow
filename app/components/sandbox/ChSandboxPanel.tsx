@@ -7,7 +7,7 @@ import type { ActiveSandbox } from '../../sandbox/useSandbox';
 import { formatDefinition } from '../ChDiffPanel';
 import type { SandboxDraft } from './ChSandboxGrid';
 import ChSandboxMaterializedView from './ChSandboxMaterializedView';
-import ChSandboxTable, { countRows, type RunInSandbox, type SandboxMessage } from './ChSandboxTable';
+import ChSandboxTable, { composeOutcome, countRows, type RunInSandbox, type SandboxMessage } from './ChSandboxTable';
 import { PanelSeparator, dialogButtonStyle } from './ChSandboxToolbar';
 import type { ChTableProps } from '../ChTable';
 
@@ -28,8 +28,9 @@ type TableDrafts = {
 	rows: SandboxDraft[];
 };
 
-type ShownMessage = SandboxMessage & {
+type ShownMessages = {
 	selected: string;
+	messages: SandboxMessage[];
 };
 
 const panelTabs: readonly PanelTab[] = ['Data', 'Definition'];
@@ -69,6 +70,14 @@ const tabStyle: CSSProperties = {
 	fontSize: 13,
 	cursor: 'pointer',
 };
+
+const alertStyle = {
+	padding: '0 12px',
+	overflowWrap: 'anywhere',
+	flexShrink: 0,
+	borderRadius: 0,
+	'.ch-sandbox-alert + &': { borderTop: '1px solid rgba(0, 0, 0, 0.25)' },
+} as const;
 
 const selectedTabStyle: CSSProperties = { borderBottomColor: '#1976d2', backgroundColor: '#fff', color: '#1976d2' };
 
@@ -136,7 +145,7 @@ type SandboxTablesProps = ChSandboxPanelProps & {
 const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 	const { id, sandbox, selection, tables, height, allowsRealData, onSelect, onReopen } = props;
 	const [drafts, setDrafts] = useState<TableDrafts>({ table: sandbox.selected, rows: [] });
-	const [shownMessage, setShownMessage] = useState<ShownMessage | null>(null);
+	const [shownMessages, setShownMessages] = useState<ShownMessages | null>(null);
 	const [isBusy, setBusy] = useState<boolean>(false);
 	const [isGone, setGone] = useState<boolean>(false);
 	const [version, setVersion] = useState<number>(0);
@@ -153,7 +162,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 	const problem: string | null = role
 		? (object?.problem ?? null)
 		: describeLeftOut(selection, current, table?.engine ?? '');
-	const message: ShownMessage | null = shownMessage?.selected === selected ? shownMessage : null;
+	const messages: SandboxMessage[] = shownMessages?.selected === selected ? shownMessages.messages : [];
 	const isMaterialized: boolean = role === 'materialized-view' || role === 'refreshable-view';
 	const target: string | null = isMaterialized ? findViewTarget(selection, stored) : null;
 
@@ -163,14 +172,26 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 		latestSelected.current = selected;
 	}, [selected]);
 
-	const onMessage = useCallback((next: SandboxMessage | null): void => {
-		setShownMessage(next && { ...next, selected: latestSelected.current });
+	const onMessage = useCallback((...next: SandboxMessage[]): void => {
+		setShownMessages({ selected: latestSelected.current, messages: next });
 	}, []);
+	const onReadError = useCallback((error: string): void => {
+		setShownMessages((latest) => {
+			const selected: string = latestSelected.current;
+			const kept: SandboxMessage[] =
+				latest?.selected === selected ? latest.messages.filter(({ paragraphs }) => paragraphs[0] !== error) : [];
+
+			return { selected, messages: [...kept, { severity: 'error', paragraphs: [error] }] };
+		});
+	}, []);
+	const dismiss = (dismissed: SandboxMessage): void => {
+		setShownMessages((latest) => latest && { ...latest, messages: latest.messages.filter((m) => m !== dismissed) });
+	};
 	const onGone = useCallback((): void => setGone(true), []);
 
 	const run: RunInSandbox = async (action) => {
 		setBusy(true);
-		setShownMessage(null);
+		setShownMessages(null);
 
 		const result = await action().catch((error: unknown): SandboxFailure => {
 			console.error('An action in the sandbox failed:', error);
@@ -188,7 +209,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 		setVersion((latest) => latest + 1);
 
 		if (!result.ok) {
-			setShownMessage({ severity: 'error', text: result.error, selected: current });
+			setShownMessages({ selected: current, messages: [{ severity: 'error', paragraphs: [result.error] }] });
 			return null;
 		}
 
@@ -201,11 +222,9 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 
 		if (new Blob([JSON.stringify(serialized)]).size > maxSavedBytes) {
 			onSelect(target);
-			setShownMessage({
-				severity: 'error',
-				text: `${tooLargeToSave}${allowsRealData ? ', or copy them from the real table' : ''}.`,
-				selected: target,
-			});
+			const reason: string = `${tooLargeToSave}${allowsRealData ? ', or copy them from the real table' : ''}.`;
+
+			setShownMessages({ selected: target, messages: [{ severity: 'error', paragraphs: [reason] }] });
 			return;
 		}
 
@@ -220,11 +239,14 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 
 		setDrafts({ table: target, rows: [] });
 
-		if (result.viewFailure) {
-			onMessage({
-				severity: 'warning',
-				text: `The rows are saved in ${target}, but no view processed them. ${result.viewFailure}`,
-			});
+		const { viewFailure, reloadFailures } = result;
+
+		if (viewFailure) {
+			const unprocessed: string = `The rows are saved in ${target}, but no view processed them. ${viewFailure}`;
+
+			onMessage({ severity: 'warning', paragraphs: [unprocessed, ...reloadFailures] });
+		} else if (reloadFailures.length > 0) {
+			onMessage(...composeOutcome(`The rows are saved in ${target}.`, reloadFailures));
 		}
 	};
 
@@ -269,28 +291,27 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 				</div>
 			</div>
 
-			{message && (
-				<Alert
-					severity={message.severity}
-					onClose={() => setShownMessage(null)}
-					sx={{
-						padding: '0 12px',
-						whiteSpace: 'pre-wrap',
-						overflowWrap: 'anywhere',
-						maxHeight: 120,
-						overflowY: 'auto',
-						flexShrink: 0,
-					}}
-				>
-					{message.text}
-				</Alert>
-			)}
-
 			{shown?.note && !problem && tab === 'Data' && (
-				<Alert severity={shown.isWarning ? 'warning' : 'info'} sx={{ padding: '0 12px', flexShrink: 0 }}>
+				<Alert severity={shown.isWarning ? 'warning' : 'info'} className="ch-sandbox-alert" sx={alertStyle}>
 					{shown.note}
 				</Alert>
 			)}
+
+			{messages.map((message, index) => (
+				<Alert
+					key={index}
+					severity={message.severity}
+					onClose={() => dismiss(message)}
+					className="ch-sandbox-alert"
+					sx={{ ...alertStyle, whiteSpace: 'pre-wrap', maxHeight: 120, overflowY: 'auto' }}
+				>
+					{message.paragraphs.map((paragraph, position) => (
+						<div key={position} style={{ marginTop: position > 0 ? 6 : 0 }}>
+							{paragraph}
+						</div>
+					))}
+				</Alert>
+			))}
 
 			{tab === 'Definition' && table && <Definition key={current} table={table} />}
 
@@ -333,6 +354,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					onDraftsChange={(rows) => setDrafts({ table: current, rows })}
 					onSave={save}
 					onMessage={onMessage}
+					onReadError={onReadError}
 					onGone={onGone}
 				/>
 			)}

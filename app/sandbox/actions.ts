@@ -16,6 +16,7 @@ import {
 	SandboxSession,
 	type OpenedSandbox,
 	type SandboxInputRow,
+	type SandboxInsertOutcome,
 	type SandboxTableData,
 } from './session';
 import { sweepSandboxes } from './sweeper';
@@ -24,9 +25,11 @@ export type SandboxFailure = { ok: false; error: string; gone: boolean };
 
 export type SandboxResult = { ok: true } | SandboxFailure;
 
+export type ChangeSandboxResult = { ok: true; reloadFailures: string[] } | SandboxFailure;
+
 export type OpenSandboxResult = { ok: true; sandbox: OpenedSandbox } | SandboxFailure;
 
-export type InsertSandboxResult = { ok: true; viewFailure: string | null } | SandboxFailure;
+export type InsertSandboxResult = ({ ok: true } & SandboxInsertOutcome) | SandboxFailure;
 
 export type CopySandboxResult = { ok: true; problems: string[] } | SandboxFailure;
 
@@ -92,7 +95,7 @@ export async function insertSandboxRows(
 		session.insert(id, table, JSON.parse(rows) as SandboxInputRow[]),
 	);
 
-	return outcome.ok ? { ok: true, viewFailure: outcome.value } : outcome;
+	return outcome.ok ? { ok: true, ...outcome.value } : outcome;
 }
 
 export async function copySandboxRows(
@@ -125,23 +128,29 @@ export async function copySandboxRows(
 		}
 	});
 
-	return outcome.ok ? { ok: true, problems: outcome.value } : outcome;
+	return outcome.ok ? { ok: true, problems: Array.from(new Set(outcome.value)) } : outcome;
 }
 
-export async function deleteSandboxRows(id: string, table: string, { rowIds }: JoinedRowIds): Promise<SandboxResult> {
-	return toResult(
+export async function deleteSandboxRows(
+	id: string,
+	table: string,
+	{ rowIds }: JoinedRowIds,
+): Promise<ChangeSandboxResult> {
+	return toChangeResult(
 		await runInSandbox(`delete from "${table}" in the sandbox "${id}"`, (session) =>
 			session.deleteRows(id, table, rowIds.split(',')),
 		),
 	);
 }
 
-export async function clearSandboxTables(id: string, tables: string[]): Promise<SandboxResult> {
-	return toResult(await runInSandbox(`clear tables in the sandbox "${id}"`, (session) => session.clear(id, tables)));
+export async function clearSandboxTables(id: string, tables: string[]): Promise<ChangeSandboxResult> {
+	return toChangeResult(
+		await runInSandbox(`clear tables in the sandbox "${id}"`, (session) => session.clear(id, tables)),
+	);
 }
 
-export async function refreshSandboxView(id: string, view: string): Promise<SandboxResult> {
-	return toResult(
+export async function refreshSandboxView(id: string, view: string): Promise<ChangeSandboxResult> {
+	return toChangeResult(
 		await runInSandbox(`refresh "${view}" in the sandbox "${id}"`, (session) => session.refresh(id, view)),
 	);
 }
@@ -169,9 +178,12 @@ async function copyRows(session: SandboxSession, id: string, request: CopyReques
 			throw new Error(`Reading a ${engine} table would consume its messages.`);
 		}
 
-		const viewFailure: string | null = await session.copyRows(id, table, { client, table: source, limit });
+		const { viewFailure, reloadFailures } = await session.copyRows(id, table, { client, table: source, limit });
+		const problems: string[] = viewFailure
+			? [`${table} has the copied rows, but no view processed them. ${viewFailure}`]
+			: [];
 
-		return viewFailure ? [`${table} has the copied rows, but no view processed them. ${viewFailure}`] : [];
+		return [...problems, ...reloadFailures];
 	} catch (error) {
 		if (error instanceof SandboxGoneError) {
 			throw error;
@@ -239,4 +251,8 @@ async function runInSandbox<T>(
 
 function toResult(outcome: SandboxOutcome<void>): SandboxResult {
 	return outcome.ok ? { ok: true } : outcome;
+}
+
+function toChangeResult(outcome: SandboxOutcome<string[]>): ChangeSandboxResult {
+	return outcome.ok ? { ok: true, reloadFailures: outcome.value } : outcome;
 }

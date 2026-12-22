@@ -2,7 +2,7 @@ import React from 'react';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import { refreshSandboxView } from '../../sandbox/actions';
-import type { RunInSandbox, SandboxMessage } from './ChSandboxTable';
+import { composeOutcome, type RunInSandbox, type SandboxMessage } from './ChSandboxTable';
 import { PanelButton } from './ChSandboxToolbar';
 
 export type ChSandboxMaterializedViewProps = {
@@ -14,15 +14,17 @@ export type ChSandboxMaterializedViewProps = {
 	isBusy: boolean;
 	run: RunInSandbox;
 	onSelect: (table: string) => void;
-	onMessage: (message: SandboxMessage | null) => void;
+	onMessage: (...messages: SandboxMessage[]) => void;
 };
 
 const ChSandboxMaterializedView: React.FC<ChSandboxMaterializedViewProps> = (props) => {
 	const { id, view, isRefreshable, target, targetTitle, isBusy, run, onSelect, onMessage } = props;
 
 	const refresh = async (): Promise<void> => {
-		if (await run(() => refreshSandboxView(id, view))) {
-			onMessage({ severity: 'info', text: `The view ran. Its result is in ${targetTitle}.` });
+		const result = await run(() => refreshSandboxView(id, view));
+
+		if (result) {
+			onMessage(...composeOutcome(`The view ran. Its result is in ${targetTitle}.`, result.reloadFailures));
 		}
 	};
 

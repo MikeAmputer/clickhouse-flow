@@ -182,11 +182,11 @@ const insertedRows = (): unknown => {
 
 beforeEach(() => {
 	jest.mocked(readSandboxTable).mockResolvedValue({ ok: true, data: makeData() });
-	jest.mocked(insertSandboxRows).mockResolvedValue({ ok: true, viewFailure: null });
-	jest.mocked(deleteSandboxRows).mockResolvedValue({ ok: true });
-	jest.mocked(clearSandboxTables).mockResolvedValue({ ok: true });
+	jest.mocked(insertSandboxRows).mockResolvedValue({ ok: true, viewFailure: null, reloadFailures: [] });
+	jest.mocked(deleteSandboxRows).mockResolvedValue({ ok: true, reloadFailures: [] });
+	jest.mocked(clearSandboxTables).mockResolvedValue({ ok: true, reloadFailures: [] });
 	jest.mocked(copySandboxRows).mockResolvedValue({ ok: true, problems: [] });
-	jest.mocked(refreshSandboxView).mockResolvedValue({ ok: true });
+	jest.mocked(refreshSandboxView).mockResolvedValue({ ok: true, reloadFailures: [] });
 	onReopen.mockReset();
 });
 
@@ -599,6 +599,14 @@ describe('values with several parts', () => {
 	});
 });
 
+const alerts = (): [string, string | null][] =>
+	screen
+		.getAllByRole('alert')
+		.map((alert) => [
+			['warning', 'error'].find((level) => alert.className.toLowerCase().includes(level)) ?? 'info',
+			alert.querySelector('.MuiAlert-message')?.textContent ?? null,
+		]);
+
 describe('new rows', () => {
 	test('are saved in one insert, without the cells left blank', async () => {
 		await show({ start: 'd.source' });
@@ -678,7 +686,11 @@ describe('new rows', () => {
 	});
 
 	test('a view that fails is named, although the rows are saved', async () => {
-		jest.mocked(insertSandboxRows).mockResolvedValue({ ok: true, viewFailure: 'd.view failed: bad value' });
+		jest.mocked(insertSandboxRows).mockResolvedValue({
+			ok: true,
+			viewFailure: 'd.view failed: bad value',
+			reloadFailures: [],
+		});
 		await show({ start: 'd.source' });
 		paste('3\tx');
 		await click(button('Save'));
@@ -687,6 +699,61 @@ describe('new rows', () => {
 			'The rows are saved in d.source, but no view processed them. d.view failed: bad value',
 		);
 		expect(status()).toBe('2 rows');
+	});
+
+	test('are saved, with a warning, when a dictionary fails to reload', async () => {
+		jest.mocked(insertSandboxRows).mockResolvedValue({
+			ok: true,
+			viewFailure: null,
+			reloadFailures: ['Could not reload the dictionary d.dict.'],
+		});
+		await show({ start: 'd.source' });
+		paste('3\tx');
+		await click(button('Save'));
+
+		expect(alerts()).toEqual([
+			['info', 'The rows are saved in d.source.'],
+			['warning', 'Could not reload the dictionary d.dict.'],
+		]);
+		expect(status()).toBe('2 rows');
+	});
+
+	test('keeps what was saved when the next table cannot be read', async () => {
+		await show({ start: 'd.source' });
+		paste('3\tx');
+		await selectNode('d.target');
+		jest.mocked(readSandboxTable).mockResolvedValue({ ok: false, error: 'Cannot read.', gone: false });
+		jest.mocked(insertSandboxRows).mockResolvedValue({
+			ok: true,
+			viewFailure: null,
+			reloadFailures: ['Could not reload.'],
+		});
+		await click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+
+		expect(alerts()).toEqual([
+			['info', 'The rows are saved in d.source.'],
+			['warning', 'Could not reload.'],
+			['error', 'Cannot read.'],
+		]);
+	});
+
+	test('show the note of the table above what happened', async () => {
+		const copy: SandboxObject = {
+			name: 'd.source',
+			problem: null,
+			note: 'Not the real behavior.',
+			isWarning: true,
+			engine: 'MergeTree',
+		};
+
+		await show({ start: 'd.source', objects: [copy] });
+		await click(screen.getByRole('cell', { name: 'one' }));
+		await click(button('Delete'));
+
+		expect(alerts().map(([, text]) => text)).toEqual([
+			'Not the real behavior.',
+			'1 row deleted. Rows that views have already written stay where they are.',
+		]);
 	});
 
 	test('can be copies of selected rows, without the columns that ClickHouse fills', async () => {
@@ -758,6 +825,25 @@ describe('removing rows', () => {
 		expect(screen.getByRole('alert').textContent).toBe(
 			'1 row deleted. Rows that views have already written stay where they are.',
 		);
+	});
+
+	test('says when a dictionary fails to reload after deleting or clearing', async () => {
+		const reloadFailure = 'Could not reload the dictionary d.dict.';
+
+		jest.mocked(deleteSandboxRows).mockResolvedValue({ ok: true, reloadFailures: [reloadFailure] });
+		jest.mocked(clearSandboxTables).mockResolvedValue({ ok: true, reloadFailures: [reloadFailure] });
+		await show({ start: 'd.source' });
+		await click(screen.getByRole('cell', { name: 'NULL' }));
+		await click(button('Delete'));
+
+		expect(alerts()).toEqual([
+			['info', '1 row deleted. Rows that views have already written stay where they are.'],
+			['warning', reloadFailure],
+		]);
+
+		await choose('Clear', 'This table');
+
+		expect(screen.getByRole('alert').textContent).toBe(reloadFailure);
 	});
 
 	test('is not offered for single rows when their engine cannot do it, and says so', async () => {
