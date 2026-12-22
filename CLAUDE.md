@@ -77,10 +77,10 @@ The sandbox may share a server, and even a database, with real data. Keep these 
 - Whenever the sandbox behaves differently from production, such as a replaced table or a view that is not created, the panel must warn about it and say why and what it changes.
 - `Memory` and `Log` tables become `MergeTree` only so that single rows can be deleted, as `replaceMemoryTables` and `replaceLogTables` in `sandboxConfig` say. `MergeTree` tables, without replication, and `Set`, `Join` and `Null` tables always keep their engine.
 - Everything local in a lineage can be opened, and so can a local table on its own if it keeps rows. External objects on their own cannot. The tests in `__tests__/sandboxSelection.test.ts` fix these rules.
-- A type that a table can have must be created, copied, shown, inserted, pasted and generated without changing the value. The exceptions are listed under `Limits` in `Sandbox.md` in the wiki. Edit composite values item by item where possible, and as text otherwise. Add new types to a migration such as `025_special_types.up.sql`, and compare values with the real table after copying and after saving them from the panel.
+- A type that a table can have must be created, copied, shown, inserted, pasted and generated without changing the value. The exceptions are listed under `Limits` in `Sandbox.md` in the wiki. Edit composite values item by item where possible, and as text otherwise. Add new types to a migration such as `030_special_types.up.sql`, and compare values with the real table after copying and after saving them from the panel.
 - New statements may need new rights: update the grants in `Sandbox.md` in the wiki.
 
-To check a change against the dev ClickHouse, open a sandbox for tables of different kinds (`raw_input`, `dictionary_visits`, `distributed_input`, `distributed_requests`, `kafka_clicks_queue`, `refresh_source`, `cyclic_orders_local`, `standalone_logs`, `rare_types`, `special_types`, `virtual_visits`, `memory_latest`) and make sure that no `chflow_sandbox_*` tables are left after closing it.
+To check a change against the dev ClickHouse, open a sandbox for tables of different kinds (`raw_input`, `dictionary_visits`, `distributed_input`, `distributed_requests`, `kafka_clicks_queue`, `refresh_source`, `cyclic_orders_local`, `standalone_logs`, `special_types`, `virtual_visits`, `memory_latest`) and make sure that no `chflow_sandbox_*` tables are left after closing it.
 
 ## Wiki
 
