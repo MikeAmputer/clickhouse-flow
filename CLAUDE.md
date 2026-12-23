@@ -87,7 +87,7 @@ To check a change against the dev ClickHouse, open a sandbox for tables of diffe
 
 ## Wiki
 
-User-facing docs (usage, config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Usage.md`, `Config-File.md`, `Environment-Variables.md`, `Secure-Connections.md`, `Database-Comparison.md`, `MCP-Server.md`, `Sandbox.md`, `Table-Engines.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
+User-facing docs (usage, config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Usage.md`, `Config-File.md`, `Environment-Variables.md`, `Secure-Connections.md`, `Authentication.md`, `Database-Comparison.md`, `MCP-Server.md`, `Sandbox.md`, `Table-Engines.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
 
 Wikis have no pull requests and only `master` is published, so review happens before the push. When a code change needs a docs update, draft it in the local clone (uncommitted or on a local branch) and show the diff alongside the code PR. Merge into `master` and push only when asked, ideally after the release containing the feature is out.
 
