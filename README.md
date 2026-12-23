@@ -137,6 +137,13 @@ Image is also available at GHCR: `ghcr.io/mikeamputer/ch-flow:latest`
 1. Open **Ports** tab: `Ctrl+Shift+P` > `View: Toggle Ports`
 1. Locate the forwarded port `3000` and open it in a new browser tab
 
+The demo is a small music streaming service with some test data, in two versions: `music_prod` and `music_dev`. Things to try:
+
+- **Follow the data.** Open `music_prod` and see how plays from Kafka end up in `top_songs`.
+- **Look inside a table.** Expand the `Nested` column `songs` in `playlists`, and the footer of `plays` to see its keys and a projection.
+- **Compare prod with dev.** Click `Add to comparison` and pick `music_dev` to see what the next release would change.
+- **Run test data.** Right-click `plays_queue` and choose `Open in sandbox`. Import the real `songs`, generate rows in `plays_queue`, save them and look at `top_songs`.
+
 ## Development
 
 ```bash

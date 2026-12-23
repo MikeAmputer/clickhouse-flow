@@ -1,31 +1,40 @@
 {
   "databaseConfigs": [
     {
-      "name": "shop_demo",
+      "name": "music_prod",
       "config": {
         "connectionSettings": {
           "url": "http://clickhouse:8123",
           "username": "developer",
           "password": "developer"
         },
-        "targetDatabases": ["shop_demo"],
-        "presentationDatabase": "shop_demo"
+        "targetDatabases": ["music_prod"],
+        "presentationDatabase": "music_prod"
       }
     },
     {
-      "name": "bank_demo",
+      "name": "music_dev",
       "config": {
         "connectionSettings": {
           "url": "http://clickhouse:8123",
           "username": "developer",
           "password": "developer"
         },
-        "targetDatabases": ["bank_demo"],
-        "presentationDatabase": "bank_demo"
+        "targetDatabases": ["music_dev"],
+        "presentationDatabase": "music_dev"
       }
     }
   ],
-  "stylingConfig": {
-    "joinEdgeStyle": "COMMON"
+  "mcpConfig": {
+    "enabled": false
+  },
+  "sandboxConfig": {
+    "enabled": true,
+    "connectionSettings": {
+      "url": "http://clickhouse:8123",
+      "username": "developer",
+      "password": "developer"
+    },
+    "database": "ch_flow_sandbox"
   }
 }
