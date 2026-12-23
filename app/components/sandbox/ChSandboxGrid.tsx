@@ -280,6 +280,11 @@ const ChSandboxGrid: React.FC<ChSandboxGridProps> = (props) => {
 	};
 
 	const onKeyDown = (event: React.KeyboardEvent): void => {
+		if (event.key === 'Escape') {
+			container.current?.focus({ preventScroll: true });
+			return;
+		}
+
 		if (event.target instanceof Element && event.target.closest('input, select, [data-details]')) {
 			return;
 		}

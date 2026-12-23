@@ -42,6 +42,7 @@ type Responses = {
 const command: jest.Mock = jest.fn();
 const insert: jest.Mock = jest.fn();
 const queryCells: jest.Mock = jest.fn();
+const queryText: jest.Mock = jest.fn();
 const exec: jest.Mock = jest.fn();
 
 const rowIdEngine = 'MergeTree ORDER BY id SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1';
@@ -96,7 +97,7 @@ const session = (clickhouseSettings: SandboxConfig['clickhouseSettings'] = {}): 
 	new SandboxSession({ ...config, clickhouseSettings });
 
 beforeEach(() => {
-	[command, insert, queryCells, exec].forEach((mock) => mock.mockReset());
+	[command, insert, queryCells, queryText, exec].forEach((mock) => mock.mockReset());
 	command.mockResolvedValue(undefined);
 	insert.mockResolvedValue(undefined);
 	queryCells.mockResolvedValue([]);
@@ -104,7 +105,10 @@ beforeEach(() => {
 		command,
 		insert,
 		exec,
-		query: async ({ query }: { query: string }) => ({ json: () => queryCells(query) }),
+		query: async (request: { query: string }) => ({
+			json: () => queryCells(request.query),
+			text: () => queryText(request),
+		}),
 	} as unknown as ClickHouseClient);
 	jest.spyOn(crypto, 'randomBytes').mockReturnValue(Buffer.from('91ade9cf', 'hex') as never);
 	respond({});
@@ -378,6 +382,51 @@ describe('read', () => {
 		await session().read(id, 'd.a', false);
 
 		expect(command.mock.calls[0][0].query).toContain(`INSERT INTO \`box\`.\`${marker.table}\``);
+	});
+});
+
+describe('copying to the clipboard', () => {
+	const table = stored('table', 'd.a');
+
+	beforeEach(() => {
+		queryText.mockResolvedValue('rows');
+		respond({
+			objects: [marker, table],
+			columns: [
+				{ name: 'id', type: 'UInt64', defaultKind: '' },
+				{ name: 'up', type: 'String', defaultKind: 'ALIAS' },
+			],
+		});
+	});
+
+	test('takes the whole table when no rows are selected', async () => {
+		expect(await session().copyText(id, 'd.a', null)).toBe('rows');
+		expect(queryText.mock.calls[0][0].query).toBe(`SELECT \`id\` FROM \`box\`.\`${table.table}\` LIMIT 1000`);
+	});
+
+	test('takes exactly the selected rows, in the order they are shown', async () => {
+		await session().copyText(id, 'd.a', ['all/1/0', '20261201-1/3/7']);
+
+		expect(queryText.mock.calls[0][0].query).toBe(
+			`SELECT \`id\` FROM \`box\`.\`${table.table}\` WHERE (_partition_id, _block_number, _block_offset) IN (('all', 1, 0), ('20261201-1', 3, 7)) ORDER BY _block_number, _block_offset LIMIT 1000`,
+		);
+	});
+
+	test('allows a query that is long enough for every selected row', async () => {
+		await session().copyText(
+			id,
+			'd.a',
+			Array.from({ length: 20000 }, (_, index) => `all/1/${index}`),
+		);
+
+		const [{ query, clickhouse_settings }] = queryText.mock.calls[0];
+
+		expect(Number(clickhouse_settings.max_query_size)).toBeGreaterThan(query.length);
+	});
+
+	test('refuses a row id that is not one', async () => {
+		await expect(session().copyText(id, 'd.a', ["x') OR 1 = 1 --/1/1"])).rejects.toThrow('could not be identified');
+		expect(queryText).not.toHaveBeenCalled();
 	});
 });
 

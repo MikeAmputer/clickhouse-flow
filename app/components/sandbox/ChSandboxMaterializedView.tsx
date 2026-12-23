@@ -40,7 +40,7 @@ const ChSandboxMaterializedView: React.FC<ChSandboxMaterializedViewProps> = (pro
 						label="Refresh"
 						icon={PlayArrowIcon}
 						disabled={isBusy}
-						hint="Run this view now. In the sandbox it does not run on its schedule."
+						hint="Run this view now, because it does not run on its schedule in the sandbox"
 						onClick={refresh}
 					/>
 				)}

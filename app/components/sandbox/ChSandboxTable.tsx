@@ -173,8 +173,12 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		.filter((index) => index < rows.length)
 		.sort((a, b) => a - b);
 	const selectedDrafts: Set<SandboxDraft> = new Set(drafts.filter((_, index) => selected.has(rows.length + index)));
+	const rowIds: string[] | null = data?.rowIds ?? null;
+	const selectedIds: string[] = rowIds ? selectedRows.map((index) => rowIds[index]) : [];
+	const hasSelection: boolean = selectedRows.length > 0 || selectedDrafts.size > 0;
 	const hasOnlyDrafts: boolean = selectedRows.length === 0 && selectedDrafts.size > 0;
-	const canDelete: boolean = hasOnlyDrafts || (selectedRows.length > 0 && data?.rowIds != null);
+	const canDelete: boolean = hasOnlyDrafts || selectedIds.length > 0;
+	const canCopy: boolean = rows.length > 0 && (!hasSelection || selectedIds.length > 0);
 
 	const isFull: boolean = drafts.length >= maxRows;
 	const draftLimit: string = `The sandbox allows ${countRows(maxRows)} waiting to be saved. Save or cancel some to add more.`;
@@ -234,21 +238,19 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			return;
 		}
 
-		const rowIds: string[] = selectedRows.map((index) => (data?.rowIds as string[])[index]);
-
 		if (selectedDrafts.size > 0) {
 			onDraftsChange(drafts.filter((draft) => !selectedDrafts.has(draft)));
 			setSelected(new Set(selectedRows));
 		}
 
-		if (rowIds.length === 0) {
+		if (selectedIds.length === 0) {
 			return;
 		}
 
-		const result = await run(() => deleteSandboxRows(id, table, { rowIds: rowIds.join(',') }));
+		const result = await run(() => deleteSandboxRows(id, table, { rowIds: selectedIds.join(',') }));
 
 		if (result) {
-			onMessage(...composeOutcome(`${countRows(rowIds.length)} deleted. ${deleteNote}`, result.reloadFailures));
+			onMessage(...composeOutcome(`${countRows(selectedIds.length)} deleted. ${deleteNote}`, result.reloadFailures));
 		}
 	};
 
@@ -308,10 +310,18 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 	};
 
 	const copy = async (): Promise<void> => {
+		if (isCopying) {
+			return;
+		}
+
 		setCopying(true);
 
 		try {
-			const result: CopyTextResult = await copySandboxText(id, table);
+			const result: CopyTextResult = await copySandboxText(
+				id,
+				table,
+				hasSelection ? { rowIds: selectedIds.join(',') } : null,
+			);
 
 			if (!result.ok) {
 				if (result.gone) {
@@ -329,13 +339,23 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 				throw new Error(lines.error);
 			}
 
+			const leftOut: string = selectedDrafts.size > 0 ? ' Rows that are not saved were left out.' : '';
+
 			await writeClipboard(result.rows);
-			setNotice(`${countRows(lines.rows.length)} copied to the clipboard as ${transferFormat}.`);
+			setNotice(`${countRows(lines.rows.length)} copied to the clipboard as ${transferFormat}.${leftOut}`);
 		} catch (error) {
 			console.error(`Failed to copy the rows of "${table}":`, error);
 			onMessage({ severity: 'error', paragraphs: ['The rows could not be copied to the clipboard.'] });
 		} finally {
 			setCopying(false);
+		}
+	};
+
+	const deselectOnEscape = (event: React.KeyboardEvent): void => {
+		const isInOverlay: boolean = event.target instanceof Element && event.target.closest('.MuiModal-root') !== null;
+
+		if (event.key === 'Escape' && !isInOverlay) {
+			setSelected(new Set());
 		}
 	};
 
@@ -366,17 +386,20 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 
 	const copyChoices: PanelChoice[] = [
 		{
-			label: canCopyRows(engine) ? 'Into this table…' : `Not possible for ${engine}: reading consumes its messages`,
+			label: 'From source table…',
 			disabled: !canCopyRows(engine),
+			hint: canCopyRows(engine)
+				? 'Copy rows from the real table into this sandbox copy'
+				: `Reading a ${engine} table consumes its messages, so its rows cannot be copied`,
 			run: () => setDialog('copy'),
 		},
 		{
-			label: 'Fill lookups…',
+			label: 'Fill lookup tables…',
 			disabled: lookups.length === 0,
 			hint:
 				lookups.length === 0
-					? 'Copies real rows into the tables and dictionaries that views only look up. This lineage has none.'
-					: 'Copy real rows into the tables and dictionaries that views only look up, so that your rows find something to join.',
+					? 'This lineage has no tables or dictionaries that views only look up'
+					: 'Copy real rows into the tables and dictionaries that views only look up, so that your rows find something to join',
 			run: () => setDialog('copy-lookups'),
 		},
 	];
@@ -402,7 +425,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 	];
 
 	return (
-		<>
+		<div onKeyDown={deselectOnEscape} style={{ display: 'contents' }}>
 			<div
 				role="toolbar"
 				aria-label="sandbox-actions"
@@ -449,8 +472,8 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 				<PanelButton
 					label="Copy"
 					icon={CopyAllIcon}
-					disabled={isLocked || isCopying || !data || data.hint !== null}
-					hint={`Copy the whole table (up to ${countRows(maxRows)}), except computed columns, as\n${transferFormat}`}
+					disabled={isLocked || !canCopy}
+					hint={describeCopy(data, hasSelection, hasOnlyDrafts, isMerged, maxRows)}
 					onClick={copy}
 				/>
 
@@ -471,7 +494,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 							onClick={() => setDialog('generate')}
 						/>
 						<PanelMenu
-							label="Copy from real"
+							label="Import"
 							icon={DownloadIcon}
 							disabled={isBusy || !allowsRealData}
 							hint={allowsRealData ? undefined : 'Copying real rows is turned off in the ch-flow config'}
@@ -540,9 +563,9 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 				}}
 			>
 				{data && !data.hint && <span>{countRows(rows.length)}</span>}
-				{selected.size > 0 && <span>{selected.size} selected</span>}
+				{hasSelection && <span>{selectedRows.length + selectedDrafts.size} selected</span>}
 				{drafts.length > 0 && <span style={{ color: '#8a6d00' }}>{drafts.length} not saved</span>}
-				{(isBusy || (isLoading && data)) && (
+				{(isBusy || isCopying || (isLoading && data)) && (
 					<CircularProgress size={12} color="inherit" aria-label="Working" style={{ marginLeft: 'auto' }} />
 				)}
 			</div>
@@ -592,7 +615,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 
 			{dialog === 'copy-lookups' && (
 				<RowCountDialog
-					title="Fill lookups with real rows"
+					title="Fill lookup tables with real rows"
 					description={`These tables and dictionaries are only looked up by views: ${lookups.join(', ')}.`}
 					confirmLabel="Copy"
 					initialCount={maxRows}
@@ -601,7 +624,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					onConfirm={(count) => copyRows(lookups, count, true)}
 				/>
 			)}
-		</>
+		</div>
 	);
 };
 
@@ -616,16 +639,42 @@ function describeDelete(
 	}
 
 	if (isMerged) {
-		return 'Turn off Merged to delete single rows.';
+		return 'Turn off Merged to delete single rows';
 	}
 
 	if (!engine.endsWith('MergeTree')) {
-		return `Single rows of a ${engine} table cannot be deleted. Use Clear to remove all of them.`;
+		return `Single rows of a ${engine} table cannot be deleted: use Clear to remove all of them`;
 	}
 
 	const scope: string = hasProjections ? ' of a table with projections' : '';
 
-	return `This version of ClickHouse cannot delete single rows${scope}. Use Clear to remove all of them.`;
+	return `This version of ClickHouse cannot delete single rows${scope}: use Clear to remove all of them`;
+}
+
+function describeCopy(
+	data: SandboxTableData | null,
+	hasSelection: boolean,
+	hasOnlyDrafts: boolean,
+	isMerged: boolean,
+	maxRows: number,
+): string {
+	const format: string = `except computed columns, as\n${transferFormat}`;
+
+	if (data === null || data.rows.length === 0) {
+		return 'Nothing to copy: no rows were loaded';
+	}
+
+	if (!hasSelection) {
+		return `Copy the whole table (up to ${countRows(maxRows)}), ${format}`;
+	}
+
+	if (data.rowIds !== null) {
+		return hasOnlyDrafts ? 'Save the new rows to copy them' : `Copy the selected rows, ${format}`;
+	}
+
+	return isMerged
+		? 'Turn off Merged to copy selected rows'
+		: 'Only the whole table can be copied here: press Esc to deselect the rows';
 }
 
 export function countRows(count: number): string {

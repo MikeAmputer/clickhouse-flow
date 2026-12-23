@@ -100,9 +100,13 @@ export async function insertSandboxRows(
 	return outcome.ok ? { ok: true, ...outcome.value } : outcome;
 }
 
-export async function copySandboxText(id: string, table: string): Promise<CopyTextResult> {
+export async function copySandboxText(
+	id: string,
+	table: string,
+	selected: JoinedRowIds | null,
+): Promise<CopyTextResult> {
 	const outcome = await runInSandbox(`copy the rows of "${table}" in the sandbox "${id}"`, (session) =>
-		session.copyText(id, table),
+		session.copyText(id, table, selected && selected.rowIds.split(',')),
 	);
 
 	return outcome.ok ? { ok: true, rows: outcome.value } : outcome;

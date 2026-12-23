@@ -267,13 +267,18 @@ export class SandboxSession {
 		return this.finishInsert(id, inserted);
 	}
 
-	public async copyText(id: string, original: string): Promise<string> {
+	public async copyText(id: string, original: string, rowIds: readonly string[] | null): Promise<string> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table', 'view', 'dictionary']);
 		const columns: string = await this.listTransferredColumns(object.table);
+		const filter: string = rowIds ? ` WHERE ${composeRowCondition(rowIds)} ORDER BY _block_number, _block_offset` : '';
+		const query: string = `SELECT ${columns} FROM ${this.ownTable(id, object.table)}${filter} LIMIT ${this.config.maxRows}`;
 		const result = await this.client.query({
-			query: `SELECT ${columns} FROM ${this.ownTable(id, object.table)} LIMIT ${this.config.maxRows}`,
+			query,
 			format: transferFormat,
-			clickhouse_settings: this.withConfigured(copyTextSettings),
+			clickhouse_settings: this.withConfigured({
+				...copyTextSettings,
+				...(rowIds && { max_query_size: String(Buffer.byteLength(query) + 10000) }),
+			}),
 		});
 
 		return result.text();
@@ -326,21 +331,12 @@ export class SandboxSession {
 
 	public async deleteRows(id: string, original: string, rowIds: readonly string[]): Promise<string[]> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
-		const tuples: string[] = rowIds.map((rowId) => {
-			const match: RegExpMatchArray | null = rowId.match(rowIdRegex);
 
-			if (!match) {
-				throw new Error('The selected rows could not be identified.');
-			}
-
-			return `('${match[1]}', ${match[2]}, ${match[3]})`;
-		});
-
-		if (tuples.length === 0) {
+		if (rowIds.length === 0) {
 			return [];
 		}
 
-		const condition: string = `(_partition_id, _block_number, _block_offset) IN (${tuples.join(', ')})`;
+		const condition: string = composeRowCondition(rowIds);
 
 		const settings: ClickHouseSettings = { max_query_size: String(condition.length + 10000) };
 
@@ -712,6 +708,20 @@ function findObject(objects: readonly StoredObject[], original: string, kinds: r
 	}
 
 	return found;
+}
+
+function composeRowCondition(rowIds: readonly string[]): string {
+	const tuples: string[] = rowIds.map((rowId) => {
+		const match: RegExpMatchArray | null = rowId.match(rowIdRegex);
+
+		if (!match) {
+			throw new Error('The selected rows could not be identified.');
+		}
+
+		return `('${match[1]}', ${match[2]}, ${match[3]})`;
+	});
+
+	return `(_partition_id, _block_number, _block_offset) IN (${tuples.join(', ')})`;
 }
 
 function acceptsNullText(type: string): boolean {
