@@ -5,7 +5,14 @@
  *   Array(Nested(name Type, ...))               a Nested inside a flattened Nested
  *
  * The type of a field may contain commas, parentheses and quoted text (Decimal(10, 2), Enum8('a, b' = 1))
- * or another Nested.
+ * or another Nested. Other types with a list of fields or values, which can be long and contain each other:
+ *
+ *   Enum8('name' = number, ...), Enum16('name' = number, ...)
+ *   Tuple(Type, ...), Tuple(name Type, ...)
+ *   Variant(Type, ...)
+ *   JSON(parameter=number, `path` Type, SKIP `path`, SKIP REGEXP 'text')
+ *
+ * A name is quoted unless it consists of letters, digits and underscores.
  */
 
 import { blankQuoted, unquote } from './ChQuoting';
@@ -26,9 +33,13 @@ type NestedParts = {
 	closing: string;
 };
 
+export const maxInlineTypeLength = 40;
+
 const definitionIndent = '    ';
 const nestedOpeningRegex = /^(?:Array\()*Nested\(/;
-const nestedFieldRegex = /^(`(?:[^`\\]|\\.|``)*`|[^\s`]+)\s+(\S[\s\S]*)$/;
+const nestedFieldRegex = /^(`(?:[^`\\]|\\.|``)*`|\w+)\s+(\S[\s\S]*)$/;
+const typeCallRegex = /^(\w+)\(([\s\S]*)\)$/;
+const listTypeRegex = /^(?:Nested|Tuple|Enum8|Enum16|Variant|JSON)$/;
 
 export function parseNestedType(type: string): NestedType | null {
 	const parts: NestedParts | null = splitNestedType(type);
@@ -49,16 +60,22 @@ export function listNestedFields(column: NestedField): NestedField[] {
 	}));
 }
 
-export function formatNestedType(type: string): string {
-	const parts: NestedParts | null = splitNestedType(type);
+export function formatType(type: string): string {
+	const match: RegExpExecArray | null = typeCallRegex.exec(type);
 
-	if (!parts) {
+	if (!match) {
 		return type;
 	}
 
-	const fields: string = parts.fields.map(formatField).join(',\n').replace(/^/gm, definitionIndent);
+	const [, name, body] = match;
+	const items: string[] = splitFields(body).map(formatField);
+	const hasLines: boolean = items.some((item) => item.includes('\n'));
 
-	return `${parts.opening}\n${fields}\n${parts.closing}`;
+	if (listTypeRegex.test(name) && (hasLines || name === 'Nested' || type.length > maxInlineTypeLength)) {
+		return `${name}(\n${items.join(',\n').replace(/^/gm, definitionIndent)}\n)`;
+	}
+
+	return hasLines ? `${name}(${items.join(', ')})` : type;
 }
 
 function splitNestedType(type: string): NestedParts | null {
@@ -95,7 +112,7 @@ export function splitFields(text: string): string[] {
 function formatField(text: string): string {
 	const match: RegExpExecArray | null = nestedFieldRegex.exec(text);
 
-	return match ? `${match[1]} ${formatNestedType(match[2])}` : text;
+	return match ? `${match[1]} ${formatType(match[2])}` : formatType(text);
 }
 
 function parseField(text: string): NestedField | null {

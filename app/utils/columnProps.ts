@@ -1,13 +1,18 @@
 import type { ChColumnDiffProps, ChColumnProps } from '@/app/components/ChColumn';
 import { parseEnumType, type EnumType } from '@/app/schema/ChEnum';
-import { formatNestedType, parseNestedType, type NestedField, type NestedType } from '@/app/schema/ChNested';
+import {
+	formatType,
+	maxInlineTypeLength,
+	parseNestedType,
+	type NestedField,
+	type NestedType,
+} from '@/app/schema/ChNested';
 
 type ColumnSource = Pick<ChColumnProps, 'name' | 'type' | 'defaultKind' | 'defaultExpression'>;
 
 type ShortenedType = Pick<ChColumnProps, 'type' | 'definition' | 'fields'>;
 
 const fieldOrderHint = 'order of fields changed';
-const maxEnumLength = 40;
 
 export function toColumnProps(column: ColumnSource, position: number): ChColumnProps {
 	const { name, type, defaultKind, defaultExpression } = column;
@@ -41,7 +46,7 @@ export function toRetypedColumnProps(previousType: string, column: ColumnSource,
 	const previousEnum: EnumType | null = parseEnumType(previousType);
 	const currentEnum: EnumType | null = parseEnumType(column.type);
 
-	const isShortChange: boolean = `${previousType} → ${column.type}`.length <= maxEnumLength;
+	const isShortChange: boolean = `${previousType} → ${column.type}`.length <= maxInlineTypeLength;
 
 	if (previousEnum && currentEnum && !isShortChange) {
 		const fields: ChColumnProps[] = diffEnumValues(toEnumFields(previousEnum), toEnumFields(currentEnum));
@@ -70,10 +75,10 @@ function shortenType(type: string): ShortenedType {
 	const nested: NestedType | null = parseNestedType(type);
 
 	if (nested) {
-		return { type: nested.label, definition: formatNestedType(type), fields: nested.fields.map(toFieldProps) };
+		return { type: nested.label, definition: formatType(type), fields: nested.fields.map(toFieldProps) };
 	}
 
-	const enumType: EnumType | null = type.length > maxEnumLength ? parseEnumType(type) : null;
+	const enumType: EnumType | null = type.length > maxInlineTypeLength ? parseEnumType(type) : null;
 
 	return enumType
 		? {
