@@ -641,6 +641,7 @@ describe('changes', () => {
 
 	test('deletes with a mutation that waits when ClickHouse cannot analyze a computed column', async () => {
 		const table = stored('table', 'd.a');
+		const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
 		respond({ objects: [marker, table] });
 		command.mockImplementation(async ({ query }: { query: string }): Promise<void> => {
@@ -657,6 +658,7 @@ describe('changes', () => {
 			`ALTER TABLE \`box\`.\`${table.table}\` DELETE WHERE (_partition_id, _block_number, _block_offset) IN (('all', 1, 0))`,
 		);
 		expect(last.clickhouse_settings).toMatchObject({ mutations_sync: '1' });
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("Missing columns: 'item.quantity'"));
 	});
 
 	test('reports any other error of a delete without trying again', async () => {

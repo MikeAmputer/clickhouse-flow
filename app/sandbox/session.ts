@@ -347,6 +347,10 @@ export class SandboxSession {
 				throw error;
 			}
 
+			console.warn(
+				`Deleting rows of "${original}" in the sandbox ${id} with ALTER TABLE, because DELETE FROM failed: ${describeSandboxError(error)}`,
+			);
+
 			await this.run(id, object.table, (name) => `ALTER TABLE ${name} DELETE WHERE ${condition}`, {
 				...settings,
 				mutations_sync: '1',
