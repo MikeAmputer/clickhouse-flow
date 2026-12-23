@@ -19,6 +19,22 @@
   display: none;
 }
 
+.ch-edge-grip {
+  cursor: grab;
+  opacity: 0;
+  pointer-events: all;
+  touch-action: none;
+}
+
+.react-flow__edge:hover .ch-edge-grip,
+.ch-edge-grip[data-dragged] {
+  opacity: 1;
+}
+
+.ch-edge-grip[data-dragged] {
+  cursor: grabbing;
+}
+
 .ch-column {
   vertical-align: middle;
 }

@@ -7,7 +7,7 @@ export type ChStatsEdge = Edge<Record<string, never>, 'ch-stats'>;
 
 export const statsEdgeStyle: React.CSSProperties = { stroke: '#000', strokeOpacity: 0.2, strokeWidth: 1 };
 
-const toBox = (node: InternalNode): EdgeBox => ({
+export const toBox = (node: InternalNode): EdgeBox => ({
 	x: node.internals.positionAbsolute.x,
 	y: node.internals.positionAbsolute.y,
 	width: node.measured.width ?? 0,

@@ -24,11 +24,9 @@ import ChSearch, { SearchContext, type SearchContextValue } from './ChSearch';
 import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
 import {
 	assignHandles,
-	countHandleSlots,
 	layoutTables,
 	routeTransitions,
 	type EdgeRoute,
-	type HandleSlots,
 	type NodeBox,
 	type NodeSize,
 } from '../utils/tableLayout';
@@ -115,11 +113,11 @@ function findTablesWithStatus(tableNodes: ChTableNodeProps[], status: Comparison
 	};
 }
 
-function composeNodes(tableNodes: ChTableNodeProps[], handleSlots: Map<string, HandleSlots>): CustomNodeType[] {
+function composeNodes(tableNodes: ChTableNodeProps[]): CustomNodeType[] {
 	return tableNodes.map((node) => ({
 		id: node.table.fullName,
 		type: 'ch-table',
-		data: { ...node, handleSlots: handleSlots.get(node.table.fullName) ?? null },
+		data: node,
 		style: { border: '0px solid #777' },
 		position: { x: 0, y: 0 },
 	}));
@@ -163,9 +161,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		[tableNodes, transitions, anchors],
 	);
 
-	const [initialNodes] = useState<CustomNodeType[]>(() =>
-		composeNodes(tableNodes, countHandleSlots(transitions, routes)),
-	);
+	const [initialNodes] = useState<CustomNodeType[]>(() => composeNodes(tableNodes));
 
 	const calculateEdges = (boxes: Map<string, NodeBox>): Edge[] => {
 		const dashedKeys: Set<string> = new Set(
@@ -175,28 +171,28 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			distributedTransitions.map((transition) => JSON.stringify(transition)),
 		);
 
-		return assignHandles(boxes, transitions, routes).map(
-			({ source, target, sourceIndex, targetIndex, sourceSide, targetSide }, index) => {
-				const key: string = JSON.stringify([source, target]);
-				const isDistributed: boolean = distributedKeys.has(key);
-				const color: string = edgeColors[edgeStatuses?.get(key) ?? 'same'];
+		return assignHandles(boxes, transitions, routes).map(({ source, target, ends }, index) => {
+			const key: string = JSON.stringify([source, target]);
+			const isDistributed: boolean = distributedKeys.has(key);
+			const color: string = edgeColors[edgeStatuses?.get(key) ?? 'same'];
 
-				return {
-					id: `edge-${index}`,
-					source,
-					sourceHandle: handleId(source, sourceSide, 'source', sourceIndex),
-					target,
-					targetHandle: handleId(target, targetSide, 'target', targetIndex),
-					animated: false,
-					style: {
-						stroke: color,
-						strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
-						...(isDistributed ? distributedStrokes[distributedEdgeStyle] : {}),
-					},
-					markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
-				};
-			},
-		);
+			return {
+				id: `edge-${index}`,
+				type: 'ch-table',
+				source,
+				sourceHandle: handleId(source, 'source'),
+				target,
+				targetHandle: handleId(target, 'target'),
+				data: ends,
+				animated: false,
+				style: {
+					stroke: color,
+					strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
+					...(isDistributed ? distributedStrokes[distributedEdgeStyle] : {}),
+				},
+				markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
+			};
+		});
 	};
 
 	const [nodes, , onNodesChange] = useNodesState<CustomNodeType>(initialNodes);

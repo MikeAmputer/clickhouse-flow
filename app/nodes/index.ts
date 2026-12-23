@@ -2,6 +2,7 @@ import type { BuiltInNode, EdgeTypes, NodeTypes } from '@xyflow/react';
 import ChTableNode, { type ChTableNode as ChTableNodeType } from '../components/ChTableNode';
 import ChStatsNode, { type ChStatsNode as ChStatsNodeType } from '../components/ChStatsNode';
 import ChStatsEdge from '../components/ChStatsEdge';
+import ChTableEdge from '../components/ChTableEdge';
 
 export const nodeTypes = {
 	'ch-table': ChTableNode,
@@ -9,6 +10,7 @@ export const nodeTypes = {
 } satisfies NodeTypes;
 
 export const edgeTypes = {
+	'ch-table': ChTableEdge,
 	'ch-stats': ChStatsEdge,
 } satisfies EdgeTypes;
 
