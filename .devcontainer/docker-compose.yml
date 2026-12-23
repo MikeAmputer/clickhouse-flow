@@ -1,6 +1,6 @@
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:25.4
+    image: clickhouse/clickhouse-server:26.11
     container_name: clickhouse
     restart: unless-stopped
     environment:
@@ -20,7 +20,7 @@ services:
       retries: 10
 
   ch-migrate:
-    image: ghcr.io/mikeamputer/ch-migrate:0.2.0
+    image: ghcr.io/mikeamputer/ch-migrate:0.4.1
     container_name: ch-migrate
     environment:
       - CH_MIGRATIONS_HOST=clickhouse

@@ -18,7 +18,7 @@ npm run typecheck     # tsc --noEmit
 npm run format        # prettier --write . (format:check to verify)
 ```
 
-Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — starts ClickHouse on `localhost:44123` (user/password `developer`, db `flow_test`), with PostgreSQL and Kafka for the external tables, and applies `dev/migrations/*.up.sql` via ch-migrate. `dev/dev-config.json` points at it. `.devcontainer/` is a separate Codespaces demo (bank_demo / shop_demo).
+Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — starts ClickHouse on `localhost:44123` (user/password `developer`, db `flow_test`), with PostgreSQL and Kafka for the external tables, and applies `dev/migrations/*.up.sql` via ch-migrate. `dev/dev-config.json` points at it. `.devcontainer/` is a separate Codespaces demo (`music_prod` / `music_dev`, two versions of one schema to compare, with the sandbox enabled).
 
 ## Architecture
 
