@@ -139,8 +139,26 @@ export function spreadEdgeBoxes(container: Element, area: Rect): void {
 	});
 }
 
+function coverEdges(nodeBounds: Rect, container: Element, scope?: ExportScope): Rect {
+	const boxes: Rect[] = Array.from(container.querySelectorAll<SVGPathElement>('.react-flow__edge-path'))
+		.filter((path) => !scope || scope.edgeIds.has(path.closest('.react-flow__edge')?.getAttribute('data-id') ?? ''))
+		.map((path) => path.getBBox());
+
+	return [nodeBounds, ...boxes].reduce((area, box) => {
+		const x: number = Math.min(area.x, box.x);
+		const y: number = Math.min(area.y, box.y);
+
+		return {
+			x,
+			y,
+			width: Math.max(area.x + area.width, box.x + box.width) - x,
+			height: Math.max(area.y + area.height, box.y + box.height) - y,
+		};
+	});
+}
+
 export const exportReactFlow = async (
-	bounds: Rect,
+	nodeBounds: Rect,
 	padding: number,
 	dbConfigName: string,
 	format: 'PDF' | 'SVG',
@@ -151,6 +169,7 @@ export const exportReactFlow = async (
 	const container = document.querySelector(containerQuery);
 	if (!container) throw new Error(`Could not find container with query: ${containerQuery}`);
 
+	const bounds: Rect = coverEdges(nodeBounds, container, scope);
 	const width: number = bounds.width + padding * 2;
 	const height: number = bounds.height + padding * 2;
 
@@ -184,7 +203,9 @@ export const exportReactFlow = async (
 	iframeStyle.innerHTML = fetchCSS();
 	iframeDocument.head.append(iframeStyle);
 
-	clone.querySelectorAll('[aria-live], .react-flow__panel[export-hide="true"]').forEach((el) => el.remove());
+	clone
+		.querySelectorAll('[aria-live], .ch-edge-grip, .react-flow__panel[export-hide="true"]')
+		.forEach((el) => el.remove());
 
 	const elementsToHide = clone.querySelectorAll('[export-hide="true"]');
 	elementsToHide.forEach((el) => {

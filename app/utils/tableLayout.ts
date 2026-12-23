@@ -11,7 +11,16 @@ export type NodeBox = NodePosition & NodeSize;
 
 export type HandleSide = 'left' | 'right' | 'top' | 'bottom';
 
-export type HandleSlots = Record<HandleSide, number>;
+export type EdgeEnd = {
+	side: HandleSide;
+	slot: number;
+	total: number;
+};
+
+export type EdgeEnds = {
+	source: EdgeEnd;
+	target: EdgeEnd;
+};
 
 export type EdgeRoute = {
 	sourceSide: HandleSide;
@@ -19,11 +28,10 @@ export type EdgeRoute = {
 	returning: boolean;
 };
 
-export type TransitionHandles = EdgeRoute & {
+export type TransitionHandles = {
 	source: string;
 	target: string;
-	sourceIndex: number;
-	targetIndex: number;
+	ends: EdgeEnds;
 };
 
 type ReducedTransitions = {
@@ -308,24 +316,6 @@ export function routeTransitions(
 	});
 }
 
-export function countHandleSlots(transitions: Transition[], routes: EdgeRoute[]): Map<string, HandleSlots> {
-	const slots: Map<string, HandleSlots> = new Map();
-
-	const add = (node: string, side: HandleSide): void => {
-		const entry: HandleSlots = slots.get(node) ?? { left: 0, right: 0, top: 0, bottom: 0 };
-
-		entry[side]++;
-		slots.set(node, entry);
-	};
-
-	transitions.forEach(([source, target], index) => {
-		add(source, routes[index].sourceSide);
-		add(target, routes[index].targetSide);
-	});
-
-	return slots;
-}
-
 export function assignHandles(
 	boxes: Map<string, NodeBox>,
 	transitions: Transition[],
@@ -361,11 +351,18 @@ export function assignHandles(
 		slots.set(`${end.index}\0${end.role}`, slot);
 	});
 
-	return transitions.map((transition, index) => ({
-		...routeOf(index),
-		source: transition[0],
-		target: transition[1],
-		sourceIndex: slots.get(`${index}\0source`) as number,
-		targetIndex: slots.get(`${index}\0target`) as number,
+	const endOf = (index: number, role: HandleEnd['role'], node: string, side: HandleSide): EdgeEnd => ({
+		side,
+		slot: slots.get(`${index}\0${role}`) as number,
+		total: counts.get(`${node}\0${side}`) as number,
+	});
+
+	return transitions.map(([source, target], index) => ({
+		source,
+		target,
+		ends: {
+			source: endOf(index, 'source', source, routeOf(index).sourceSide),
+			target: endOf(index, 'target', target, routeOf(index).targetSide),
+		},
 	}));
 }
