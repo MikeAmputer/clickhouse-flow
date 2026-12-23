@@ -1,4 +1,4 @@
-import { formatNestedType, parseNestedType } from '@/app/schema/ChNested';
+import { formatType, parseNestedType } from '@/app/schema/ChNested';
 
 describe('parseNestedType', () => {
 	test.each(['String', 'Array(String)', 'Tuple(a UInt8, b String)', "Enum8('Nested(a UInt8)' = 1)"])(
@@ -44,9 +44,9 @@ describe('parseNestedType', () => {
 	});
 });
 
-describe('formatNestedType', () => {
+describe('formatType', () => {
 	test('puts each field on its own line, indented by its level', () => {
-		expect(formatNestedType("Nested(`a, b` Enum8('x, y' = 1), items Array(Nested(sku String, n UInt8)))")).toBe(
+		expect(formatType("Nested(`a, b` Enum8('x, y' = 1), items Array(Nested(sku String, n UInt8)))")).toBe(
 			[
 				'Nested(',
 				"    `a, b` Enum8('x, y' = 1),",
@@ -59,7 +59,72 @@ describe('formatNestedType', () => {
 		);
 	});
 
-	test('returns any other type as it is', () => {
-		expect(formatNestedType('Decimal(10, 2)')).toBe('Decimal(10, 2)');
+	test('puts the values of a long Enum in a field on their own lines', () => {
+		expect(
+			formatType("Nested(status Array(Nullable(Enum8('it\\'s, (late)' = -1, 'in transit' = 1))), note String)"),
+		).toBe(
+			[
+				'Nested(',
+				'    status Array(Nullable(Enum8(',
+				"        'it\\'s, (late)' = -1,",
+				"        'in transit' = 1",
+				'    ))),',
+				'    note String',
+				')',
+			].join('\n'),
+		);
+	});
+
+	test('formats types inside each other at any depth', () => {
+		expect(
+			formatType(
+				"Nested(a Map(String, Tuple(state Enum8('waiting for payment' = 1, 'payment received' = 2), UInt8)), b Variant(Nested(`c d` UInt8), String))",
+			),
+		).toBe(
+			[
+				'Nested(',
+				'    a Map(String, Tuple(',
+				'        state Enum8(',
+				"            'waiting for payment' = 1,",
+				"            'payment received' = 2",
+				'        ),',
+				'        UInt8',
+				'    )),',
+				'    b Variant(',
+				'        Nested(',
+				'            `c d` UInt8',
+				'        ),',
+				'        String',
+				'    )',
+				')',
+			].join('\n'),
+		);
+	});
+
+	test('formats the typed paths of a long JSON', () => {
+		expect(
+			formatType("Nested(payload JSON(max_dynamic_paths=10, `a.b` UInt32, SKIP `q.r`, SKIP REGEXP 'z,(.*'))"),
+		).toBe(
+			[
+				'Nested(',
+				'    payload JSON(',
+				'        max_dynamic_paths=10,',
+				'        `a.b` UInt32,',
+				'        SKIP `q.r`,',
+				"        SKIP REGEXP 'z,(.*'",
+				'    )',
+				')',
+			].join('\n'),
+		);
+	});
+
+	test.each([
+		'String',
+		'Decimal(10, 2)',
+		'Tuple(width UInt16, height UInt16)',
+		"DateTime64(9, 'America/Argentina/Buenos_Aires')",
+		'AggregateFunction(quantiles(0.5, 0.9), Decimal(10, 2))',
+	])('keeps %s on one line', (type) => {
+		expect(formatType(type)).toBe(type);
 	});
 });
