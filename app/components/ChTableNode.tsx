@@ -1,7 +1,7 @@
 import ChTable, { ChTableProps } from './ChTable';
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
-import type { EdgeRole } from '../utils/edgeEnds';
+import type { EdgeRole } from './edges/edgeEnds';
 
 export type ChTableNodeProps = {
 	table: ChTableProps;

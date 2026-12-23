@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { BaseEdge, getBezierPath, Position, useInternalNodes, useReactFlow } from '@xyflow/react';
 import type { Edge, EdgeProps } from '@xyflow/react';
-import { toBox } from './ChStatsEdge';
+import { toBox } from '@/app/components/ChStatsEdge';
 import {
 	findNearestSide,
 	getSameSidePath,
@@ -12,9 +12,9 @@ import {
 	type EdgeRole,
 	type SidePoint,
 	type TableLink,
-} from '../utils/edgeEnds';
-import type { EdgeBox, EdgePoint } from '../utils/floatingEdge';
-import type { EdgeEnds, HandleSide } from '../utils/tableLayout';
+} from './edgeEnds';
+import type { EdgeBox, EdgePoint } from '@/app/utils/floatingEdge';
+import type { EdgeEnds, HandleSide } from '@/app/utils/tableLayout';
 
 export type ChTableEdge = Edge<EdgeEnds, 'ch-table'>;
 

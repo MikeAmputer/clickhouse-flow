@@ -1,4 +1,4 @@
-import { findNearestSide, moveEdgeEnd, type TableLink } from '../app/utils/edgeEnds';
+import { findNearestSide, moveEdgeEnd, type TableLink } from '../app/components/edges/edgeEnds';
 import type { EdgeBox } from '../app/utils/floatingEdge';
 import type { EdgeEnd, EdgeEnds, HandleSide } from '../app/utils/tableLayout';
 

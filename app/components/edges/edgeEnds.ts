@@ -1,5 +1,5 @@
-import type { EdgeBox, EdgePoint } from './floatingEdge';
-import type { EdgeEnd, EdgeEnds, HandleSide } from './tableLayout';
+import type { EdgeBox, EdgePoint } from '@/app/utils/floatingEdge';
+import type { EdgeEnd, EdgeEnds, HandleSide } from '@/app/utils/tableLayout';
 
 export type EdgeRole = keyof EdgeEnds;
 
