@@ -9,10 +9,6 @@ const databaseConfig: DatabaseConfig = {
 	connectionSettings: { url: 'http://secret-host:8123', username: 'secret-user', password: 'secret-password' },
 	targetDatabases: ['flow'],
 	presentationDatabase: 'flow',
-	respectJoins: true,
-	joinEdgeStyle: 'COMMON',
-	distributedEdgeStyle: 'DOTTED',
-	engineArgumentsStyle: 'SHORTEN_LONG',
 };
 
 const close: jest.Mock = jest.fn();

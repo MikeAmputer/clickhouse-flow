@@ -6,10 +6,8 @@ import {
 	DatabaseConfig,
 	ExportConfig,
 	CanvasConfig,
-	MaterializedViewsConfig,
-	JoinEdgeStyle,
-	DistributedEdgeStyle,
-	EngineArgumentsStyle,
+	MaterializedViewStyle,
+	StylingConfig,
 } from '@/app/config';
 
 import { createClient } from '@/app/db';
@@ -28,10 +26,6 @@ export interface DatabaseInfo {
 	tables: ChTable[];
 	columns: ChColumn[];
 	presentationDatabase?: string;
-	respectJoins: boolean;
-	joinEdgeStyle: JoinEdgeStyle;
-	distributedEdgeStyle: DistributedEdgeStyle;
-	engineArgumentsStyle: EngineArgumentsStyle;
 }
 
 export type DatabaseInfoResult = { ok: true; info: DatabaseInfo } | { ok: false; error: string };
@@ -55,16 +49,12 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 
 	try {
 		const [tables, columns] = await Promise.all([getTables(client, databases), getColumns(client, databases)]);
-		const { renderMode } = getConfig().materializedViewsConfig;
+		const { materializedViewStyle } = getConfig().stylingConfig;
 
 		return {
-			tables: tables.map((table) => formatDisplayedQuery(withProjections(table), renderMode)),
+			tables: tables.map((table) => formatDisplayedQuery(withProjections(table), materializedViewStyle)),
 			columns,
 			presentationDatabase: databaseConfig.presentationDatabase,
-			respectJoins: databaseConfig.respectJoins,
-			joinEdgeStyle: databaseConfig.joinEdgeStyle,
-			distributedEdgeStyle: databaseConfig.distributedEdgeStyle,
-			engineArgumentsStyle: databaseConfig.engineArgumentsStyle,
 		};
 	} finally {
 		await client.close();
@@ -80,12 +70,12 @@ function withProjections(table: ChTable): ChTable {
 	return projections.length > 0 ? { ...table, projections } : table;
 }
 
-function formatDisplayedQuery(table: ChTable, renderMode: MaterializedViewsConfig['renderMode']): ChTable {
+function formatDisplayedQuery(table: ChTable, style: MaterializedViewStyle): ChTable {
 	if (table.engine !== 'MaterializedView') {
 		return table;
 	}
 
-	switch (renderMode) {
+	switch (style) {
 		case 'AS_SELECT':
 			return { ...table, asSelect: table.asSelect && formatSql(table.asSelect) };
 		case 'CREATE_COMMAND':
@@ -165,7 +155,7 @@ export async function getTableStats(configName: string, fullName: string): Promi
 export interface AppSettings {
 	exportConfig: ExportConfig;
 	canvasConfig: CanvasConfig;
-	materializedViewsConfig: MaterializedViewsConfig;
+	stylingConfig: StylingConfig;
 	sandboxEnabled: boolean;
 	sandboxAllowsRealData: boolean;
 	sandboxMaxRows: number;
@@ -176,7 +166,7 @@ export async function getAppSettings(): Promise<AppSettings> {
 	return {
 		exportConfig: config.exportConfig,
 		canvasConfig: config.canvasConfig,
-		materializedViewsConfig: config.materializedViewsConfig,
+		stylingConfig: config.stylingConfig,
 		sandboxEnabled: config.sandboxConfig.enabled,
 		sandboxAllowsRealData: config.sandboxConfig.allowRealData,
 		sandboxMaxRows: config.sandboxConfig.maxRows,

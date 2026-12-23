@@ -9,9 +9,7 @@
           "password": "developer"
         },
         "targetDatabases": ["flow_test"],
-        "presentationDatabase": "flow_test",
-        "joinEdgeStyle": "DASHED",
-        "engineArgumentsStyle": "SHORTEN_LONG"
+        "presentationDatabase": "flow_test"
       }
     },
     {
@@ -23,9 +21,7 @@
           "password": "developer"
         },
         "targetDatabases": ["flow_compare_prod"],
-        "presentationDatabase": "flow_compare_prod",
-        "joinEdgeStyle": "DASHED",
-        "engineArgumentsStyle": "SHORTEN_LONG"
+        "presentationDatabase": "flow_compare_prod"
       }
     },
     {
@@ -37,14 +33,11 @@
           "password": "developer"
         },
         "targetDatabases": ["flow_compare_dev"],
-        "presentationDatabase": "flow_compare_dev",
-        "joinEdgeStyle": "DASHED",
-        "engineArgumentsStyle": "SHORTEN_LONG"
+        "presentationDatabase": "flow_compare_dev"
       }
     }
   ],
   "exportConfig": {
-    "format": "PDF",
     "padding": 20
   },
   "canvasConfig": {
@@ -53,8 +46,11 @@
     "backgroundColor": "#e0e0dc",
     "autoFitView": true
   },
-  "materializedViewsConfig": {
-    "renderMode": "AS_SELECT"
+  "stylingConfig": {
+    "joinEdgeStyle": "DASHED",
+    "distributedEdgeStyle": "DOTTED",
+    "engineArgumentsStyle": "SHORTEN_LONG",
+    "materializedViewStyle": "AS_SELECT"
   },
   "mcpConfig": {
     "enabled": true

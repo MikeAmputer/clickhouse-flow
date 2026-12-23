@@ -3,6 +3,7 @@ import type { ComparisonSideInfo } from '../app/actions';
 import type { ChTableProps } from '../app/components/ChTable';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
+import type { StylingConfig } from '../app/config';
 
 const makeTable = (database: string, name: string, overrides: Partial<ChTable> = {}): ChTable => ({
 	database,
@@ -49,15 +50,18 @@ const side = (database: string, tables: ChTable[], columns: ChColumn[] = []): Co
 	info: {
 		tables,
 		columns: columns.map((column, index) => ({ ...column, position: index + 1 })),
-		respectJoins: true,
-		joinEdgeStyle: 'DASHED',
-		distributedEdgeStyle: 'DOTTED',
-		engineArgumentsStyle: 'SHORTEN_LONG',
 	},
 });
 
+const stylingConfig: StylingConfig = {
+	joinEdgeStyle: 'DASHED',
+	distributedEdgeStyle: 'DOTTED',
+	engineArgumentsStyle: 'SHORTEN_LONG',
+	materializedViewStyle: 'AS_SELECT',
+};
+
 const build = (base: ComparisonSideInfo, target: ComparisonSideInfo): ComparisonFlow => {
-	const result = buildComparisonFlow(base, target, { renderMode: 'AS_SELECT' });
+	const result = buildComparisonFlow(base, target, stylingConfig);
 
 	if (!result.ok) {
 		throw new Error(result.error);
@@ -113,7 +117,7 @@ describe('buildComparisonFlow', () => {
 		const result = buildComparisonFlow(
 			{ ...side('prod', []), databases: ['raw', 'marts'] },
 			{ ...side('dev', []), databases: ['raw_dev', 'marts_dev'] },
-			{ renderMode: 'AS_SELECT' },
+			stylingConfig,
 		);
 
 		expect(result).toEqual({ ok: false, error: expect.stringContaining('database names match') });

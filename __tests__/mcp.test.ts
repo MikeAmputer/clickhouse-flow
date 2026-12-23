@@ -4,7 +4,14 @@
 import { format } from 'sql-formatter';
 import { POST } from '../app/mcp/route';
 import { walk, type Edge } from '../app/mcp/lineage';
-import { getConfig, getDatabaseConfigs, type ConfigFile, type DatabaseConfig, type McpConfig } from '../app/config';
+import {
+	getConfig,
+	getDatabaseConfigs,
+	type ConfigFile,
+	type DatabaseConfig,
+	type McpConfig,
+	type StylingConfig,
+} from '../app/config';
 import { createClient } from '../app/db';
 import { getTables, type ChTable } from '../app/db/tables';
 import { getColumns, type ChColumn } from '../app/db/columns';
@@ -37,10 +44,13 @@ type RpcResponse = {
 const databaseConfig: DatabaseConfig = {
 	connectionSettings: { url: 'http://secret-host:8123', username: 'secret-user', password: 'secret-password' },
 	targetDatabases: ['flow'],
-	respectJoins: false,
+};
+
+const stylingConfig: StylingConfig = {
 	joinEdgeStyle: 'NONE',
 	distributedEdgeStyle: 'NONE',
 	engineArgumentsStyle: 'SHORTEN_LONG',
+	materializedViewStyle: 'AS_SELECT',
 };
 
 const makeTable = (name: string, engine: string, createCommand: string): ChTable => ({
@@ -86,7 +96,7 @@ const columns: ChColumn[] = [makeColumn('events', 'user_agent'), makeColumn('use
 const close: jest.Mock = jest.fn();
 
 const useConfig = (mcpConfig: McpConfig): void => {
-	jest.mocked(getConfig).mockReturnValue({ mcpConfig } as ConfigFile);
+	jest.mocked(getConfig).mockReturnValue({ mcpConfig, stylingConfig } as ConfigFile);
 };
 
 const request = (body: object, headers: Record<string, string> = {}): Request =>
@@ -1608,13 +1618,11 @@ describe('compare', () => {
 		});
 	});
 
-	test('reports dependencies that appeared, even if the connections hide joins', async () => {
-		jest.mocked(getDatabaseConfigs).mockReturnValue(
-			new Map([
-				['prod', { ...databaseConfig, targetDatabases: ['prod'], joinEdgeStyle: 'NONE', respectJoins: false }],
-				['dev', { ...databaseConfig, targetDatabases: ['dev'], joinEdgeStyle: 'NONE', respectJoins: false }],
-			]),
-		);
+	test('reports dependencies that appeared, even if joins are hidden on the canvas', async () => {
+		jest.mocked(getConfig).mockReturnValue({
+			mcpConfig: { enabled: true },
+			stylingConfig: { ...stylingConfig, joinEdgeStyle: 'NONE' },
+		} as ConfigFile);
 
 		expect(await compare()).toMatchObject({
 			totalEdgeChanges: 1,
@@ -1727,32 +1735,42 @@ describe('display settings', () => {
 		expect(output).toContain(engineFull);
 	});
 
-	test.each<Partial<DatabaseConfig>>([
+	test.each<Partial<DatabaseConfig>>([{ presentationDatabase: 'flow' }, { presentationDatabase: 'something_else' }])(
+		'database setting %o does not change any result',
+		async (override) => {
+			jest.mocked(getDatabaseConfigs).mockReturnValue(new Map([['flow', { ...databaseConfig, ...override }]]));
+
+			expect(await snapshot()).toEqual(baseline);
+		},
+	);
+
+	test.each<Partial<StylingConfig>>([
 		{ engineArgumentsStyle: 'SHORTEN_LONG' },
 		{ engineArgumentsStyle: 'SHORTEN_ALL' },
 		{ engineArgumentsStyle: 'FULL' },
 		{ engineArgumentsStyle: 'ROWS' },
-		{ joinEdgeStyle: 'NONE', respectJoins: false },
-		{ joinEdgeStyle: 'COMMON', respectJoins: true },
-		{ joinEdgeStyle: 'DASHED', respectJoins: true },
+		{ joinEdgeStyle: 'NONE' },
+		{ joinEdgeStyle: 'COMMON' },
+		{ joinEdgeStyle: 'DASHED' },
 		{ distributedEdgeStyle: 'NONE' },
 		{ distributedEdgeStyle: 'COMMON' },
 		{ distributedEdgeStyle: 'DASHED' },
 		{ distributedEdgeStyle: 'DOTTED' },
-		{ presentationDatabase: 'flow' },
-		{ presentationDatabase: 'something_else' },
-	])('database setting %o does not change any result', async (override) => {
-		jest.mocked(getDatabaseConfigs).mockReturnValue(new Map([['flow', { ...databaseConfig, ...override }]]));
+		{ materializedViewStyle: 'ROWS' },
+		{ materializedViewStyle: 'AS_SELECT' },
+		{ materializedViewStyle: 'CREATE_COMMAND' },
+	])('styling setting %o does not change any result', async (override) => {
+		jest.mocked(getConfig).mockReturnValue({
+			mcpConfig: { enabled: true },
+			stylingConfig: { ...stylingConfig, ...override },
+		} as ConfigFile);
 
 		expect(await snapshot()).toEqual(baseline);
 	});
 
 	test.each<Partial<ConfigFile>>([
-		{ materializedViewsConfig: { renderMode: 'ROWS' } },
-		{ materializedViewsConfig: { renderMode: 'AS_SELECT' } },
-		{ materializedViewsConfig: { renderMode: 'CREATE_COMMAND' } },
 		{ canvasConfig: { snapToGrid: false, gridSize: 99, backgroundColor: '#ff0000', autoFitView: false } },
-		{ exportConfig: { format: 'SVG', padding: 500 } },
+		{ exportConfig: { padding: 500 } },
 	])('app setting %o does not change any result', async (override) => {
 		jest.mocked(getConfig).mockReturnValue({ mcpConfig: { enabled: true }, ...override } as ConfigFile);
 

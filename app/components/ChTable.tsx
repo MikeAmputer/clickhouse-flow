@@ -9,7 +9,7 @@ import SqlTableInfo from './SqlTableInfo';
 import ChProjections from './ChProjections';
 import type { ChProjection } from '../schema/ChProjection';
 import { DiffPanelContext, type OpenDiffPanel } from './ChDiffPanel';
-import { MaterializedViewsConfig } from '../config';
+import type { MaterializedViewStyle } from '../config';
 import { diffColors } from '../ui/diffColors';
 import { ownDataStyling } from '@/app/ui/ownDataStyling';
 
@@ -69,7 +69,7 @@ export type ChTableProps = {
 	refreshable: ChRefreshableProps | null;
 	asSelect: string | null;
 	createCommand: string;
-	materializedViewsConfig: MaterializedViewsConfig;
+	materializedViewStyle: MaterializedViewStyle;
 };
 
 const ChTable: React.FC<ChTableProps> = (table) => {
@@ -119,11 +119,10 @@ const ChTableContent = memo(function ChTableContent({
 	matchedColumns,
 }: ChTableContentProps): React.ReactElement {
 	const isMatView = table.engine === 'MaterializedView';
-	const matViewRenderMode = table.materializedViewsConfig.renderMode;
 	let sqlText: string | null = null;
 
 	if (isMatView) {
-		switch (matViewRenderMode) {
+		switch (table.materializedViewStyle) {
 			case 'AS_SELECT':
 				sqlText = table.asSelect;
 				break;

@@ -1,19 +1,18 @@
 import type { ChTableProps } from '@/app/components/ChTable';
 import type { TableEntry } from '@/app/schema/ChModel';
 import { formatRefreshStrategy } from '@/app/schema/ChRefresh';
-import type { EngineArgumentsStyle, MaterializedViewsConfig } from '@/app/config';
+import type { StylingConfig } from '@/app/config';
 import { toColumnProps } from './columnProps';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
 
 export type TablePropsOptions = {
 	presentationName: string;
-	engineArgumentsStyle: EngineArgumentsStyle;
-	materializedViewsConfig: MaterializedViewsConfig;
+	stylingConfig: StylingConfig;
 };
 
 export function toTableProps(entry: TableEntry, options: TablePropsOptions): ChTableProps {
 	const table = entry.table;
-	const engine = getEngineRepresentation(table.engine, table.engineFull, options.engineArgumentsStyle);
+	const engine = getEngineRepresentation(table.engine, table.engineFull, options.stylingConfig.engineArgumentsStyle);
 
 	return {
 		fullName: entry.fullName,
@@ -38,6 +37,6 @@ export function toTableProps(entry: TableEntry, options: TablePropsOptions): ChT
 				: null,
 		asSelect: table.asSelect,
 		createCommand: table.createCommand,
-		materializedViewsConfig: options.materializedViewsConfig,
+		materializedViewStyle: options.stylingConfig.materializedViewStyle,
 	};
 }

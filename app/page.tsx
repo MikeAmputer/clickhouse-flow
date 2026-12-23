@@ -44,8 +44,6 @@ export default function Home() {
 		transitions: [],
 		joinTransitions: [],
 		distributedTransitions: [],
-		dashJoins: false,
-		distributedEdgeStyle: 'DOTTED',
 		appSettings: null,
 		dbConfigName: null,
 	});
@@ -86,8 +84,6 @@ export default function Home() {
 					transitions: [],
 					joinTransitions: [],
 					distributedTransitions: [],
-					dashJoins: false,
-					distributedEdgeStyle: 'DOTTED',
 					appSettings: aps,
 					dbConfigName: null,
 				});
@@ -110,11 +106,12 @@ export default function Home() {
 
 		const dbInfo = result.info;
 		const presentationDatabase = dbInfo.presentationDatabase;
+		const { stylingConfig } = settings;
 		const model = new ChModel(
 			dbInfo.tables,
 			dbInfo.columns,
-			dbInfo.respectJoins,
-			dbInfo.distributedEdgeStyle !== 'NONE',
+			stylingConfig.joinEdgeStyle !== 'NONE',
+			stylingConfig.distributedEdgeStyle !== 'NONE',
 		);
 
 		const tableNodes = model.getTables<ChTableNodeProps>((entry) => ({
@@ -122,8 +119,7 @@ export default function Home() {
 				presentationName: presentationDatabase
 					? trimNamePrefix(entry.fullName, `${presentationDatabase}.`)
 					: entry.fullName,
-				engineArgumentsStyle: dbInfo.engineArgumentsStyle,
-				materializedViewsConfig: settings.materializedViewsConfig,
+				stylingConfig,
 			}),
 		}));
 
@@ -134,8 +130,6 @@ export default function Home() {
 				transitions: model.getTransitions(),
 				joinTransitions: model.getJoinTransitions(),
 				distributedTransitions: model.getDistributedTransitions(),
-				dashJoins: dbInfo.joinEdgeStyle === 'DASHED',
-				distributedEdgeStyle: dbInfo.distributedEdgeStyle,
 				sandboxSelection: settings.sandboxEnabled
 					? selectSandboxObjects(new ChModel(dbInfo.tables, dbInfo.columns, true))
 					: null,
@@ -153,21 +147,17 @@ export default function Home() {
 		});
 
 		const comparison: ComparisonFlowResult = result.ok
-			? buildComparisonFlow(result.base, result.target, settings.materializedViewsConfig)
+			? buildComparisonFlow(result.base, result.target, settings.stylingConfig)
 			: result;
 
 		if (!comparison.ok) {
 			return { ok: false, error: `Could not compare "${base}" with "${target}". ${comparison.error}` };
 		}
 
-		const baseInfo = (result as Extract<ComparisonInfoResult, { ok: true }>).base.info;
-
 		return {
 			ok: true,
 			flowProps: {
 				...comparison.flow,
-				dashJoins: baseInfo.joinEdgeStyle === 'DASHED',
-				distributedEdgeStyle: baseInfo.distributedEdgeStyle,
 				appSettings: settings,
 				comparedNames: { base, target },
 				dbConfigName: `${base} vs ${target}`,

@@ -4,7 +4,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { ConfigFile, DatabaseConfig, SandboxConfig } from '../app/config';
+import type { ConfigFile, SandboxConfig, StylingConfig } from '../app/config';
 
 type ConfigModule = typeof import('../app/config');
 
@@ -24,10 +24,6 @@ const makeEntry = (name: string): ConfigFile['databaseConfigs'][number] => ({
 		connectionSettings: { url: `http://file-${name}:8123`, username: 'file-user', password: 'file-password' },
 		targetDatabases: [name],
 		presentationDatabase: name,
-		respectJoins: false,
-		joinEdgeStyle: 'NONE',
-		distributedEdgeStyle: 'DOTTED',
-		engineArgumentsStyle: 'SHORTEN_LONG',
 	},
 });
 
@@ -46,14 +42,6 @@ const loadEntries = (entries: unknown[], env: Record<string, string>): ConfigMod
 
 const loadConfig = (names: string[], env: Record<string, string>): ConfigModule =>
 	loadEntries(names.map(makeEntry), env);
-
-const loadJoinSettings = (settings: Record<string, unknown>): Partial<DatabaseConfig> => {
-	const { connectionSettings, targetDatabases } = makeEntry('db').config;
-	const config = loadEntries([{ name: 'db', config: { connectionSettings, targetDatabases, ...settings } }], {});
-	const { respectJoins, joinEdgeStyle } = config.getDatabaseConfigs().get('db') as DatabaseConfig;
-
-	return { respectJoins, joinEdgeStyle };
-};
 
 const envDatabase = (name: string): Record<string, string> => ({
 	CHF_DB_URL: 'http://from-env:8123',
@@ -83,10 +71,6 @@ describe('database configs from env and file', () => {
 			connectionSettings: { url: 'http://from-env:8123', username: 'env-user', password: '' },
 			targetDatabases: ['shared'],
 			presentationDatabase: 'shared',
-			respectJoins: true,
-			joinEdgeStyle: 'DASHED',
-			distributedEdgeStyle: 'DOTTED',
-			engineArgumentsStyle: 'SHORTEN_LONG',
 		});
 	});
 
@@ -373,7 +357,7 @@ describe('badly shaped config files', () => {
 		expect(consoleError).toHaveBeenCalledWith('Skipping database config at index 0: expected an object.');
 	});
 
-	test.each(['exportConfig', 'canvasConfig', 'materializedViewsConfig'] as const)(
+	test.each(['exportConfig', 'canvasConfig', 'stylingConfig'] as const)(
 		'a %s that is not an object is replaced by the defaults',
 		(section) => {
 			const defaults = loadFile({}, {}).getConfig()[section];
@@ -385,70 +369,42 @@ describe('badly shaped config files', () => {
 	);
 });
 
-describe('join settings', () => {
-	test.each([
-		[{}, true, 'DASHED'],
-		[{ respectJoins: false }, false, 'NONE'],
-		[{ respectJoins: true }, true, 'COMMON'],
-		[{ joinEdgeStyle: 'DASHED' }, true, 'DASHED'],
-		[{ respectJoins: false, joinEdgeStyle: 'COMMON' }, true, 'COMMON'],
-		[{ respectJoins: true, joinEdgeStyle: 'NONE' }, false, 'NONE'],
-	])('%j resolves to respectJoins %s and joinEdgeStyle %s', (settings, respectJoins, joinEdgeStyle) => {
-		expect(loadJoinSettings(settings)).toEqual({ respectJoins, joinEdgeStyle });
+describe('styling config', () => {
+	const defaults: StylingConfig = {
+		joinEdgeStyle: 'DASHED',
+		distributedEdgeStyle: 'DOTTED',
+		engineArgumentsStyle: 'SHORTEN_LONG',
+		materializedViewStyle: 'AS_SELECT',
+	};
+
+	const loadStyling = (section: unknown, env: Record<string, string> = {}): StylingConfig =>
+		loadFile({ stylingConfig: section }, env).getConfig().stylingConfig;
+
+	test('values missing in the file have defaults', () => {
+		expect(loadStyling(undefined)).toEqual(defaults);
+		expect(loadStyling({ joinEdgeStyle: 'NONE' })).toEqual({ ...defaults, joinEdgeStyle: 'NONE' });
 	});
 
-	test.each([
-		['NONE', false],
-		['COMMON', true],
-		['DASHED', true],
-	])('CHF_DB_JOIN_EDGE_STYLE %s applies to the env database', (joinEdgeStyle, respectJoins) => {
-		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_JOIN_EDGE_STYLE: joinEdgeStyle });
+	test('is read from the file', () => {
+		const section: StylingConfig = {
+			joinEdgeStyle: 'COMMON',
+			distributedEdgeStyle: 'NONE',
+			engineArgumentsStyle: 'ROWS',
+			materializedViewStyle: 'CREATE_COMMAND',
+		};
 
-		expect(config.getDatabaseConfigs().get('db')).toMatchObject({ respectJoins, joinEdgeStyle });
+		expect(loadStyling(section)).toEqual(section);
 	});
-});
 
-describe('distributed edge style', () => {
-	const styleOf = (config: ConfigModule): DatabaseConfig['distributedEdgeStyle'] | undefined =>
-		config.getDatabaseConfigs().get('db')?.distributedEdgeStyle;
-
-	test('is dotted unless a file database sets it', () => {
-		const { connectionSettings, targetDatabases } = makeEntry('db').config;
-		const entry = (settings: Record<string, unknown>): unknown => ({
-			name: 'db',
-			config: { connectionSettings, targetDatabases, ...settings },
+	test.each<[string, keyof StylingConfig, string[]]>([
+		['CHF_STYLING_JOIN_EDGE_STYLE', 'joinEdgeStyle', ['NONE', 'COMMON', 'DASHED']],
+		['CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'distributedEdgeStyle', ['NONE', 'COMMON', 'DASHED', 'DOTTED']],
+		['CHF_STYLING_ENGINE_ARGUMENTS_STYLE', 'engineArgumentsStyle', ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']],
+		['CHF_STYLING_MATERIALIZED_VIEW_STYLE', 'materializedViewStyle', ['ROWS', 'AS_SELECT', 'CREATE_COMMAND']],
+	])('%s wins over %s in the file', (variable, key, styles) => {
+		styles.forEach((style) => {
+			expect(loadStyling({ [key]: 'from-file' }, { [variable]: style })).toEqual({ ...defaults, [key]: style });
 		});
-
-		expect(styleOf(loadEntries([entry({})], {}))).toBe('DOTTED');
-		expect(styleOf(loadEntries([entry({ distributedEdgeStyle: 'NONE' })], {}))).toBe('NONE');
-	});
-
-	test.each(['NONE', 'COMMON', 'DASHED', 'DOTTED'])('CHF_DB_DISTRIBUTED_EDGE_STYLE %s applies', (style) => {
-		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_DISTRIBUTED_EDGE_STYLE: style });
-
-		expect(styleOf(config)).toBe(style);
-	});
-});
-
-describe('engine arguments style', () => {
-	const styleOf = (config: ConfigModule): DatabaseConfig['engineArgumentsStyle'] | undefined =>
-		config.getDatabaseConfigs().get('db')?.engineArgumentsStyle;
-
-	test('shortens long arguments unless a file database sets it', () => {
-		const { connectionSettings, targetDatabases } = makeEntry('db').config;
-		const entry = (settings: Record<string, unknown>): unknown => ({
-			name: 'db',
-			config: { connectionSettings, targetDatabases, ...settings },
-		});
-
-		expect(styleOf(loadEntries([entry({})], {}))).toBe('SHORTEN_LONG');
-		expect(styleOf(loadEntries([entry({ engineArgumentsStyle: 'ROWS' })], {}))).toBe('ROWS');
-	});
-
-	test.each(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS'])('CHF_DB_ENGINE_ARGUMENTS_STYLE %s applies', (style) => {
-		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_ENGINE_ARGUMENTS_STYLE: style });
-
-		expect(styleOf(config)).toBe(style);
 	});
 });
 
