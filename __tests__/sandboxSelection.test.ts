@@ -59,6 +59,9 @@ const dictionary = (name: string, source: string): ChTable =>
 const distributed = (name: string, database: string, local: string): ChTable =>
 	table(name, `Distributed('cluster', '${database}', '${local}', rand())`);
 
+const buffer = (name: string, target: string): ChTable =>
+	table(name, `Buffer('d', '${target}', 1, 10, 100, 10000, 1000000, 10000000, 100000000)`);
+
 const select = (...objects: ChTable[]): SandboxSelection => selectSandboxObjects(new ChModel(objects, [], true));
 
 const roleOf = (selection: SandboxSelection, name: string): SandboxRole | undefined => selection.roles.get(`d.${name}`);
@@ -103,6 +106,21 @@ describe('1. every local object of a lineage is copied', () => {
 		);
 
 		expect(roleOf(selection, 'input')).toBe('table');
+	});
+
+	test('a Buffer table and the table that it writes into, opened from either', () => {
+		const selection = select(table('target'), buffer('queue', 'target'));
+
+		expect(roleOf(selection, 'queue')).toBe('buffer');
+		expect(opens(selection, 'queue')).toBe(true);
+		expect(findDownstream(selection, 'd.queue')).toEqual(['d.queue', 'd.target']);
+	});
+
+	test('a Buffer table over a Distributed one, which leads to the local table', () => {
+		const selection = select(table('local'), distributed('all', 'd', 'local'), buffer('queue', 'all'));
+
+		expect(roleOf(selection, 'queue')).toBe('buffer');
+		expect(selection.links).toEqual([{ source: 'd.queue', target: 'd.local', isJoin: false }]);
 	});
 
 	test('a dictionary and the table that it loads from', () => {
@@ -176,7 +194,6 @@ describe('2. every Distributed or external object of a lineage is replaced by a 
 		['S3', "S3('https://bucket/events.csv', 'CSV')"],
 		['PostgreSQL', "PostgreSQL('host:5432', 'db', 'events', 'user', 'password')"],
 		['MySQL', "MySQL('host:3306', 'db', 'events', 'user', 'password')"],
-		['Buffer', "Buffer('d', 'target', 1, 10, 100, 10000, 1000000, 10000000, 100000000)"],
 	])('a %s table that a view reads, by a stand-in', (_, engineFull) => {
 		const selection = select(
 			table('outside', engineFull),
@@ -201,6 +218,16 @@ describe('2. every Distributed or external object of a lineage is replaced by a 
 
 		expect(roleOf(selection, 'sink')).toBe('stand-in');
 		expect(selection.links).toContainEqual({ source: 'd.mv', target: 'd.sink', isJoin: false });
+	});
+
+	test.each([
+		['whose target is not loaded', [buffer('queue', 'gone')]],
+		['without a target', [buffer('queue', '')]],
+		['whose rows come back to it through another one', [buffer('queue', 'other'), buffer('other', 'queue')]],
+	])('a Buffer table %s, by a stand-in', (_, buffers) => {
+		const selection = select(...buffers, view('v', 'SELECT id FROM d.queue '));
+
+		buffers.forEach(({ name }) => expect(roleOf(selection, name)).toBe('stand-in'));
 	});
 
 	test('an external table that a dictionary loads from, by a stand-in', () => {
@@ -317,6 +344,7 @@ describe('4. no standalone object without rows of its own is copied', () => {
 		['an S3 table', table('alone', "S3('https://bucket/events.csv', 'CSV')")],
 		['a PostgreSQL table', table('alone', "PostgreSQL('host:5432', 'db', 'events', 'user', 'password')")],
 		['a Null table', table('alone', 'Null')],
+		['a Buffer table over a table that is not loaded', buffer('alone', 'gone')],
 		['a Distributed table over a table that is not loaded', distributed('alone', 'other', 'local')],
 		['a dictionary that loads outside ClickHouse', dictionary('alone', "POSTGRESQL(HOST 'h' DB 'd' TABLE 'feed')")],
 		['a dictionary on another server', dictionary('alone', "CLICKHOUSE(HOST 'other' DB 'd' TABLE 'feed')")],

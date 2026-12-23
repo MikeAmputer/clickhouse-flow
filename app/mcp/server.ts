@@ -14,7 +14,7 @@ import {
 import { getTables, type ChTable } from '@/app/db/tables';
 import { getColumns, type ChColumn } from '@/app/db/columns';
 import { loadRemoteClusters } from '@/app/db/clusters';
-import { findDistributedCluster, findDistributedLocalTable } from '@/app/schema/ChReferences';
+import { findBufferTarget, findDistributedCluster, findDistributedLocalTable } from '@/app/schema/ChReferences';
 import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
 import { findColumnSpans, type ColumnSpan } from '@/app/schema/ChColumnList';
 import { parseEnumType } from '@/app/schema/ChEnum';
@@ -149,7 +149,7 @@ For questions about a whole database, such as the biggest tables, failing refres
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
 
 const edgeTypes =
-	'Edge types: "data" is a main source or a materialized view writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources.';
+	'Edge types: "data" is a main source, or a materialized view or a Buffer table writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources.';
 
 const unresolvedReferences =
 	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection.';
@@ -616,13 +616,13 @@ function findStoringTable(
 		return null;
 	}
 
-	if (entry.table.engine !== 'Distributed') {
+	if (entry.table.engine !== 'Distributed' && entry.table.engine !== 'Buffer') {
 		return entry;
 	}
 
-	const local: string | null = findDistributedLocalTable(entry.table);
+	const next: string | null = findDistributedLocalTable(entry.table) ?? findBufferTarget(entry.table);
 
-	return local ? findStoringTable(schema, schema.entries.get(local), seen.add(entry.fullName)) : null;
+	return next ? findStoringTable(schema, schema.entries.get(next), seen.add(entry.fullName)) : null;
 }
 
 function findStorage(schema: Schema, entry: TableEntry): TableEntry | null {
@@ -797,7 +797,7 @@ async function getStats(connectionName: string, name: string): Promise<object> {
 					refreshNote:
 						'The refresh state could not be read from system.view_refreshes, so this says nothing about whether the refresh is failing.',
 				}),
-			note: 'Read from the system tables of the one server this connection points at: on a cluster, other shards are not included. A materialized view stores its data in another table, described in storedIn. If the view writes through a Distributed table, that is the local table. null means not available for this engine. Times are in UTC. Error messages are withheld because they can contain row values.',
+			note: 'Read from the system tables of the one server this connection points at: on a cluster, other shards are not included. A materialized view stores its data in another table, described in storedIn. If the view writes through a Distributed or a Buffer table, that is the table behind it. null means not available for this engine. Times are in UTC. Error messages are withheld because they can contain row values.',
 		};
 	});
 }

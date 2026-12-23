@@ -771,6 +771,7 @@ describe('changes', () => {
 			marker,
 			stored('table', 'd.a'),
 			stored('table', 'd.null', 'Null', 'Null'),
+			stored('table', 'd.buffer', 'Buffer', "Buffer('box', 'a', 1, 0, 0, 0, 0, 0, 0)"),
 			stored('view', 'd.mv', 'MaterializedView', ''),
 			stored('table', 'd.b'),
 			stored('table', 'd.dict_table', 'Dictionary', "Dictionary('box.dict')"),

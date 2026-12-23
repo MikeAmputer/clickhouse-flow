@@ -3,6 +3,7 @@ import { ChColumn } from '@/app/db/columns';
 import { parseRefreshStrategy, RefreshStrategy } from './ChRefresh';
 import { maskSql, MaskedSql } from './ChQuoting';
 import {
+	findBufferTarget,
 	findDictionaryLookups,
 	findDictionarySource,
 	findDictionarySourceQuery,
@@ -137,9 +138,9 @@ export class ChModel {
 	}
 
 	private composeDistributedTransitions(): [source: string, target: string][] {
-		const writtenByViews: Set<string> = new Set(
+		const written: Set<string> = new Set(
 			this.transitions
-				.filter((t) => this.tables.get(t.source)?.table.engine === 'MaterializedView')
+				.filter((t) => writingEngines.has(this.tables.get(t.source)?.table.engine ?? ''))
 				.map((t) => t.target),
 		);
 
@@ -150,7 +151,7 @@ export class ChModel {
 				return [];
 			}
 
-			return [writtenByViews.has(fullName) ? [fullName, localName] : [localName, fullName]];
+			return [written.has(fullName) ? [fullName, localName] : [localName, fullName]];
 		});
 	}
 }
@@ -198,6 +199,8 @@ type TableTransition = {
 	mayBeColumn?: boolean;
 	mayBeRemote?: boolean;
 };
+
+const writingEngines: ReadonlySet<string> = new Set(['MaterializedView', 'Buffer']);
 
 function composeFullTableName(database: string, table: string): string {
 	return `${database}.${table}`;
@@ -311,7 +314,12 @@ function composeReferenceTransitions(table: ChTable, fullName: string, respectJo
 	const mayBeRemote: boolean = loadsFromAnotherServer(table);
 	const source: string | null = findDictionarySource(table);
 	const result: TableTransition[] = source ? [{ source, target: fullName, isJoin: false, mayBeRemote }] : [];
+	const bufferTarget: string | null = findBufferTarget(table);
 	const sourceQuery: SourceQuery | null = findDictionarySourceQuery(table);
+
+	if (bufferTarget && bufferTarget !== fullName) {
+		result.push({ source: fullName, target: bufferTarget, isJoin: false });
+	}
 
 	if (sourceQuery) {
 		result.push(

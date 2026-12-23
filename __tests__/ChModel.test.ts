@@ -1012,6 +1012,54 @@ describe('ChModel Distributed links', () => {
 	});
 });
 
+describe('ChModel Buffer links', () => {
+	const buffer = (engineFull: string): ChTable => makeTable('d', 'buffer', { engine: 'Buffer', engineFull });
+	const limits = '1, 10, 100, 10000, 1000000, 10000000, 100000000';
+	const target = makeTable('d', 'target');
+	const local = makeTable('d', 'local');
+	const distributed = makeTable('d', 'dist', {
+		engine: 'Distributed',
+		engineFull: "Distributed('default', 'd', 'local', rand())",
+	});
+
+	test.each([
+		['names the database', `Buffer('d', 'target', ${limits})`],
+		['leaves the database empty', `Buffer('', 'target', ${limits})`],
+	])('lead to the table that it writes into when the engine %s', (_, engineFull) => {
+		const model = new ChModel([target, buffer(engineFull)], [], false);
+
+		expect(model.getTransitions()).toEqual([['d.buffer', 'd.target']]);
+		expect(model.getJoinTransitions()).toEqual([]);
+	});
+
+	test.each([
+		['has no target', `Buffer('d', '', ${limits})`],
+		['points to itself', `Buffer('d', 'buffer', ${limits})`],
+	])('are left out when it %s', (_, engineFull) => {
+		const model = new ChModel([target, buffer(engineFull)], [], false);
+
+		expect(model.getTransitions()).toEqual([]);
+		expect(model.getUnresolvedReferences()).toEqual([]);
+	});
+
+	test('go through a Distributed table to its local table', () => {
+		const model = new ChModel([local, distributed, buffer(`Buffer('d', 'dist', ${limits})`)], [], false);
+
+		expect(model.getTransitions()).toEqual([
+			['d.buffer', 'd.dist'],
+			['d.dist', 'd.local'],
+		]);
+	});
+
+	test('to a missing table are reported as a write', () => {
+		const model = new ChModel([buffer(`Buffer('d', 'gone', ${limits})`)], [], false);
+
+		expect(model.getUnresolvedReferences()).toEqual([
+			{ table: 'd.buffer', reference: 'd.gone', direction: 'writes', type: 'data' },
+		]);
+	});
+});
+
 describe('ChModel unresolved references', () => {
 	const referencesOf = (tables: ChTable[], respectJoins: boolean = true): unknown =>
 		new ChModel(tables, [], respectJoins).getUnresolvedReferences();

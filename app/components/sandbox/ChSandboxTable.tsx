@@ -400,7 +400,8 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			: [
 					{
 						label: 'This table',
-						disabled: isReadOnly,
+						disabled: isReadOnly || role === 'buffer',
+						hint: role === 'buffer' ? 'A Buffer table keeps no rows here: clear the table it writes into' : undefined,
 						run: () => clear([table]),
 					},
 					{
@@ -618,6 +619,10 @@ function describeDelete(
 
 	if (isMerged) {
 		return 'Turn off Merged to delete single rows';
+	}
+
+	if (engine === 'Buffer') {
+		return 'A Buffer table keeps no rows here: delete them in the table it writes into';
 	}
 
 	if (!engine.endsWith('MergeTree')) {

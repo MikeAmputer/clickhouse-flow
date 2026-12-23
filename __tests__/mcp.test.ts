@@ -1352,6 +1352,27 @@ describe('get_table_stats', () => {
 		}
 	});
 
+	test('for a view writing through a Buffer table, storedIn is the table behind it', async () => {
+		const engineFull = "Buffer('flow', 'daily', 1, 10, 100, 10000, 1000000, 10000000, 100000000)";
+
+		jest.mocked(loadTableStats).mockResolvedValue(stats);
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				{ ...makeTable('queue', 'Buffer', `CREATE TABLE flow.queue (id String) ENGINE = ${engineFull}`), engineFull },
+				makeTable(
+					'queue_mv',
+					'MaterializedView',
+					'CREATE MATERIALIZED VIEW flow.queue_mv TO flow.queue AS SELECT id FROM flow.events',
+				),
+			]);
+
+		expect(await callJson('get_table_stats', { connection: 'flow', table: 'queue_mv' })).toMatchObject({
+			storedIn: { table: 'flow.daily', engine: 'MergeTree' },
+		});
+	});
+
 	test('returns the stats of the resolved table', async () => {
 		jest.mocked(loadTableStats).mockClear();
 		jest.mocked(loadTableStats).mockResolvedValue(stats);

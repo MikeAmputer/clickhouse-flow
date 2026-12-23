@@ -468,6 +468,51 @@ describe('a replaced object warns that it does not behave as in production', () 
 		);
 	});
 
+	describe('a Buffer table', () => {
+		const buffer = (name: string, to: string): ChTable =>
+			table(name, `Buffer('d', '${to}', 1, 10, 100, 10000, 1000000, 10000000, 100000000)`);
+		const reader: ChTable = view('v', 'SELECT id FROM d.queue');
+
+		test('that passes its rows on at once', () => {
+			const result = plan([buffer('queue', 'orders'), table('orders')], 'queue');
+
+			expect(result.steps.map((step) => step.object)).toEqual(['d.orders', 'd.queue']);
+			expect(result.engines.has('d.queue')).toBe(false);
+			expect(warningOf(result, 'queue')).toBe(
+				'Not the real behavior. In production this Buffer table keeps rows in memory and writes them into d.orders later. ' +
+					'Here it passes them on at once, so d.orders and the views that read it get them right away. ' +
+					'The rows shown here are those of d.orders.',
+			);
+		});
+
+		test('whose target is not loaded', () => {
+			expect(warningOf(plan([buffer('queue', 'gone'), reader], 'queue'), 'queue')).toBe(
+				'Not the real behavior. In production this Buffer table keeps rows in memory and writes them into d.gone later, ' +
+					'which ch-flow has not loaded. Here it is a MergeTree table that keeps them.',
+			);
+		});
+
+		test('without a target', () => {
+			expect(warningOf(plan([buffer('queue', ''), reader], 'queue'), 'queue')).toBe(
+				'Not the real behavior. In production this Buffer table keeps rows in memory and drops them later. ' +
+					'Here it is a MergeTree table that keeps them.',
+			);
+		});
+
+		test('whose rows come back to it', () => {
+			const result = plan([buffer('queue', 'other'), buffer('other', 'queue')], 'queue');
+
+			expect(result.engines.get('d.queue')).toBe('MergeTree');
+			expect(warningOf(result, 'queue')).toMatch(/writes them into d\.other later, from where they come back to it\./);
+		});
+
+		test('that writes into an external table', () => {
+			const result = plan([buffer('queue', 'sink'), table('sink', "File('CSV')")], 'queue');
+
+			expect(warningOf(result, 'sink')).toMatch(/this File table writes the rows it receives outside the sandbox\./);
+		});
+	});
+
 	test('a table with the Dictionary engine over a dictionary that is not loaded', () => {
 		const result = plan([table('dt', "Dictionary('other.dict')"), view('v', 'SELECT id FROM d.dt')], 'dt');
 
@@ -706,6 +751,26 @@ describe('views', () => {
 		expect(result.notes.has('d.mv')).toBe(false);
 	});
 
+	test.each([
+		['its target', 'orders'],
+		['the local table behind its Distributed target', 'all'],
+	])('a Buffer table writes to the copy of %s', (_, to) => {
+		const result = plan(
+			[
+				table('queue', `Buffer('d', '${to}', 1, 10, 100, 10000, 1000000, 10000000, 100000000)`),
+				table('orders'),
+				table('all', "Distributed('c', 'd', 'orders')"),
+			],
+			'queue',
+		);
+		const copy = `chflow_sandbox_${id}_table_d:orders`;
+
+		expect(statementOf(result, 'table', 'queue')).toBe(
+			`CREATE TABLE ${nameOf('table', 'queue')} (\`id\` UInt64) ENGINE = Buffer('box', '${copy}', 1, 0, 0, 0, 0, 0, 0)`,
+		);
+		expect(result.steps.find((step) => step.object === 'd.queue')).toMatchObject({ requires: [copy], writesTo: copy });
+	});
+
 	test('Distributed tables are replaced by the copy of their local table', () => {
 		const result = plan(
 			[
@@ -794,6 +859,15 @@ describe('findLoopingViews', () => {
 		]);
 
 		expect(findLoopingViews(triggers, targets)).toEqual(['ca']);
+	});
+
+	test('cuts the view of a loop that goes through a Buffer table', () => {
+		const targets = new Map([
+			['buffer', 'orders'],
+			['mv', 'buffer'],
+		]);
+
+		expect(findLoopingViews([['orders', 'mv']], targets)).toEqual(['mv']);
 	});
 
 	test('accepts a view that only looks its target up', () => {

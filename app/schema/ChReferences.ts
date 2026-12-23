@@ -3,6 +3,7 @@
  *
  *   ENGINE = Distributed('cluster', 'database', 'table'[, sharding_key[, 'policy']])
  *   ENGINE = Dictionary('database.dictionary')
+ *   ENGINE = Buffer('database', 'table', num_layers, ...), where an empty table means that the rows are dropped
  *   SOURCE(CLICKHOUSE(DB 'database' TABLE 'table' ...))
  *   SOURCE(CLICKHOUSE(QUERY 'SELECT ...' ...))
  *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...)
@@ -23,6 +24,7 @@ export type SourceParameter = {
 
 const distributedRegex = /^Distributed\s*\(\s*'(?:[^'\\]|\\.)*'\s*,\s*'((?:[^'\\]|\\.)*)'\s*,\s*'((?:[^'\\]|\\.)*)'/;
 const distributedClusterRegex = /^Distributed\s*\(\s*'((?:[^'\\]|\\.)*)'/;
+const bufferRegex = /^Buffer\s*\(\s*'((?:[^'\\]|\\.)*)'\s*,\s*'((?:[^'\\]|\\.)+)'/;
 const loopbackHostRegex = /^(?:localhost|127(?:\.\d+){3}|::1)$/i;
 const dictionaryEngineRegex = /^Dictionary\s*\(\s*'((?:[^'\\]|\\.)*)'\s*\)/;
 const clickHouseSourceRegex = /\bSOURCE\s*\(\s*CLICKHOUSE\s*\(/i;
@@ -44,6 +46,12 @@ export function findDistributedCluster(table: ChTable): string | null {
 	const match = table.engineFull.match(distributedClusterRegex);
 
 	return match ? unescape(match[1]) : null;
+}
+
+export function findBufferTarget(table: ChTable): string | null {
+	const match = table.engineFull.match(bufferRegex);
+
+	return match ? `${unescape(match[1]) || table.database}.${unescape(match[2])}` : null;
 }
 
 export function loadsFromAnotherServer(table: ChTable): boolean {
