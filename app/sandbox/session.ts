@@ -123,6 +123,8 @@ const untypedRegex = /^(?:Variant|Dynamic)$/;
 const rowIdRegex = /^([\w-]+)\/(\d+)\/(\d+)$/;
 const mergingEngineRegex = /(?:Replacing|Summing|Aggregating|Collapsing|Graphite|Coalescing)MergeTree$/;
 
+const enginesWithoutStoredRows: ReadonlySet<string> = new Set(['Null', 'Dictionary', 'Buffer']);
+
 const unreadableHints: ReadonlyMap<string, string> = new Map([
 	['Null', 'A Null table keeps no rows. Select a view that reads it to see what it received.'],
 	['Set', 'ClickHouse cannot read rows back from a Set table.'],
@@ -376,10 +378,7 @@ export class SandboxSession {
 		const cleared: Set<string> = new Set(originals);
 		const objects: StoredObject[] = (await this.use(id)).filter(
 			({ kind, engine, original }) =>
-				cleared.has(original) &&
-				(kind === 'table' || kind === 'source') &&
-				engine !== 'Null' &&
-				engine !== 'Dictionary',
+				cleared.has(original) && (kind === 'table' || kind === 'source') && !enginesWithoutStoredRows.has(engine),
 		);
 
 		await Promise.all(objects.map((object) => this.run(id, object.table, (name) => `TRUNCATE TABLE ${name}`)));

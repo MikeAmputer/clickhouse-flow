@@ -4,6 +4,7 @@ import type { ChModel, RefreshableMaterializedViewEntry, TableEntry } from '@/ap
 import { extractProjections } from '@/app/schema/ChProjection';
 import { blankQuoted } from '@/app/schema/ChQuoting';
 import {
+	findBufferTarget,
 	findDictionarySource,
 	findDictionarySourceQuery,
 	findDistributedLocalTable,
@@ -218,6 +219,8 @@ const constantSystemTables: ReadonlySet<string> = new Set([
 	'system.zeros_mt',
 ]);
 
+const instantBufferLimits = '1, 0, 0, 0, 0, 0, 0';
+
 const systemDatabaseRegex = /^(?:system|information_schema)\./i;
 
 const notRealBehavior = 'Not the real behavior.';
@@ -333,16 +336,21 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	const addedColumns: VirtualColumn[] = [...virtualColumns, ...shardColumns];
 	const columns: string = [renamed.sql, ...addedColumns.map((column) => column.definition)].join(', ');
 	const dictionary: QualifiedName | null = findReadDictionary(entry, context);
+	const bufferTarget: QualifiedName | null = role === 'buffer' ? findBufferTargetCopy(entry, context) : null;
 	const engine: string = dictionary
 		? `Dictionary(${quoteString(`${dictionary.database}.${dictionary.table}`)})`
-		: composeEngine(entry, context);
+		: bufferTarget
+			? composeInstantBuffer(bufferTarget)
+			: composeEngine(entry, context);
+	const linked: QualifiedName | null = dictionary ?? bufferTarget;
 	const engineName: string = (engine.match(/^\w+/) as RegExpMatchArray)[0];
 
 	addStep(context, {
 		object: fullName,
 		kind: 'table',
 		statement: (name) => `CREATE TABLE ${name} (${columns}) ENGINE = ${engine}`,
-		requires: [...findRequirements(renamed, context), ...(dictionary ? [dictionary.table] : [])],
+		requires: [...findRequirements(renamed, context), ...(linked ? [linked.table] : [])],
+		...(bufferTarget && { writesTo: bufferTarget.table }),
 	});
 
 	if (engineName !== table.engine) {
@@ -350,11 +358,13 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	}
 
 	if (role === 'stand-in') {
-		addWarning(context, fullName, describeStandIn(table, findUsage(fullName, context.selection)));
+		addWarning(context, fullName, describeStandIn(table, findUsage(fullName, context.selection), context));
 
 		if (virtualColumns.length > 0) {
 			addWarning(context, fullName, describeVirtualColumns(table, virtualColumns));
 		}
+	} else if (role === 'buffer') {
+		addWarning(context, fullName, describeBuffer(table));
 	} else {
 		const note: string = describeCopy(entry);
 
@@ -412,11 +422,17 @@ function describeSandboxNames({ engine }: TableEntry['table'], columns: readonly
 function findUsage(name: string, { links, roles }: SandboxSelection): StandInUsage {
 	return {
 		isRead: links.some((link) => link.source === name && roles.has(link.target)),
-		isWritten: links.some((link) => link.target === name && isViewRole(roles.get(link.source))),
+		isWritten: links.some(
+			(link) => link.target === name && (isViewRole(roles.get(link.source)) || roles.get(link.source) === 'buffer'),
+		),
 	};
 }
 
-function describeStandIn(table: TableEntry['table'], { isRead, isWritten }: StandInUsage): string {
+function describeStandIn(
+	table: TableEntry['table'],
+	{ isRead, isWritten }: StandInUsage,
+	{ renames }: PlanContext,
+): string {
 	const { engine } = table;
 	const real: string = `${notRealBehavior} In production this ${engine} table`;
 
@@ -430,6 +446,14 @@ function describeStandIn(table: TableEntry['table'], { isRead, isWritten }: Stan
 		const dictionary: string | null = findDictionarySource(table);
 
 		return `${real} shows the rows of ${dictionary ? `the dictionary ${dictionary}` : 'a dictionary'}, which ch-flow has not loaded. Here it is a MergeTree table that you fill.`;
+	}
+
+	if (engine === 'Buffer') {
+		const target: string | null = findBufferTarget(table);
+		const reason: string =
+			target !== null && renames.has(target) ? 'from where they come back to it' : 'which ch-flow has not loaded';
+
+		return `${real} keeps rows in memory and ${target ? `writes them into ${target} later, ${reason}` : 'drops them later'}. Here it is a MergeTree table that keeps them.`;
 	}
 
 	const isQueue: boolean = isQueueEngine(engine);
@@ -449,6 +473,12 @@ function describeStandIn(table: TableEntry['table'], { isRead, isWritten }: Stan
 	return isQueue
 		? `${real} reads messages, and reading it here would take them away from other readers. Here it is a MergeTree table that you fill, and views read your rows instead of the messages.`
 		: `${real} reads its rows from outside the sandbox. Here it is a MergeTree table that you fill, and views read your rows instead.`;
+}
+
+function describeBuffer(table: TableEntry['table']): string {
+	const target: string | null = findBufferTarget(table);
+
+	return `${notRealBehavior} In production this Buffer table keeps rows in memory and writes them into ${target} later. Here it passes them on at once, so ${target} and the views that read it get them right away. The rows shown here are those of ${target}.`;
 }
 
 function describeRedirect(name: string, local: TableEntry, model: ChModel, context: PlanContext): void {
@@ -483,6 +513,14 @@ function findReadDictionary({ table }: TableEntry, { renames }: PlanContext): Qu
 	const dictionary: string | null = table.engine === 'Dictionary' ? findDictionarySource(table) : null;
 
 	return dictionary === null ? null : (renames.get(dictionary) ?? null);
+}
+
+function findBufferTargetCopy({ table }: TableEntry, { renames }: PlanContext): QualifiedName | null {
+	return renames.get(findBufferTarget(table) ?? '') ?? null;
+}
+
+function composeInstantBuffer({ database, table }: QualifiedName): string {
+	return `Buffer(${quoteString(database)}, ${quoteString(table)}, ${instantBufferLimits})`;
 }
 
 function describeReplacedForDeletes({ engine, engineFull }: TableEntry['table']): string {

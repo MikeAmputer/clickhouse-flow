@@ -1,8 +1,14 @@
 import { ChModel, type TableEntry } from '@/app/schema/ChModel';
-import { findDictionarySource, findDistributedLocalTable, loadsFromAnotherServer } from '@/app/schema/ChReferences';
+import {
+	findBufferTarget,
+	findDictionarySource,
+	findDistributedLocalTable,
+	loadsFromAnotherServer,
+} from '@/app/schema/ChReferences';
 import { groupLineages } from '@/app/utils/tableLayout';
 
-export type SandboxRole = 'table' | 'stand-in' | 'dictionary' | 'view' | 'materialized-view' | 'refreshable-view';
+export type SandboxRole =
+	'table' | 'buffer' | 'stand-in' | 'dictionary' | 'view' | 'materialized-view' | 'refreshable-view';
 
 export type SandboxLink = {
 	source: string;
@@ -52,7 +58,7 @@ export function selectSandboxObjects(model: ChModel): SandboxSelection {
 		group.forEach((name) => {
 			const role: SandboxRole | null = redirects.has(name)
 				? null
-				: findRole(entries.get(name) as TableEntry, group.length > 1, entries);
+				: findRole(entries.get(name) as TableEntry, group.length > 1, entries, redirects);
 
 			lineages.set(name, group);
 
@@ -151,6 +157,7 @@ function findRole(
 	entry: TableEntry,
 	isInLineage: boolean,
 	entries: ReadonlyMap<string, TableEntry>,
+	redirects: ReadonlyMap<string, string>,
 ): SandboxRole | null {
 	const { engine } = entry.table;
 
@@ -170,7 +177,32 @@ function findRole(
 		return 'table';
 	}
 
+	if (passesRowsOn(entry, entries, redirects)) {
+		return 'buffer';
+	}
+
 	return findViewRole(entry) ?? 'stand-in';
+}
+
+function passesRowsOn(
+	entry: TableEntry,
+	entries: ReadonlyMap<string, TableEntry>,
+	redirects: ReadonlyMap<string, string>,
+): boolean {
+	const findNext = ({ table }: TableEntry): TableEntry | undefined => {
+		const target: string | null = findBufferTarget(table);
+
+		return target === null ? undefined : entries.get(redirects.get(target) ?? target);
+	};
+
+	const target: TableEntry | undefined = findNext(entry);
+	const following: Set<TableEntry> = new Set();
+
+	for (let next = target; next && !following.has(next); next = findNext(next)) {
+		following.add(next);
+	}
+
+	return target !== undefined && !following.has(entry) && !isUnsupportedView(target);
 }
 
 function hasOwnRows(engine: string): boolean {
