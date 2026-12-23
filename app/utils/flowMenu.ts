@@ -11,12 +11,14 @@ export type ExportFormat = 'PDF' | 'SVG';
 
 export const exportFormats: readonly ExportFormat[] = ['PDF', 'SVG'];
 
+export type LockMode = 'none' | 'edges' | 'all';
+
 export type MenuContext = {
 	nodeId: string | null;
 	tableId: string | null;
 	statsOfTableId: string | null;
 	selectedStatsOf: readonly string[];
-	locked: boolean;
+	lockMode: LockMode;
 	selectedIds: readonly string[];
 	statsTableIds: ReadonlySet<string>;
 	sandboxTableIds: ReadonlySet<string> | null;
@@ -26,7 +28,7 @@ export type MenuHandlers = {
 	showStats: (tableIds: string[]) => void;
 	closeStats: (tableIds: string[]) => void;
 	fitView: () => void;
-	toggleLock: () => void;
+	setLockMode: (mode: LockMode) => void;
 	exportDiagram: (format: ExportFormat, nodeIds?: string[]) => void;
 	openSandbox: (tableId: string) => void;
 };
@@ -34,6 +36,7 @@ export type MenuHandlers = {
 export type MenuChoice = {
 	id: string;
 	label: string;
+	selectedWhen?: (context: MenuContext) => boolean;
 	run: (context: MenuContext, handlers: MenuHandlers) => void;
 };
 
@@ -52,6 +55,7 @@ export type MenuAction = {
 export type MenuChoiceModel = {
 	id: string;
 	label: string;
+	selected: boolean | null;
 	run: () => void;
 };
 
@@ -89,6 +93,13 @@ const exportChoices = (nodeIds: (context: MenuContext) => string[] | undefined):
 		label: format,
 		run: (context, handlers) => handlers.exportDiagram(format, nodeIds(context)),
 	}));
+
+const lockChoice = (mode: LockMode, label: string): MenuChoice => ({
+	id: mode,
+	label,
+	selectedWhen: (context) => context.lockMode === mode,
+	run: (_, handlers) => handlers.setLockMode(mode),
+});
 
 export const flowMenuActions: MenuAction[] = [
 	{
@@ -163,12 +174,12 @@ export const flowMenuActions: MenuAction[] = [
 		run: (_, handlers) => handlers.fitView(),
 	},
 	{
-		id: 'toggle-lock',
+		id: 'lock',
 		group: 'view',
 		icon: LockIcon,
-		label: (context) => (context.locked ? 'Unlock layout' : 'Lock layout'),
+		label: () => 'Lock',
 		visibleWhen: (context) => context.nodeId == null,
-		run: (_, handlers) => handlers.toggleLock(),
+		choices: [lockChoice('none', 'Nothing'), lockChoice('edges', 'Edges'), lockChoice('all', 'Everything')],
 	},
 	{
 		id: 'close-stats',
@@ -205,6 +216,7 @@ export function resolveMenu(
 				action.choices?.map((choice): MenuChoiceModel => ({
 					id: choice.id,
 					label: choice.label,
+					selected: choice.selectedWhen?.(context) ?? null,
 					run: () => choice.run(context, handlers),
 				})) ?? null,
 			run: () => action.run?.(context, handlers),

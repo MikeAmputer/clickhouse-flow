@@ -9,7 +9,7 @@ import type { EdgeBox, EdgePoint } from '../utils/floatingEdge';
 import { findFreeSpot, type BoxSize } from '../utils/freeSpot';
 import { exportReactFlow, type ExportScope } from '../utils/export';
 import { exportWithSettledLayout } from '../utils/exportLayout';
-import { flowMenuActions, type ExportFormat, type MenuHandlers } from '../utils/flowMenu';
+import { flowMenuActions, type ExportFormat, type LockMode, type MenuHandlers } from '../utils/flowMenu';
 import { findBoxAt, type IdBox } from '../utils/hitTest';
 import ChContextMenu, { type ContextMenuState } from './ChContextMenu';
 import ChDiffPanel, { DiffPanelContext, type ComparedNames } from './ChDiffPanel';
@@ -40,6 +40,7 @@ import {
 	Node,
 	Edge,
 	EdgeMarker,
+	type DefaultEdgeOptions,
 	useNodesState,
 	useEdgesState,
 	useReactFlow,
@@ -329,7 +330,10 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	}, [lineage, sandboxStart, reactFlowInstance, selectOnCanvas]);
 
 	const [isExporting, setIsExporting] = useState<boolean>(false);
-	const [locked, setLocked] = useState<boolean>(false);
+	const [lockMode, setLockMode] = useState<LockMode>('edges');
+	const locked: boolean = lockMode === 'all';
+
+	const defaultEdgeOptions = useMemo<DefaultEdgeOptions>(() => ({ selectable: lockMode === 'none' }), [lockMode]);
 
 	const [searchOpen, setSearchOpen] = useState<boolean>(false);
 	const [searchQuery, setSearchQuery] = useState<string>('');
@@ -494,7 +498,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	}, [reactFlowInstance, closeSearch]);
 
 	useEffect(() => {
-		if (!hasTables || locked) {
+		if (!hasTables) {
 			return;
 		}
 
@@ -520,7 +524,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		window.addEventListener('keydown', onKeyDown);
 
 		return () => window.removeEventListener('keydown', onKeyDown);
-	}, [reactFlowInstance, hasTables, locked]);
+	}, [reactFlowInstance, hasTables]);
 
 	const [menu, setMenu] = useState<ContextMenuState | null>(null);
 
@@ -560,7 +564,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 					.map((node) => node.id),
 				statsTableIds,
 				sandboxTableIds,
-				locked,
+				lockMode,
 			},
 		});
 	};
@@ -740,12 +744,12 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		fitView: () => {
 			reactFlowInstance.fitView({ duration: 300, nodes: listShownNodes() });
 		},
-		toggleLock: () => {
-			if (!locked) {
-				reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+		setLockMode: (mode) => {
+			if (mode !== 'none') {
+				reactFlowInstance.setEdges((current) => current.map((edge) => ({ ...edge, selected: false })));
 			}
 
-			setLocked(!locked);
+			setLockMode(mode);
 		},
 		closeStats: (tableIds) =>
 			reactFlowInstance.deleteElements({ nodes: tableIds.map((id) => ({ id: statsNodeId(id) })) }),
@@ -773,7 +777,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 								nodeTypes={nodeTypes}
 								edgeTypes={edgeTypes}
 								onNodeClick={selectInSandbox}
-								deleteKeyCode={sandbox ? null : 'Backspace'}
+								deleteKeyCode={sandbox || locked ? null : 'Backspace'}
 								onNodeContextMenu={openNodeMenu}
 								onSelectionContextMenu={openSelectionMenu}
 								onPaneContextMenu={(event) => openMenu(event, null)}
@@ -785,7 +789,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 								snapToGrid={appSettings.canvasConfig.snapToGrid}
 								nodesDraggable={!locked}
 								nodesConnectable={!locked}
-								elementsSelectable={!locked}
+								defaultEdgeOptions={defaultEdgeOptions}
 							>
 								{isExporting && (
 									<Panel position="bottom-left" export-hide="true">
