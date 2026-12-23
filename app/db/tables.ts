@@ -19,12 +19,18 @@ export type ChTable = {
 	projections?: ChProjection[];
 };
 
+const quotedEngineRegex = /^`(\w+)`/;
+
 export const getTables = async (client: ClickHouseClient, databases: string[]): Promise<ChTable[]> => {
 	const params = { databases: databases, sandboxPrefix };
 
 	const tables = await executeQuery<ChTable>(client, getTablesSql, params);
 
-	return tables.map((table) => ({ ...table, asSelect: table.asSelect || null }));
+	return tables.map((table) => ({
+		...table,
+		engineFull: table.engineFull.replace(quotedEngineRegex, '$1'),
+		asSelect: table.asSelect || null,
+	}));
 };
 
 const getTablesSql: string = `

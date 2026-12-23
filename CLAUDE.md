@@ -62,6 +62,7 @@ When developing the app:
 - Support every column type, including rare ones: integers up to 256 bits and `Decimal`s of any size without losing digits, all variants of dates, times and intervals, geo types, `UUID`, `IPv4`/`IPv6`, `JSON`, `Variant`, `Dynamic`, `QBit`, and `AggregateFunction` / `SimpleAggregateFunction`.
 - Support types inside types at any depth: `Array`, `Map`, `Tuple`, `Nested` (also with `flatten_nested = 0`, inside another `Nested` and in an `Array`), `Nullable`, `LowCardinality` and `Enum`.
 - Values travel as text. Never pass one through a JavaScript number if it could lose digits.
+- `Table-Engines.md` in the wiki says how each table engine is handled and how far that was tested. Update it when this changes, and mark an engine as tested only after trying it on a real server.
 
 ## Sandbox
 
@@ -81,11 +82,11 @@ The sandbox may share a server, and even a database, with real data. Keep these 
 - A type that a table can have must be created, copied, shown, inserted, pasted and generated without changing the value. The exceptions are listed under `Limits` in `Sandbox.md` in the wiki. Edit composite values item by item where possible, and as text otherwise. Add new types to a migration such as `030_special_types.up.sql`, and compare values with the real table after copying and after saving them from the panel.
 - New statements may need new rights: update the grants in `Sandbox.md` in the wiki.
 
-To check a change against the dev ClickHouse, open a sandbox for tables of different kinds (`raw_input`, `dictionary_visits`, `distributed_input`, `distributed_requests`, `buffer_orders_input`, `kafka_clicks_queue`, `refresh_source`, `cyclic_orders_local`, `standalone_logs`, `special_types`, `virtual_visits`, `memory_latest`) and make sure that no `chflow_sandbox_*` tables are left after closing it.
+To check a change against the dev ClickHouse, open a sandbox for tables of different kinds (`raw_input`, `dictionary_visits`, `distributed_input`, `distributed_requests`, `buffer_orders_input`, `kafka_clicks_queue`, `refresh_source`, `cyclic_orders_local`, `standalone_logs`, `special_types`, `virtual_visits`, `memory_latest`, `null_visits_input`) and make sure that no `chflow_sandbox_*` tables are left after closing it.
 
 ## Wiki
 
-User-facing docs (usage, config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Usage.md`, `Config-File.md`, `Environment-Variables.md`, `Secure-Connections.md`, `Database-Comparison.md`, `MCP-Server.md`, `Sandbox.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
+User-facing docs (usage, config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Usage.md`, `Config-File.md`, `Environment-Variables.md`, `Secure-Connections.md`, `Database-Comparison.md`, `MCP-Server.md`, `Sandbox.md`, `Table-Engines.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
 
 Wikis have no pull requests and only `master` is published, so review happens before the push. When a code change needs a docs update, draft it in the local clone (uncommitted or on a local branch) and show the diff alongside the code PR. Merge into `master` and push only when asked, ideally after the release containing the feature is out.
 

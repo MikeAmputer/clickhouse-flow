@@ -18,13 +18,25 @@ describe('getTables', () => {
 		const createCommand = 'CREATE VIEW shop.v AS SELECT id FROM shop.t';
 		const asSelect = 'SELECT id FROM shop.t';
 
-		expect(await load([{ name: 'v', createCommand, asSelect }])).toEqual([{ name: 'v', createCommand, asSelect }]);
+		const view = { name: 'v', engineFull: '', createCommand, asSelect };
+
+		expect(await load([view])).toEqual([view]);
 	});
 
 	test('an object without a query has none instead of an empty one', async () => {
-		const [table] = await load([{ createCommand: 'CREATE TABLE shop.t (id UInt64) ENGINE = Memory', asSelect: '' }]);
+		const createCommand = 'CREATE TABLE shop.t (id UInt64) ENGINE = Memory';
+		const [table] = await load([{ engineFull: 'Memory', createCommand, asSelect: '' }]);
 
 		expect(table.asSelect).toBeNull();
+	});
+
+	test.each([
+		['`Null`', 'Null'],
+		['MergeTree ORDER BY `order id`', 'MergeTree ORDER BY `order id`'],
+	])('the engine %s is returned as %s, without quotes around its name', async (engineFull, expected) => {
+		const [table] = await load([{ engineFull }]);
+
+		expect(table.engineFull).toBe(expected);
 	});
 
 	test('sandbox objects are left out of tables and columns', async () => {
