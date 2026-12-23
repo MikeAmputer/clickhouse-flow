@@ -26,6 +26,8 @@ export type FieldWidths = {
 
 export const FieldWidthsContext = createContext<FieldWidths>({ widths: {}, onResize: () => {} });
 
+export const ReadOnlyContext = createContext<boolean>(false);
+
 export const mutedStyle: CSSProperties = { color: '#9e9e9e', fontStyle: 'italic' };
 
 const shownItemsStep: number = 200;
@@ -83,6 +85,8 @@ const smallButtonStyle: CSSProperties = {
 	cursor: 'pointer',
 };
 
+const readOnlyButtonClass = 'disabled:pointer-events-none disabled:opacity-50';
+
 const emptyButtonStyle: CSSProperties = {
 	position: 'absolute',
 	top: 0,
@@ -117,6 +121,7 @@ export const TextInput: React.FC<TextInputProps> = ({
 	onEmptyChange,
 	...others
 }) => {
+	const isReadOnly: boolean = useContext(ReadOnlyContext);
 	const input = useRef<HTMLInputElement>(null);
 	const position: number = Math.max(
 		0,
@@ -132,6 +137,7 @@ export const TextInput: React.FC<TextInputProps> = ({
 				ref={input}
 				aria-label={label}
 				value={text}
+				readOnly={isReadOnly}
 				placeholder={placeholder}
 				onChange={(event) => onTextChange(event.target.value)}
 				spellCheck={false}
@@ -143,10 +149,12 @@ export const TextInput: React.FC<TextInputProps> = ({
 					type="button"
 					aria-label={`Switch ${label} to ${next.text}`}
 					title={`Switch to ${next.text}`}
+					disabled={isReadOnly}
 					onClick={() => {
 						onEmptyChange(next.value);
 						input.current?.focus();
 					}}
+					className={readOnlyButtonClass}
 					style={emptyButtonStyle}
 				>
 					<UnfoldMoreIcon sx={{ fontSize: 14 }} />
@@ -181,6 +189,7 @@ export const EnumSelect: React.FC<EnumSelectProps> = ({
 	onChange,
 	...others
 }) => {
+	const isReadOnly: boolean = useContext(ReadOnlyContext);
 	const names: string[] = listEnumNames(type) ?? [];
 	const choices: EnumChoice[] = [
 		...listEmptyValues(type, defaultKind ?? null),
@@ -206,15 +215,20 @@ export const EnumSelect: React.FC<EnumSelectProps> = ({
 			onChange={(event) => onChange(choices[Number(event.target.value)].value)}
 			style={value == null ? { ...style, ...mutedStyle } : style}
 		>
-			{choices.map((choice, index) => (
-				<option
-					key={index}
-					value={index}
-					style={choice.value == null ? mutedStyle : { color: '#000', fontStyle: 'normal' }}
-				>
-					{choice.text}
-				</option>
-			))}
+			{choices.map((choice, index) => {
+				const isLocked: boolean = isReadOnly && index !== selected;
+
+				return (
+					<option
+						key={index}
+						value={index}
+						disabled={isLocked}
+						style={choice.value == null ? mutedStyle : { color: isLocked ? '#9e9e9e' : '#000', fontStyle: 'normal' }}
+					>
+						{choice.text}
+					</option>
+				);
+			})}
 		</select>
 	);
 };
@@ -272,6 +286,7 @@ export type ValueItemsProps = {
 
 export const ValueItems: React.FC<ValueItemsProps> = ({ label, path, fields, items, isList, onChange }) => {
 	const { widths, onResize } = useContext(FieldWidthsContext);
+	const isReadOnly: boolean = useContext(ReadOnlyContext);
 	const [addedIndex, setAddedIndex] = useState<number | null>(null);
 	const [shownCount, setShownCount] = useState<number>(shownItemsStep);
 	const hiddenCount: number = items.length - shownCount;
@@ -355,7 +370,9 @@ export const ValueItems: React.FC<ValueItemsProps> = ({ label, path, fields, ite
 											type="button"
 											aria-label={`Remove ${label} ${index + 1}`}
 											title="Remove"
+											disabled={isReadOnly}
 											onClick={() => onChange(items.filter((_, itemIndex) => itemIndex !== index))}
+											className={readOnlyButtonClass}
 											style={{ ...smallButtonStyle, color: '#777' }}
 										>
 											<CloseIcon sx={{ fontSize: 14 }} />
@@ -379,7 +396,14 @@ export const ValueItems: React.FC<ValueItemsProps> = ({ label, path, fields, ite
 			)}
 
 			{onChange && isList && (
-				<button type="button" aria-label={`Add to ${label}`} onClick={add} style={smallButtonStyle}>
+				<button
+					type="button"
+					aria-label={`Add to ${label}`}
+					disabled={isReadOnly}
+					onClick={add}
+					className={readOnlyButtonClass}
+					style={smallButtonStyle}
+				>
 					<AddIcon sx={{ fontSize: 14 }} />
 					Item
 				</button>

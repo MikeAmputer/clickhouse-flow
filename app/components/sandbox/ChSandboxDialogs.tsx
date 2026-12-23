@@ -1,5 +1,7 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import type { Faker } from '@faker-js/faker';
 import { Button, Dialog } from '@mui/material';
+import { loadFaker } from '../../sandbox/fakeRows';
 import { transferFormat } from '../../sandbox/transfer';
 import { dialogButtonStyle } from './ChSandboxToolbar';
 
@@ -92,11 +94,12 @@ export type RowCountDialogProps = {
 	confirmLabel: string;
 	initialCount: number;
 	maxCount: number;
+	isReady?: boolean;
 	onConfirm: (count: number) => void;
 	onClose: () => void;
 };
 
-export const RowCountDialog: React.FC<RowCountDialogProps> = (props) => {
+export const RowCountDialog: React.FC<RowCountDialogProps> = ({ isReady = true, ...props }) => {
 	const [count, setCount] = useState<string>(String(props.initialCount));
 
 	return (
@@ -104,7 +107,7 @@ export const RowCountDialog: React.FC<RowCountDialogProps> = (props) => {
 			title={props.title}
 			description={props.description}
 			confirmLabel={props.confirmLabel}
-			canConfirm={/^[1-9]\d*$/.test(count)}
+			canConfirm={isReady && /^[1-9]\d*$/.test(count)}
 			onConfirm={() => props.onConfirm(Number(count))}
 			onClose={props.onClose}
 		>
@@ -134,5 +137,55 @@ export const RowCountDialog: React.FC<RowCountDialogProps> = (props) => {
 				</label>
 			</div>
 		</ChSandboxDialog>
+	);
+};
+
+export type GenerateDialogProps = {
+	table: string;
+	initialCount: number;
+	maxCount: number;
+	onGenerate: (faker: Faker, count: number) => void;
+	onClose: () => void;
+};
+
+export const GenerateDialog: React.FC<GenerateDialogProps> = ({ table, onGenerate, ...others }) => {
+	const [faker, setFaker] = useState<Faker | null>(null);
+	const [hasFailed, setFailed] = useState<boolean>(false);
+
+	useEffect(() => {
+		let isClosed: boolean = false;
+
+		loadFaker()
+			.then((loaded) => {
+				if (!isClosed) {
+					setFaker(loaded);
+				}
+			})
+			.catch((error: unknown) => {
+				console.error('Failed to load the generator of fake values:', error);
+
+				if (!isClosed) {
+					setFailed(true);
+				}
+			});
+
+		return () => {
+			isClosed = true;
+		};
+	}, []);
+
+	return (
+		<RowCountDialog
+			{...others}
+			title={`Generate rows for ${table}`}
+			description={
+				hasFailed
+					? 'The generator of fake values could not be loaded. Close this dialog and try again.'
+					: 'Values are chosen by the name and type of each column. You can change them before you save the rows.'
+			}
+			confirmLabel={faker || hasFailed ? 'Generate' : 'Loading…'}
+			isReady={faker !== null}
+			onConfirm={(count) => faker && onGenerate(faker, count)}
+		/>
 	);
 };

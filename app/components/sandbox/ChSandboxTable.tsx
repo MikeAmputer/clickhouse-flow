@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import type { Faker } from '@faker-js/faker';
 import { CircularProgress, Snackbar } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesomeOutlined';
@@ -32,7 +33,7 @@ import {
 	type SandboxSelection,
 } from '../../sandbox/selection';
 import type { SandboxCell, SandboxInputRow, SandboxTableData } from '../../sandbox/session';
-import { generateRows } from '../../sandbox/fakeRows';
+import { composeFakeRows } from '../../sandbox/fakeRows';
 import { writeClipboard } from '../../sandbox/clipboard';
 import {
 	composeTransferText,
@@ -41,8 +42,9 @@ import {
 	transferFormat,
 	type TransferLines,
 } from '../../sandbox/transfer';
-import { PasteDialog, RowCountDialog } from './ChSandboxDialogs';
+import { GenerateDialog, PasteDialog, RowCountDialog } from './ChSandboxDialogs';
 import ChSandboxGrid, { type SandboxDraft, type SandboxDraftChanges } from './ChSandboxGrid';
+import { ReadOnlyContext } from './ChSandboxValues';
 import { PanelButton, PanelMenu, PanelSeparator, type PanelChoice } from './ChSandboxToolbar';
 
 export type SandboxMessage = {
@@ -361,13 +363,13 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 
 	const closeDialog = (): void => setDialog(null);
 
-	const generate = async (count: number): Promise<void> => {
+	const generate = (faker: Faker, count: number): void => {
 		closeDialog();
 
 		if (data) {
 			const fitting: number = Math.min(count, maxRows - drafts.length);
 
-			addRows(await generateRows(data.columns, fitting, rows.length + drafts.length + 1));
+			addRows(composeFakeRows(faker, data.columns, fitting, rows.length + drafts.length + 1));
 			reportLeftOut(fitting, count);
 		}
 	};
@@ -530,18 +532,20 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			{data?.hint && <div style={{ padding: '4px 16px', fontSize: 13, color: '#555' }}>{data.hint}</div>}
 
 			{data ? (
-				<ChSandboxGrid
-					columns={data.columns}
-					rows={rows}
-					drafts={drafts}
-					selected={selected}
-					height={props.height}
-					onSelectedChange={setSelected}
-					onDraftChange={changeDraft}
-					onDraftToggle={toggleDraft}
-					onPaste={paste}
-					onDelete={remove}
-				/>
+				<ReadOnlyContext.Provider value={isBusy}>
+					<ChSandboxGrid
+						columns={data.columns}
+						rows={rows}
+						drafts={drafts}
+						selected={selected}
+						height={props.height}
+						onSelectedChange={setSelected}
+						onDraftChange={changeDraft}
+						onDraftToggle={toggleDraft}
+						onPaste={paste}
+						onDelete={remove}
+					/>
+				</ReadOnlyContext.Provider>
 			) : (
 				<div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
 					{isLoading && <CircularProgress size={24} aria-label="Loading rows" style={{ color: '#000' }} />}
@@ -590,14 +594,12 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 			)}
 
 			{dialog === 'generate' && (
-				<RowCountDialog
-					title={`Generate rows for ${table}`}
-					description="Values are chosen by the name and type of each column. You can change them before you save the rows."
-					confirmLabel="Generate"
+				<GenerateDialog
+					table={table}
 					initialCount={Math.min(generatedCount, maxRows)}
 					maxCount={maxRows}
 					onClose={closeDialog}
-					onConfirm={generate}
+					onGenerate={generate}
 				/>
 			)}
 

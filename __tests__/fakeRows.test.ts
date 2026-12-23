@@ -1,6 +1,6 @@
 import { faker } from '@faker-js/faker';
 import type { SandboxColumn, SandboxInputRow } from '../app/sandbox/session';
-import { composeFakeRows, generateRows } from '../app/sandbox/fakeRows';
+import { composeFakeRows, loadFaker } from '../app/sandbox/fakeRows';
 
 const makeColumn = (name: string, type: string, overrides: Partial<SandboxColumn> = {}): SandboxColumn => ({
 	name,
@@ -144,7 +144,9 @@ describe('columns', () => {
 		expect(Object.keys(compose(columns, 1)[0])).toEqual(['id', 'raw']);
 	});
 
-	test('faker is loaded when rows are generated', async () => {
-		expect(await generateRows([makeColumn('id', 'UInt8')], 2, 1)).toEqual([{ id: '1' }, { id: '2' }]);
+	test('faker is loaded on demand', async () => {
+		const loaded = await loadFaker();
+
+		expect(composeFakeRows(loaded, [makeColumn('id', 'UInt8')], 2, 1)).toEqual([{ id: '1' }, { id: '2' }]);
 	});
 });

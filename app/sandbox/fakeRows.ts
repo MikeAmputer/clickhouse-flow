@@ -67,14 +67,10 @@ const textValues: readonly NamedValue[] = [
 	{ name: /text|description|comment|message|body|content|note/, compose: (faker) => faker.lorem.sentence() },
 ];
 
-export async function generateRows(
-	columns: readonly SandboxColumn[],
-	count: number,
-	firstId: number,
-): Promise<SandboxInputRow[]> {
+export async function loadFaker(): Promise<Faker> {
 	const { faker } = await import('@faker-js/faker/locale/en');
 
-	return composeFakeRows(faker, columns, count, firstId);
+	return faker;
 }
 
 export function composeFakeRows(
