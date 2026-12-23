@@ -209,7 +209,7 @@ async function copyRows(session: SandboxSession, id: string, request: CopyReques
 		}
 
 		const isPartial: boolean = reportsPartialCopies && (await hasMoreRows(client, source, limit));
-		const { viewFailure, reloadFailures } = await session.copyRows(id, table, { client, table: source, limit });
+		const { viewFailure, reloadFailures } = await session.copyRows(id, table, { client, table: source, engine, limit });
 		const problems: string[] = viewFailure
 			? [`${table} has the copied rows, but no view processed them. ${viewFailure}`]
 			: [];

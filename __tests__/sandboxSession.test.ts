@@ -696,9 +696,10 @@ describe('changes', () => {
 	describe('copying real rows', () => {
 		const realRows = { name: 'stream of the real table' };
 		const readReal: jest.Mock = jest.fn();
-		const source = (limit: number): SandboxCopySource => ({
+		const source = (limit: number, engine: string = 'MergeTree'): SandboxCopySource => ({
 			client: { exec: readReal } as unknown as ClickHouseClient,
 			table: { database: 'real', table: 'a' },
+			engine,
 			limit,
 		});
 
@@ -731,6 +732,25 @@ describe('changes', () => {
 					},
 				],
 			]);
+		});
+
+		test.each([
+			['MergeTree', 'MATERIALIZED', '`id`'],
+			['Distributed', 'MATERIALIZED', '`id`, `_shard_num`'],
+			['MergeTree', '', '`id`, `_shard_num`'],
+		])('asks a %s table for the shard number only if it has one', async (engine, defaultKind, columns) => {
+			respond({
+				objects: [marker, stored('table', 'd.a')],
+				columns: [
+					{ name: 'id', type: 'UInt64', defaultKind: '' },
+					{ name: '_shard_num', type: 'UInt32', defaultKind },
+				],
+			});
+
+			await session().copyRows(id, 'd.a', source(1, engine));
+
+			expect(readReal).toHaveBeenCalledWith({ query: `SELECT ${columns} FROM \`real\`.\`a\` LIMIT 1 FORMAT Native` });
+			expect(exec).toHaveBeenCalledWith(expect.objectContaining({ query: expect.stringContaining(`(${columns})`) }));
 		});
 
 		test('reads nothing for a table outside the sandbox', async () => {

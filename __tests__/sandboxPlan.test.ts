@@ -14,6 +14,7 @@ const target: SandboxTarget = {
 	supportsProjectionDeletes: true,
 	replaceLogTables: true,
 	replaceMemoryTables: true,
+	reservesTableNameColumns: false,
 };
 
 const nameOf = (kind: string, name: string): string => `\`box\`.\`chflow_sandbox_${id}_${kind}_d:${name}\``;
@@ -259,6 +260,94 @@ describe('tables', () => {
 			);
 
 			expect(statementOf(result, 'table', 'q')).toContain('`_timestamp` UInt64 MATERIALIZED');
+		});
+
+		describe('of a Distributed table', () => {
+			const all: ChTable = table('all', "Distributed('c', 'd', 'local')");
+			const byShard: ChTable = view('v', 'SELECT id, _shard_num FROM d.all');
+
+			test('are added to the copy of its local table, after everything that the table declares', () => {
+				const local: ChTable = table('local', undefined, '`id` UInt64, INDEX i id TYPE minmax');
+				const result = plan([local, all, byShard], 'local');
+
+				expect(statementOf(result, 'table', 'local')).toContain(
+					"(`id` UInt64, INDEX i id TYPE minmax, `_shard_num` UInt32 MATERIALIZED defaultValueOfTypeName('UInt32'))",
+				);
+				expect(result.notes.get('d.local')).toMatch(/^The real table has no column _shard_num\./);
+				expect(result.warnings.has('d.local')).toBe(false);
+				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+			});
+
+			test('are not added for a view that reads the local table itself', () => {
+				const result = plan(
+					[
+						table('local'),
+						all,
+						view('v', 'SELECT id FROM d.all'),
+						view('w', 'SELECT id, 1 AS _shard_num FROM d.local'),
+					],
+					'local',
+				);
+
+				expect(virtualColumnsOf(result, 'local')).toEqual([]);
+				expect(result.notes.has('d.local')).toBe(false);
+				expect(result.notes.get('d.all')).not.toContain('_shard_num');
+			});
+
+			test('are added once when its local table is not loaded, also under another Distributed table', () => {
+				const result = plan(
+					[table('all', "Distributed('c', 'other', 'x')"), table('outer', "Distributed('c', 'd', 'all')"), byShard],
+					'all',
+				);
+
+				expect(virtualColumnsOf(result, 'all')).toEqual(['_shard_num']);
+				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+			});
+
+			test('are not added to a table with the Dictionary engine, which ClickHouse could not read then', () => {
+				const result = plan([dictionary, table('local', "Dictionary('d.dict')"), all, byShard], 'local');
+
+				expect(virtualColumnsOf(result, 'local')).toEqual([]);
+			});
+
+			test('come next to those of the table below it', () => {
+				const result = plan(
+					[table('local', "Merge('d', '^x')"), all, view('v', 'SELECT id, _shard_num, _table FROM d.all')],
+					'local',
+				);
+
+				expect(virtualColumnsOf(result, 'local')).toEqual(['_table', '_shard_num']);
+			});
+		});
+
+		describe('with the name of a table', () => {
+			const merged: ChTable = table('t', "Merge('d', '^x')");
+			const byTable: ChTable = view('v', 'SELECT id, _table FROM d.t');
+			const sandboxNames = 'Views that read _table from it get names from the sandbox, not the real ones.';
+
+			test('are added to the copy of a Merge table', () => {
+				const result = plan([merged, byTable], 't');
+
+				expect(statementOf(result, 'table', 't')).toContain('`_table` LowCardinality(String) MATERIALIZED');
+				expect(result.notes.get('d.t')).toContain('The columns _table that Merge fills hold default values here.');
+				expect(result.notes.get('d.t')).not.toContain(sandboxNames);
+			});
+
+			test('are not added when the server reserves them, and the copy warns about it', () => {
+				const result = plan([merged, byTable], 't', { reservesTableNameColumns: true });
+
+				expect(virtualColumnsOf(result, 't')).toEqual([]);
+				expect(result.notes.get('d.t')).toContain(`${sandboxNames} This server reserves these column names`);
+				expect(result.notes.get('d.t')).toContain('allow_reserved_column_names');
+			});
+
+			test('are never added to other tables, whose copies warn about them', () => {
+				const result = plan([table('t'), byTable], 't');
+
+				expect(virtualColumnsOf(result, 't')).toEqual([]);
+				expect(result.notes.get('d.t')).toBe(sandboxNames);
+				expect(result.warnings.has('d.t')).toBe(true);
+			});
 		});
 	});
 

@@ -48,6 +48,7 @@ export type SandboxTarget = {
 	supportsProjectionDeletes: boolean;
 	replaceLogTables: boolean;
 	replaceMemoryTables: boolean;
+	reservesTableNameColumns: boolean;
 };
 
 export type SandboxStep = {
@@ -109,6 +110,13 @@ const projectionDeleteSettings: Readonly<Record<string, string>> = {
 	lightweight_mutation_projection_mode: "'rebuild'",
 };
 
+export const shardNumberColumn = '_shard_num';
+
+const tableNameColumns: Readonly<Record<string, string>> = {
+	_table: 'LowCardinality(String)',
+	_database: 'LowCardinality(String)',
+};
+
 const fileVirtualColumns: Readonly<Record<string, string>> = {
 	_path: 'LowCardinality(String)',
 	_file: 'LowCardinality(String)',
@@ -157,6 +165,10 @@ const engineVirtualColumns: Readonly<Record<string, Readonly<Record<string, stri
 		...fileVirtualColumns,
 		_headers: 'Map(LowCardinality(String), LowCardinality(String))',
 	},
+	Distributed: {
+		[shardNumberColumn]: 'UInt32',
+	},
+	Merge: tableNameColumns,
 };
 
 const fileEngineRegex =
@@ -209,6 +221,7 @@ const constantSystemTables: ReadonlySet<string> = new Set([
 const systemDatabaseRegex = /^(?:system|information_schema)\./i;
 
 const notRealBehavior = 'Not the real behavior.';
+const shardNumberHint = `${shardNumberColumn} is 0 here unless you fill it. In production it is also 0 in materialized views that run on inserts, while other views read the real number of the shard.`;
 
 export function planSandbox(
 	model: ChModel,
@@ -316,7 +329,9 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	const declared: string = extractColumnList(table.createCommand) ?? composeColumns(entry.columns);
 	const renamed: RenamedSql = rename(declared, table.database, context);
 	const virtualColumns: VirtualColumn[] = role === 'stand-in' ? findVirtualColumns(entry, context) : [];
-	const columns: string = [renamed.sql, ...virtualColumns.map((column) => column.definition)].join(', ');
+	const shardColumns: VirtualColumn[] = findShardColumns(entry, findDistributedTables(entry, context), context);
+	const addedColumns: VirtualColumn[] = [...virtualColumns, ...shardColumns];
+	const columns: string = [renamed.sql, ...addedColumns.map((column) => column.definition)].join(', ');
 	const dictionary: QualifiedName | null = findReadDictionary(entry, context);
 	const engine: string = dictionary
 		? `Dictionary(${quoteString(`${dictionary.database}.${dictionary.table}`)})`
@@ -335,12 +350,11 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	}
 
 	if (role === 'stand-in') {
-		const filled: string =
-			virtualColumns.length > 0
-				? ` The columns ${virtualColumns.map((column) => column.name).join(', ')} that ${table.engine} fills hold default values here.`
-				: '';
+		addWarning(context, fullName, describeStandIn(table, findUsage(fullName, context.selection)));
 
-		addWarning(context, fullName, `${describeStandIn(table, findUsage(fullName, context.selection))}${filled}`);
+		if (virtualColumns.length > 0) {
+			addWarning(context, fullName, describeVirtualColumns(table, virtualColumns));
+		}
 	} else {
 		const note: string = describeCopy(entry);
 
@@ -352,6 +366,39 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 			addNote(context, fullName, note);
 		}
 	}
+
+	if (shardColumns.length > 0) {
+		addNote(
+			context,
+			fullName,
+			`The real table has no column ${shardNumberColumn}. It is added here for the views that read it from a Distributed table.`,
+		);
+	}
+
+	const sandboxNames: string[] = pickVirtualColumns(tableNameColumns, entry, findReaderQueries(entry, context))
+		.map((column) => column.name)
+		.filter((name) => !virtualColumns.some((column) => column.name === name));
+
+	if (sandboxNames.length > 0) {
+		addWarning(context, fullName, describeSandboxNames(table, sandboxNames));
+	}
+}
+
+function describeVirtualColumns({ engine }: TableEntry['table'], columns: readonly VirtualColumn[]): string {
+	return engine === 'Distributed'
+		? shardNumberHint
+		: `The columns ${columns.map((column) => column.name).join(', ')} that ${engine} fills hold default values here.`;
+}
+
+function describeSandboxNames({ engine }: TableEntry['table'], columns: readonly string[]): string {
+	return [
+		`Views that read ${columns.join(' or ')} from it get names from the sandbox, not the real ones.`,
+		engine === 'Merge'
+			? 'This server reserves these column names, so ch-flow cannot add columns for you to fill. To allow it, set allow_reserved_column_names to 1 in clickhouseSettings of sandboxConfig.'
+			: '',
+	]
+		.filter(Boolean)
+		.join(' ');
 }
 
 function findUsage(name: string, { links, roles }: SandboxSelection): StandInUsage {
@@ -416,6 +463,7 @@ function describeRedirect(name: string, local: TableEntry, model: ChModel, conte
 			isTriggered
 				? `Materialized views of this table are attached to that copy, so they also run when rows go into ${local.fullName} directly.`
 				: '',
+			findShardColumns(local, [name], context).length > 0 ? shardNumberHint : '',
 		]
 			.filter(Boolean)
 			.join(' '),
@@ -778,17 +826,48 @@ function composeColumns(columns: readonly ChColumn[]): string {
 		.join(', ');
 }
 
-function findVirtualColumns(entry: TableEntry, { selection, queries }: PlanContext): VirtualColumn[] {
+function findVirtualColumns(entry: TableEntry, context: PlanContext): VirtualColumn[] {
 	const { engine } = entry.table;
-	const declared: Set<string> = new Set(entry.columns.map((column) => column.name));
-	const readers: string[] = selection.links
-		.filter((link) => link.source === entry.fullName)
-		.map((link) => queries.get(link.target) ?? '');
 	const types: Readonly<Record<string, string>> =
 		engineVirtualColumns[engine] ?? (fileEngineRegex.test(engine) ? fileVirtualColumns : {});
 
+	return pickVirtualColumns(types, entry, findReaderQueries(entry, context)).filter(
+		({ name }) => !(context.target.reservesTableNameColumns && name in tableNameColumns),
+	);
+}
+
+function findShardColumns(entry: TableEntry, distributed: readonly string[], context: PlanContext): VirtualColumn[] {
+	if (entry.table.engine === 'Distributed' || findReadDictionary(entry, context)) {
+		return [];
+	}
+
+	const queries: string[] = context.model
+		.getTransitions()
+		.filter(([source]) => distributed.includes(source))
+		.map(([, reader]) => context.queries.get(reader) ?? '');
+
+	return pickVirtualColumns(engineVirtualColumns.Distributed, entry, queries);
+}
+
+function findDistributedTables({ fullName }: TableEntry, { selection }: PlanContext): string[] {
+	return Array.from(selection.redirects)
+		.filter(([, local]) => local === fullName)
+		.map(([name]) => name);
+}
+
+function findReaderQueries({ fullName }: TableEntry, { selection, queries }: PlanContext): string[] {
+	return selection.links.filter((link) => link.source === fullName).map((link) => queries.get(link.target) ?? '');
+}
+
+function pickVirtualColumns(
+	types: Readonly<Record<string, string>>,
+	entry: TableEntry,
+	queries: readonly string[],
+): VirtualColumn[] {
+	const declared: Set<string> = new Set(entry.columns.map((column) => column.name));
+
 	return Object.entries(types)
-		.filter(([name]) => !declared.has(name) && readers.some((query) => mentionsName(query, name)))
+		.filter(([name]) => !declared.has(name) && queries.some((query) => mentionsName(query, name)))
 		.map(([name, type]) => ({
 			name,
 			definition: `${quoteIdentifier(name)} ${type} MATERIALIZED defaultValueOfTypeName(${quoteString(type)})`,

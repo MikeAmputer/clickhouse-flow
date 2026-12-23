@@ -20,7 +20,14 @@ import {
 	type SandboxKind,
 	type SandboxName,
 } from './names';
-import { findLoopingViews, type SandboxPlan, type SandboxStep, type SandboxTarget, type TriggerLink } from './plan';
+import {
+	findLoopingViews,
+	shardNumberColumn,
+	type SandboxPlan,
+	type SandboxStep,
+	type SandboxTarget,
+	type TriggerLink,
+} from './plan';
 
 export type SandboxObject = {
 	name: string;
@@ -64,6 +71,7 @@ export type SandboxInsertOutcome = {
 export type SandboxCopySource = {
 	client: ClickHouseClient;
 	table: QualifiedName;
+	engine: string;
 	limit: number;
 };
 
@@ -92,6 +100,7 @@ type ServerFacts = {
 	databases: number | string;
 	rowIdSettings: number | string;
 	projectionModeSettings: number | string;
+	reservedNameSettings: number | string;
 };
 
 type DictionaryRow = {
@@ -174,6 +183,7 @@ export class SandboxSession {
 			supportsProjectionDeletes: Number(facts.projectionModeSettings) === 1,
 			replaceLogTables,
 			replaceMemoryTables,
+			reservesTableNameColumns: Number(facts.reservedNameSettings) === 1,
 		});
 
 		try {
@@ -308,8 +318,10 @@ export class SandboxSession {
 
 	public async copyRows(id: string, original: string, source: SandboxCopySource): Promise<SandboxInsertOutcome> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
+		const isMissing = ({ name, defaultKind }: StoredColumn): boolean =>
+			name === shardNumberColumn && defaultKind === 'MATERIALIZED' && source.engine !== 'Distributed';
 		const columns: string = (await this.loadColumns(object.table))
-			.filter((column) => column.defaultKind !== 'ALIAS' && column.defaultKind !== 'EPHEMERAL')
+			.filter((column) => column.defaultKind !== 'ALIAS' && column.defaultKind !== 'EPHEMERAL' && !isMissing(column))
 			.map((column) => quoteIdentifier(column.name))
 			.join(', ');
 		const { stream } = await source.client.exec({
@@ -822,7 +834,12 @@ select
         select count()
         from system.merge_tree_settings
         where name = 'lightweight_mutation_projection_mode'
-    ) as projectionModeSettings
+    ) as projectionModeSettings,
+    (
+        select count()
+        from system.settings
+        where name = 'allow_reserved_column_names' and value = '0'
+    ) as reservedNameSettings
 `;
 
 const dictionariesSql: string = `

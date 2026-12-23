@@ -141,8 +141,12 @@ describe('copySandboxRows', () => {
 	test('reads the real tables through the connection of the shown database', async () => {
 		expect(await copySandboxRows('shown', id, ['d.a', 'd.b.c'], 100, false)).toEqual({ ok: true, problems: [] });
 		expect(session.copyRows.mock.calls).toEqual([
-			[id, 'd.a', { client: expect.anything(), table: { database: 'd', table: 'a' }, limit: 100 }],
-			[id, 'd.b.c', { client: expect.anything(), table: { database: 'd', table: 'b.c' }, limit: 100 }],
+			[id, 'd.a', { client: expect.anything(), table: { database: 'd', table: 'a' }, engine: 'MergeTree', limit: 100 }],
+			[
+				id,
+				'd.b.c',
+				{ client: expect.anything(), table: { database: 'd', table: 'b.c' }, engine: 'MergeTree', limit: 100 },
+			],
 		]);
 	});
 
