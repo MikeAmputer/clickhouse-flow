@@ -12,11 +12,7 @@ export const ENV = parseEnv(process.env, {
 	CHF_DB_CONFIG_NAME: z.string().nonempty().optional(),
 	CHF_DB_TLS_CERT_PATH: z.string().optional(),
 	CHF_DB_TLS_KEY_PATH: z.string().optional(),
-	CHF_DB_JOIN_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED']).optional(),
-	CHF_DB_DISTRIBUTED_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
-	CHF_DB_ENGINE_ARGUMENTS_STYLE: z.enum(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']).optional(),
 
-	CHF_EXPORT_FORMAT: z.enum(['PDF', 'SVG']).optional(),
 	CHF_EXPORT_PADDING: z.coerce.number().int().nonnegative().optional(),
 
 	CHF_CANVAS_SNAP_TO_GRID: z.coerce.boolean().optional(),
@@ -30,7 +26,10 @@ export const ENV = parseEnv(process.env, {
 		})
 		.optional(),
 
-	CHF_MAT_VIEWS_RENDER_MODE: z.enum(['ROWS', 'AS_SELECT', 'CREATE_COMMAND']).optional(),
+	CHF_STYLING_JOIN_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED']).optional(),
+	CHF_STYLING_DISTRIBUTED_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
+	CHF_STYLING_ENGINE_ARGUMENTS_STYLE: z.enum(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']).optional(),
+	CHF_STYLING_MATERIALIZED_VIEW_STYLE: z.enum(['ROWS', 'AS_SELECT', 'CREATE_COMMAND']).optional(),
 
 	CHF_MCP_ENABLED: z.coerce.boolean().optional(),
 	CHF_MCP_TOKEN: z.string().optional(),

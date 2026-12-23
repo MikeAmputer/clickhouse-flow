@@ -7,7 +7,7 @@ export interface ConfigFile {
 	databaseConfigs: DatabaseConfigEntry[];
 	exportConfig: ExportConfig;
 	canvasConfig: CanvasConfig;
-	materializedViewsConfig: MaterializedViewsConfig;
+	stylingConfig: StylingConfig;
 	mcpConfig: McpConfig;
 	sandboxConfig: SandboxConfig;
 }
@@ -21,23 +21,9 @@ export interface DatabaseConfig {
 	connectionSettings: ChConnectionSettings;
 	targetDatabases: string[];
 	presentationDatabase?: string;
-	/**
-	 * @deprecated Use `joinEdgeStyle`, which overwrites this value when present.
-	 */
-	respectJoins: boolean;
-	joinEdgeStyle: JoinEdgeStyle;
-	distributedEdgeStyle: DistributedEdgeStyle;
-	engineArgumentsStyle: EngineArgumentsStyle;
 }
 
-export type EngineArgumentsStyle = 'SHORTEN_LONG' | 'SHORTEN_ALL' | 'FULL' | 'ROWS';
-
-export type JoinEdgeStyle = 'NONE' | 'COMMON' | 'DASHED';
-
-export type DistributedEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
-
 export interface ExportConfig {
-	format: 'PDF' | 'SVG';
 	padding: number;
 }
 
@@ -48,8 +34,19 @@ export interface CanvasConfig {
 	autoFitView: boolean;
 }
 
-export interface MaterializedViewsConfig {
-	renderMode: 'ROWS' | 'AS_SELECT' | 'CREATE_COMMAND';
+export type JoinEdgeStyle = 'NONE' | 'COMMON' | 'DASHED';
+
+export type DistributedEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
+
+export type EngineArgumentsStyle = 'SHORTEN_LONG' | 'SHORTEN_ALL' | 'FULL' | 'ROWS';
+
+export type MaterializedViewStyle = 'ROWS' | 'AS_SELECT' | 'CREATE_COMMAND';
+
+export interface StylingConfig {
+	joinEdgeStyle: JoinEdgeStyle;
+	distributedEdgeStyle: DistributedEdgeStyle;
+	engineArgumentsStyle: EngineArgumentsStyle;
+	materializedViewStyle: MaterializedViewStyle;
 }
 
 export interface McpConfig {
@@ -72,14 +69,9 @@ export interface SandboxConfig {
 	clickhouseSettings: ClickHouseSettingValues;
 }
 
-const defaultJoinEdgeStyle: JoinEdgeStyle = 'DASHED';
-const defaultDistributedEdgeStyle: DistributedEdgeStyle = 'DOTTED';
-const defaultEngineArgumentsStyle: EngineArgumentsStyle = 'SHORTEN_LONG';
-
 const defaultConfig: ConfigFile = {
 	databaseConfigs: [],
 	exportConfig: {
-		format: 'PDF',
 		padding: 20,
 	},
 	canvasConfig: {
@@ -88,8 +80,11 @@ const defaultConfig: ConfigFile = {
 		backgroundColor: '#e0e0dc',
 		autoFitView: true,
 	},
-	materializedViewsConfig: {
-		renderMode: 'AS_SELECT',
+	stylingConfig: {
+		joinEdgeStyle: 'DASHED',
+		distributedEdgeStyle: 'DOTTED',
+		engineArgumentsStyle: 'SHORTEN_LONG',
+		materializedViewStyle: 'AS_SELECT',
 	},
 	mcpConfig: {
 		enabled: false,
@@ -160,10 +155,6 @@ function getDefaultDatabaseConfig(): {
 				connectionSettings: { url, username, password, ...(tls && { tls }) },
 				targetDatabases: [name],
 				presentationDatabase: name,
-				respectJoins: true,
-				joinEdgeStyle: ENV.CHF_DB_JOIN_EDGE_STYLE ?? defaultJoinEdgeStyle,
-				distributedEdgeStyle: ENV.CHF_DB_DISTRIBUTED_EDGE_STYLE ?? defaultDistributedEdgeStyle,
-				engineArgumentsStyle: ENV.CHF_DB_ENGINE_ARGUMENTS_STYLE ?? defaultEngineArgumentsStyle,
 			},
 			configName: ENV.CHF_DB_CONFIG_NAME ?? name,
 		};
@@ -198,7 +189,7 @@ function removeBadlyShapedValues(config: ConfigFile): void {
 		return true;
 	});
 
-	const sections = ['exportConfig', 'canvasConfig', 'materializedViewsConfig', 'mcpConfig', 'sandboxConfig'] as const;
+	const sections = ['exportConfig', 'canvasConfig', 'stylingConfig', 'mcpConfig', 'sandboxConfig'] as const;
 
 	sections.forEach((section) => {
 		if (config[section] != null && !isObject(config[section])) {
@@ -315,27 +306,8 @@ function removeInvalidDbConfigs(config: ConfigFile): void {
 	});
 }
 
-function fromRespectJoins(respectJoins: boolean | undefined): JoinEdgeStyle {
-	if (respectJoins === undefined) {
-		return defaultJoinEdgeStyle;
-	}
-
-	return respectJoins ? 'COMMON' : 'NONE';
-}
-
-function resolveDisplaySettings(config: ConfigFile): void {
-	config.databaseConfigs.forEach(({ config: dbConfig }) => {
-		dbConfig.joinEdgeStyle ??= fromRespectJoins(dbConfig.respectJoins);
-		dbConfig.respectJoins = dbConfig.joinEdgeStyle !== 'NONE';
-		dbConfig.distributedEdgeStyle ??= defaultDistributedEdgeStyle;
-		dbConfig.engineArgumentsStyle ??= defaultEngineArgumentsStyle;
-	});
-}
-
 function substituteEnv(config: ConfigFile) {
 	config.exportConfig ??= { ...defaultConfig.exportConfig };
-
-	config.exportConfig.format = ENV.CHF_EXPORT_FORMAT ?? config.exportConfig.format ?? defaultConfig.exportConfig.format;
 
 	config.exportConfig.padding =
 		ENV.CHF_EXPORT_PADDING ?? config.exportConfig.padding ?? defaultConfig.exportConfig.padding;
@@ -356,14 +328,25 @@ function substituteEnv(config: ConfigFile) {
 	config.canvasConfig.autoFitView =
 		ENV.CHF_CANVAS_AUTO_FIT_VIEW ?? config.canvasConfig.autoFitView ?? defaultConfig.canvasConfig.autoFitView;
 
-	config.materializedViewsConfig ??= {
-		...defaultConfig.materializedViewsConfig,
-	};
+	config.stylingConfig ??= { ...defaultConfig.stylingConfig };
 
-	config.materializedViewsConfig.renderMode =
-		ENV.CHF_MAT_VIEWS_RENDER_MODE ??
-		config.materializedViewsConfig.renderMode ??
-		defaultConfig.materializedViewsConfig.renderMode;
+	config.stylingConfig.joinEdgeStyle =
+		ENV.CHF_STYLING_JOIN_EDGE_STYLE ?? config.stylingConfig.joinEdgeStyle ?? defaultConfig.stylingConfig.joinEdgeStyle;
+
+	config.stylingConfig.distributedEdgeStyle =
+		ENV.CHF_STYLING_DISTRIBUTED_EDGE_STYLE ??
+		config.stylingConfig.distributedEdgeStyle ??
+		defaultConfig.stylingConfig.distributedEdgeStyle;
+
+	config.stylingConfig.engineArgumentsStyle =
+		ENV.CHF_STYLING_ENGINE_ARGUMENTS_STYLE ??
+		config.stylingConfig.engineArgumentsStyle ??
+		defaultConfig.stylingConfig.engineArgumentsStyle;
+
+	config.stylingConfig.materializedViewStyle =
+		ENV.CHF_STYLING_MATERIALIZED_VIEW_STYLE ??
+		config.stylingConfig.materializedViewStyle ??
+		defaultConfig.stylingConfig.materializedViewStyle;
 
 	config.mcpConfig ??= { ...defaultConfig.mcpConfig };
 
@@ -488,7 +471,6 @@ export function getConfig(): ConfigFile {
 	setupDbConfigs(config);
 	config.databaseConfigs.forEach((entry) => removeBlankTlsSettings(entry.config?.connectionSettings));
 	removeInvalidDbConfigs(config);
-	resolveDisplaySettings(config);
 	substituteEnv(config);
 
 	if (ENV.CHF_CACHE_CONFIG) {

@@ -14,7 +14,7 @@ import { findBoxAt, type IdBox } from '../utils/hitTest';
 import ChContextMenu, { type ContextMenuState } from './ChContextMenu';
 import ChDiffPanel, { DiffPanelContext, type ComparedNames } from './ChDiffPanel';
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
-import type { DistributedEdgeStyle } from '../config';
+import type { DistributedEdgeStyle, StylingConfig } from '../config';
 import { diffColors } from '../ui/diffColors';
 import type { ComparisonStatus, ComparisonSummary as ComparisonSummaryData, EdgeStatus } from '../utils/comparison';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
@@ -89,8 +89,6 @@ export type ChFlowProps = {
 	transitions: [source: string, target: string][];
 	joinTransitions: [source: string, target: string][];
 	distributedTransitions: [source: string, target: string][];
-	dashJoins: boolean;
-	distributedEdgeStyle: DistributedEdgeStyle;
 	edgeStatuses?: ReadonlyMap<string, EdgeStatus>;
 	comparedNames?: ComparedNames;
 	summary?: ComparisonSummaryData;
@@ -129,8 +127,6 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	transitions,
 	joinTransitions,
 	distributedTransitions,
-	dashJoins,
-	distributedEdgeStyle,
 	edgeStatuses,
 	comparedNames,
 	summary,
@@ -165,8 +161,9 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	const [initialNodes] = useState<CustomNodeType[]>(() => composeNodes(tableNodes));
 
 	const calculateEdges = (boxes: Map<string, NodeBox>): Edge[] => {
+		const styling: StylingConfig | undefined = appSettings?.stylingConfig;
 		const dashedKeys: Set<string> = new Set(
-			dashJoins ? joinTransitions.map((transition) => JSON.stringify(transition)) : [],
+			styling?.joinEdgeStyle === 'DASHED' ? joinTransitions.map((transition) => JSON.stringify(transition)) : [],
 		);
 		const distributedKeys: Set<string> = new Set(
 			distributedTransitions.map((transition) => JSON.stringify(transition)),
@@ -189,7 +186,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				style: {
 					stroke: color,
 					strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
-					...(isDistributed ? distributedStrokes[distributedEdgeStyle] : {}),
+					...(isDistributed && styling ? distributedStrokes[styling.distributedEdgeStyle] : {}),
 				},
 				markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
 			};

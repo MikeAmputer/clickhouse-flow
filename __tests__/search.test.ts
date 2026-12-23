@@ -25,7 +25,7 @@ function makeTable(fullName: string, presentationName: string, columnNames: stri
 		refreshable: null,
 		asSelect: null,
 		createCommand: '',
-		materializedViewsConfig: { renderMode: 'ROWS' },
+		materializedViewStyle: 'ROWS',
 	};
 }
 

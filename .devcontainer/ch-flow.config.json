@@ -9,8 +9,7 @@
           "password": "developer"
         },
         "targetDatabases": ["shop_demo"],
-        "presentationDatabase": "shop_demo",
-        "respectJoins": true
+        "presentationDatabase": "shop_demo"
       }
     },
     {
@@ -22,9 +21,11 @@
           "password": "developer"
         },
         "targetDatabases": ["bank_demo"],
-        "presentationDatabase": "bank_demo",
-        "respectJoins": true
+        "presentationDatabase": "bank_demo"
       }
     }
-  ]
+  ],
+  "stylingConfig": {
+    "joinEdgeStyle": "COMMON"
+  }
 }

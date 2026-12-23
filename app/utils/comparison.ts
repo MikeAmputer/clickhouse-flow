@@ -14,7 +14,7 @@ import type { TableEntry } from '@/app/schema/ChModel';
 import type { ChTableProps, ChTableDefinitions, ChTableDiffProps } from '@/app/components/ChTable';
 import type { ChColumnProps } from '@/app/components/ChColumn';
 import type { ChTableNodeProps } from '@/app/components/ChTableNode';
-import type { EngineArgumentsStyle, MaterializedViewsConfig } from '@/app/config';
+import type { StylingConfig } from '@/app/config';
 import { toColumnProps, toRetypedColumnProps, withStatus } from './columnProps';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
 import { toTableProps } from './tableProps';
@@ -62,11 +62,11 @@ const keyRowNames = {
 export function buildComparisonFlow(
 	base: ComparisonSideInfo,
 	target: ComparisonSideInfo,
-	materializedViewsConfig: MaterializedViewsConfig,
+	stylingConfig: StylingConfig,
 ): ComparisonFlowResult {
 	const result: SchemaDiffResult = compareSchemas(toSchemaSide(base), toSchemaSide(target), {
-		respectJoins: base.info.respectJoins,
-		linkDistributed: base.info.distributedEdgeStyle !== 'NONE',
+		respectJoins: stylingConfig.joinEdgeStyle !== 'NONE',
+		linkDistributed: stylingConfig.distributedEdgeStyle !== 'NONE',
 		ignoreReplication: false,
 	});
 
@@ -82,7 +82,7 @@ export function buildComparisonFlow(
 		ok: true,
 		flow: {
 			tableNodes: objects.map((object) => ({
-				table: toComparedTableProps(object, normalization, base.info.engineArgumentsStyle, materializedViewsConfig),
+				table: toComparedTableProps(object, normalization, stylingConfig),
 			})),
 			transitions: toTransitions(edges),
 			joinTransitions: toTransitions(edges.filter((edge) => kindOf(edge) === 'join')),
@@ -112,14 +112,12 @@ function summarize(objects: ObjectDiff[]): ComparisonSummary {
 function toComparedTableProps(
 	object: ObjectDiff,
 	normalization: SchemaDiff['normalization'],
-	engineArgumentsStyle: EngineArgumentsStyle,
-	materializedViewsConfig: MaterializedViewsConfig,
+	stylingConfig: StylingConfig,
 ): ChTableProps {
 	const entry: TableEntry = object.target ?? object.base;
 	const props: ChTableProps = toTableProps(entry, {
 		presentationName: object.key,
-		engineArgumentsStyle,
-		materializedViewsConfig,
+		stylingConfig,
 	});
 	const comparesColumns: boolean = object.status === 'changed' || object.status === 'environment';
 

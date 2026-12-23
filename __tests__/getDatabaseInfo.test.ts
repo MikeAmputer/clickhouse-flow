@@ -4,7 +4,7 @@ import {
 	getDatabaseConfigs,
 	type ConfigFile,
 	type DatabaseConfig,
-	type MaterializedViewsConfig,
+	type MaterializedViewStyle,
 } from '../app/config';
 import { createClient } from '../app/db';
 import { getColumns, type ChColumn } from '../app/db/columns';
@@ -19,16 +19,12 @@ const databaseConfig: DatabaseConfig = {
 	connectionSettings: { url: 'http://secret-host:8123', username: 'secret-user', password: 'secret-password' },
 	targetDatabases: ['flow'],
 	presentationDatabase: 'flow',
-	respectJoins: true,
-	joinEdgeStyle: 'COMMON',
-	distributedEdgeStyle: 'DOTTED',
-	engineArgumentsStyle: 'SHORTEN_LONG',
 };
 
 const close: jest.Mock = jest.fn();
 
-const useRenderMode = (renderMode: MaterializedViewsConfig['renderMode']): void => {
-	jest.mocked(getConfig).mockReturnValue({ materializedViewsConfig: { renderMode } } as ConfigFile);
+const setViewStyle = (materializedViewStyle: MaterializedViewStyle): void => {
+	jest.mocked(getConfig).mockReturnValue({ stylingConfig: { materializedViewStyle } } as ConfigFile);
 };
 
 const makeTable = (name: string, engine: string): ChTable => ({
@@ -53,7 +49,7 @@ describe('getDatabaseInfo', () => {
 	beforeEach(() => {
 		jest.mocked(getDatabaseConfigs).mockReturnValue(new Map([['flow', databaseConfig]]));
 		jest.mocked(createClient).mockReturnValue({ close } as unknown as ReturnType<typeof createClient>);
-		useRenderMode('AS_SELECT');
+		setViewStyle('AS_SELECT');
 		jest.mocked(getTables).mockResolvedValue([]);
 		jest.mocked(getColumns).mockResolvedValue([]);
 		jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -72,23 +68,19 @@ describe('getDatabaseInfo', () => {
 				tables: [],
 				columns: [],
 				presentationDatabase: 'flow',
-				respectJoins: true,
-				joinEdgeStyle: 'COMMON',
-				distributedEdgeStyle: 'DOTTED',
-				engineArgumentsStyle: 'SHORTEN_LONG',
 			},
 		});
 		expect(close).toHaveBeenCalledTimes(1);
 	});
 
-	test.each<[MaterializedViewsConfig['renderMode'], Partial<ChTable>]>([
+	test.each<[MaterializedViewStyle, Partial<ChTable>]>([
 		['AS_SELECT', { asSelect: 'SELECT\n  id\nFROM\n  flow.events' }],
 		['CREATE_COMMAND', { createCommand: 'CREATE mv AS\nSELECT\n  id\nFROM\n  flow.events' }],
 		['ROWS', {}],
-	])('with %s, formats only the query shown in materialized views', async (renderMode, formatted) => {
+	])('with %s, formats only the query shown in materialized views', async (style, formatted) => {
 		const view: ChTable = makeTable('mv', 'MaterializedView');
 		const others: ChTable[] = [makeTable('v', 'View'), makeTable('t', 'MergeTree')];
-		useRenderMode(renderMode);
+		setViewStyle(style);
 		jest.mocked(getTables).mockResolvedValue([view, ...others]);
 
 		expect(await getDatabaseInfo('flow')).toMatchObject({
