@@ -2,7 +2,7 @@ import type { EngineArgumentsStyle } from '@/app/config';
 
 const engineOpeningRegex = /^\w+\s*\(/;
 const argumentTokenRegex = /'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`\\]|\\.|``)*`|[()[\],]/g;
-const enginesWithHiddenArgumentsRegex = /^(?:Replicated\w*|URL|File)$/;
+const enginesWithHiddenArgumentsRegex = /^(?:Replicated\w*|URL|File|S3)$/;
 const maxShownArguments = 2;
 
 export type EngineRepresentation = {

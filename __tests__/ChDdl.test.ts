@@ -201,6 +201,38 @@ describe('environment values', () => {
 		],
 		['URL host', "ENGINE = URL('https://api.prod/rates', 'CSV')", "ENGINE = URL('http://localhost:8080/rates', 'CSV')"],
 		[
+			'RabbitMQ connection',
+			"ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'rabbit:5672', rabbitmq_exchange_name = 'clicks', rabbitmq_username = 'reader', rabbitmq_password = 'a', rabbitmq_vhost = '/prod'",
+			"ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'localhost:5672', rabbitmq_exchange_name = 'clicks', rabbitmq_username = 'developer', rabbitmq_password = 'b', rabbitmq_vhost = '/'",
+		],
+		[
+			'RabbitMQ address',
+			"ENGINE = RabbitMQ SETTINGS rabbitmq_address = 'amqp://u:p@rabbit/vh'",
+			"ENGINE = RabbitMQ SETTINGS rabbitmq_address = 'amqp://localhost'",
+		],
+		[
+			'NATS connection',
+			"ENGINE = NATS SETTINGS nats_url = 'nats:4222', nats_subjects = 'clicks', nats_username = 'reader', nats_password = 'a', nats_queue_group = 'ch-prod'",
+			"ENGINE = NATS SETTINGS nats_url = 'localhost:4222', nats_subjects = 'clicks', nats_username = 'developer', nats_password = 'b', nats_queue_group = 'ch-dev'",
+		],
+		[
+			'NATS servers and credentials',
+			"ENGINE = NATS SETTINGS nats_server_list = 'n1:4222,n2:4222', nats_token = 'a', nats_credential_file = '/prod.creds'",
+			"ENGINE = NATS SETTINGS nats_server_list = 'localhost:4222', nats_token = 'b', nats_credential_file = '/dev.creds'",
+		],
+		[
+			'S3 host',
+			"ENGINE = S3('https://prod.s3.amazonaws.com/events/*.csv', 'CSV')",
+			"ENGINE = S3('http://localhost:9000/events/*.csv', 'CSV')",
+		],
+		[
+			'S3 host and keys',
+			"ENGINE = S3('https://prod.s3.amazonaws.com/x.csv', 'KEY1', '[HIDDEN]', 'CSV', 'gzip')",
+			"ENGINE = S3('https://dev.s3.amazonaws.com/x.csv', 'KEY2', '[HIDDEN]', 'CSV', 'gzip')",
+		],
+		['S3 secret', "ENGINE = S3('https://b/x.csv', 'KEY', 'a')", "ENGINE = S3('https://b/x.csv', 'KEY', 'b')"],
+		['S3 named collection', "ENGINE = S3(s3_prod, filename = 'x.csv')", "ENGINE = S3(s3_dev, filename = 'x.csv')"],
+		[
 			'ClickHouse source connection',
 			"SOURCE(CLICKHOUSE(HOST 'ch-prod' PORT 9000 DB 'prod' TABLE 't' USER 'reader'))",
 			"SOURCE(CLICKHOUSE(HOST 'localhost' PORT 9001 DB 'dev' TABLE 't' USER 'developer'))",
@@ -231,6 +263,47 @@ describe('environment values', () => {
 			"ENGINE = PostgreSQL('pg:5432', 'shop', 'clients', 'u', 'p')",
 		],
 		['URL path', "ENGINE = URL('https://api/rates', 'CSV')", "ENGINE = URL('https://api/prices', 'CSV')"],
+		[
+			'RabbitMQ exchange',
+			"ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'r:5672', rabbitmq_exchange_name = 'clicks'",
+			"ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'r:5672', rabbitmq_exchange_name = 'views'",
+		],
+		[
+			'NATS subject',
+			"ENGINE = NATS SETTINGS nats_url = 'n:4222', nats_subjects = 'clicks'",
+			"ENGINE = NATS SETTINGS nats_url = 'n:4222', nats_subjects = 'views'",
+		],
+		[
+			'S3 path',
+			"ENGINE = S3('https://b/clicks.csv', 'K', 'S', 'CSV')",
+			"ENGINE = S3('https://b/views.csv', 'K', 'S', 'CSV')",
+		],
+		['S3 format', "ENGINE = S3('https://b/x', 'CSV')", "ENGINE = S3('https://b/x', 'TSV')"],
+		[
+			'S3 format before a compression',
+			"ENGINE = S3('https://b/x', 'CSV', 'gzip')",
+			"ENGINE = S3('https://b/x', 'TSV', 'gzip')",
+		],
+		[
+			'S3 format after keys',
+			"ENGINE = S3('https://b/x', 'K', 'S', 'CSV')",
+			"ENGINE = S3('https://b/x', 'K', 'S', 'TSV')",
+		],
+		[
+			'S3 format after NOSIGN',
+			"ENGINE = S3('https://b/x', NOSIGN, 'CSV')",
+			"ENGINE = S3('https://b/x', NOSIGN, 'TSV')",
+		],
+		[
+			'S3 access without keys',
+			"ENGINE = S3('https://b/x', 'K', 'S', 'CSV')",
+			"ENGINE = S3('https://b/x', 'NOSIGN', 'CSV')",
+		],
+		[
+			'S3 file of a named collection',
+			"ENGINE = S3(creds, filename = 'x.csv')",
+			"ENGINE = S3(creds, filename = 'y.csv')",
+		],
 		[
 			'ClickHouse source table',
 			"SOURCE(CLICKHOUSE(DB 'prod' TABLE 'countries'))",
