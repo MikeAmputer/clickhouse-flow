@@ -382,6 +382,7 @@ function updateScope(scope: QueryScope, tokens: SourceToken[], index: number): v
 	if (word === 'SELECT') {
 		scope.selects = true;
 		scope.inFromList = false;
+		scope.expectsTable = false;
 	} else if (word === 'FROM' && scope.selects && !isFromOperand(tokens, index)) {
 		scope.inFromList = true;
 		scope.expectsTable = true;
@@ -392,6 +393,7 @@ function updateScope(scope: QueryScope, tokens: SourceToken[], index: number): v
 		scope.expectsTable = isTableJoin;
 	} else if (fromListEndWords.has(word)) {
 		scope.inFromList = false;
+		scope.expectsTable = false;
 	}
 }
 
