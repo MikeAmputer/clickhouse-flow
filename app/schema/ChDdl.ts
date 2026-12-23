@@ -25,8 +25,13 @@
  *   DEFINER = user SQL SECURITY DEFINER clause is dropped, since it is that view's default and is not always stored
  *   ENGINE = Distributed('cluster', ...)
  *   ENGINE = Kafka('brokers', 'topic', 'group', ...), SETTINGS kafka_broker_list, kafka_group_name of a table
+ *   ENGINE = RabbitMQ SETTINGS rabbitmq_host_port, rabbitmq_address, rabbitmq_username, rabbitmq_password, rabbitmq_vhost
+ *   ENGINE = NATS SETTINGS nats_url, nats_server_list, nats_username, nats_password, nats_token,
+ *     nats_credential_file, nats_queue_group
  *   ENGINE = PostgreSQL|MySQL('host:port', 'database', 'table', 'user', 'password', ...)
  *   ENGINE = URL('scheme://host:port/path', ...), except the path
+ *   ENGINE = S3('scheme://host:port/path'[, NOSIGN | 'key', 'secret'][, 'format'[, 'compression']], ...), only the scheme
+ *     and host, the key and the secret, and ENGINE = S3(named_collection, ...), only the name
  *   SOURCE(<type>(HOST ... PORT ... USER ... PASSWORD ...)), and DB for sources other than CLICKHOUSE
  *
  * With `ignoreReplication`, Replicated* and Shared* MergeTree engines are reduced to their base engine
@@ -88,7 +93,23 @@ const tablePositionWords: ReadonlySet<string> = new Set([
 	'EXISTS',
 	'AS',
 ]);
-const environmentSettings: ReadonlySet<string> = new Set(['kafka_broker_list', 'kafka_group_name']);
+const environmentSettings: ReadonlySet<string> = new Set([
+	'kafka_broker_list',
+	'kafka_group_name',
+	'rabbitmq_host_port',
+	'rabbitmq_address',
+	'rabbitmq_username',
+	'rabbitmq_password',
+	'rabbitmq_vhost',
+	'nats_url',
+	'nats_server_list',
+	'nats_username',
+	'nats_password',
+	'nats_token',
+	'nats_credential_file',
+	'nats_queue_group',
+]);
+const s3CompressionRegex = /^(?:auto|none|gzip|gz|deflate|brotli|br|xz|lzma|zstd|zst|lz4|bz2|snappy)$/i;
 const databasePlaceholder = '{compared_database}';
 const maskedValue: Token = { kind: 'symbol', value: '?' };
 
@@ -509,11 +530,9 @@ function normalizeCall(tokens: Token[], name: string, args: TokenRange[], option
 	} else if (maskEnvironment && (name === 'PostgreSQL' || name === 'MySQL')) {
 		[0, 1, 3, 4].forEach((position) => maskArgument(tokens, args[position]));
 	} else if (maskEnvironment && name === 'URL') {
-		const url: Token | undefined = singleToken(tokens, args[0]);
-
-		if (url?.kind === 'string') {
-			tokens[args[0].start] = { kind: 'string', value: url.value.replace(/^\w+:\/\/[^/]*/, '?') };
-		}
+		maskUrlHost(tokens, args[0]);
+	} else if (maskEnvironment && name === 'S3') {
+		maskS3Connection(tokens, args);
 	}
 }
 
@@ -662,6 +681,29 @@ function replacePathSegments(tokens: Token[], range: TokenRange | undefined, dat
 function maskArgument(tokens: Token[], range: TokenRange | undefined): void {
 	if (range && singleToken(tokens, range)) {
 		tokens[range.start] = maskedValue;
+	}
+}
+
+function maskUrlHost(tokens: Token[], range: TokenRange | undefined): void {
+	const url: Token | undefined = singleToken(tokens, range);
+
+	if (range && url?.kind === 'string') {
+		tokens[range.start] = { kind: 'string', value: url.value.replace(/^\w+:\/\/[^/]*/, '?') };
+	}
+}
+
+function maskS3Connection(tokens: Token[], args: TokenRange[]): void {
+	if (singleToken(tokens, args[0])?.kind === 'string') {
+		maskUrlHost(tokens, args[0]);
+	} else {
+		maskArgument(tokens, args[0]);
+	}
+
+	const isUnsigned: boolean = singleToken(tokens, args[1])?.value.toUpperCase() === 'NOSIGN';
+	const third: Token | undefined = singleToken(tokens, args[2]);
+
+	if (!isUnsigned && third?.kind === 'string' && !s3CompressionRegex.test(third.value)) {
+		[1, 2].forEach((position) => maskArgument(tokens, args[position]));
 	}
 }
 

@@ -55,6 +55,7 @@ describe('getEngineRepresentation', () => {
 		],
 		['URL', "URL('http://host:8123/ping', 'LineAsString')", ["'http://host:8123/ping'", "'LineAsString'"]],
 		['File', "File('CSV')", ["'CSV'"]],
+		['S3', "S3('https://bucket/events.csv', 'CSV')", ["'https://bucket/events.csv'", "'CSV'"]],
 	])('hides any %s arguments', (engine, engineFull, hiddenArguments) => {
 		expect(getEngineRepresentation(engine, engineFull, 'SHORTEN_LONG')).toEqual(
 			representation(engine, hiddenArguments),
