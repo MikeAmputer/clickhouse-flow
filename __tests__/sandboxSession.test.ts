@@ -23,6 +23,7 @@ const config: SandboxConfig = {
 	connectionSettings: { url: 'http://localhost:8123', username: 'u', password: 'p' },
 	database: 'box',
 	lifetimeMinutes: 2,
+	requestTimeoutSeconds: 30,
 	allowRealData: true,
 	maxRows: 1000,
 	replaceLogTables: true,
@@ -153,6 +154,18 @@ describe('ClickHouse settings', () => {
 		}));
 
 		expect(command.mock.calls[2][0].clickhouse_settings).toEqual({ flatten_nested: 0 });
+	});
+
+	test.each([
+		[30, '15000'],
+		[3600, '110000'],
+	])('report progress before a timeout of %i s', (requestTimeoutSeconds, interval) => {
+		new SandboxSession({ ...config, requestTimeoutSeconds });
+
+		expect(jest.mocked(createClient).mock.calls[0][1]).toEqual({
+			request_timeout: requestTimeoutSeconds * 1000,
+			clickhouse_settings: { send_progress_in_http_headers: 1, http_headers_progress_interval_ms: interval },
+		});
 	});
 });
 

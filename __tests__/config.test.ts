@@ -473,7 +473,7 @@ describe('sandbox config', () => {
 	});
 
 	test('is off by default', () => {
-		expect(loadSandbox(undefined)).toMatchObject({ enabled: false, lifetimeMinutes: 120 });
+		expect(loadSandbox(undefined)).toMatchObject({ enabled: false, lifetimeMinutes: 120, requestTimeoutSeconds: 30 });
 		expect(loadSandbox({ ...complete, enabled: undefined }).enabled).toBe(false);
 		expect(logged).not.toHaveBeenCalled();
 	});
@@ -482,6 +482,7 @@ describe('sandbox config', () => {
 		const section = {
 			...complete,
 			lifetimeMinutes: 5,
+			requestTimeoutSeconds: 60,
 			allowRealData: false,
 			maxRows: 50,
 			replaceLogTables: true,
@@ -501,6 +502,7 @@ describe('sandbox config', () => {
 			CHF_SANDBOX_DB_TLS_CERT_PATH: '/cert',
 			CHF_SANDBOX_DB_TLS_KEY_PATH: '/key',
 			CHF_SANDBOX_LIFETIME_MINUTES: '1.5',
+			CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS: '90',
 			CHF_SANDBOX_ALLOW_REAL_DATA: 'false',
 			CHF_SANDBOX_MAX_ROWS: '25',
 			CHF_SANDBOX_REPLACE_LOG_TABLES: 'true',
@@ -520,6 +522,7 @@ describe('sandbox config', () => {
 			},
 			database: 'env_db',
 			lifetimeMinutes: 1.5,
+			requestTimeoutSeconds: 90,
 			allowRealData: false,
 			maxRows: 25,
 			replaceLogTables: true,
@@ -546,6 +549,7 @@ describe('sandbox config', () => {
 		['a connection', { connectionSettings: 'http://h' }, 'connectionSettings.url is empty'],
 		['a database', { database: '' }, 'database is empty'],
 		['a positive lifetime', { lifetimeMinutes: 0 }, 'lifetimeMinutes is not a positive number'],
+		['a positive timeout', { requestTimeoutSeconds: 0 }, 'requestTimeoutSeconds is not a positive whole number'],
 		['a whole number of rows', { maxRows: 1.5 }, 'maxRows is not a positive whole number'],
 		['a yes or no about real data', { allowRealData: 'no' }, 'allowRealData is not true or false'],
 		['a yes or no', { replaceLogTables: 'no' }, 'replaceLogTables is not true or false'],
@@ -567,6 +571,7 @@ describe('sandbox config', () => {
 		expect(loadSandbox({ ...complete, connectionSettings: { ...complete.connectionSettings, tls } })).toEqual({
 			...complete,
 			lifetimeMinutes: 120,
+			requestTimeoutSeconds: 30,
 			allowRealData: true,
 			maxRows: 1000,
 			replaceLogTables: false,

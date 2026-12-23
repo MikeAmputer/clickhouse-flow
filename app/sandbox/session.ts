@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto';
 import { Readable } from 'stream';
-import { createClient, executeQuery, type ChClientOptions, type ClickHouseClient } from '@/app/db';
+import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
 import { quoteIdentifier, quoteTable, type QualifiedName } from './rewrite';
@@ -105,12 +105,7 @@ type TriggerRow = {
 	views: string[];
 };
 
-export const sandboxRequestTimeout: number = 24 * 60 * 60 * 1000;
-
-const clientOptions: ChClientOptions = {
-	request_timeout: sandboxRequestTimeout,
-	clickhouse_settings: { send_progress_in_http_headers: 1, http_headers_progress_interval_ms: '110000' },
-};
+const maxProgressInterval: number = 110 * 1000;
 const nullText = 'ᴺᵁᴸᴸ';
 const nullWordRegex = /^(?:null|ᴺᵁᴸᴸ)$/i;
 const escapes: Readonly<Record<string, string>> = { '\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r' };
@@ -147,9 +142,14 @@ export class SandboxSession {
 	private readonly client: ClickHouseClient;
 
 	constructor(private readonly config: SandboxConfig) {
+		const requestTimeout: number = config.requestTimeoutSeconds * 1000;
+
 		this.client = createClient(config.connectionSettings, {
-			...clientOptions,
-			clickhouse_settings: this.withConfigured(clientOptions.clickhouse_settings),
+			request_timeout: requestTimeout,
+			clickhouse_settings: this.withConfigured({
+				send_progress_in_http_headers: 1,
+				http_headers_progress_interval_ms: String(Math.min(requestTimeout / 2, maxProgressInterval)),
+			}),
 		});
 	}
 

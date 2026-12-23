@@ -64,6 +64,7 @@ export interface SandboxConfig {
 	connectionSettings: ChConnectionSettings;
 	database: string;
 	lifetimeMinutes: number;
+	requestTimeoutSeconds: number;
 	allowRealData: boolean;
 	maxRows: number;
 	replaceLogTables: boolean;
@@ -98,6 +99,7 @@ const defaultConfig: ConfigFile = {
 		connectionSettings: { url: '', username: '', password: '' },
 		database: '',
 		lifetimeMinutes: 120,
+		requestTimeoutSeconds: 30,
 		allowRealData: true,
 		maxRows: 1000,
 		replaceLogTables: false,
@@ -394,6 +396,8 @@ function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
 		connectionSettings,
 		database: ENV.CHF_SANDBOX_DB_NAME ?? section.database ?? defaults.database,
 		lifetimeMinutes: ENV.CHF_SANDBOX_LIFETIME_MINUTES ?? section.lifetimeMinutes ?? defaults.lifetimeMinutes,
+		requestTimeoutSeconds:
+			ENV.CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS ?? section.requestTimeoutSeconds ?? defaults.requestTimeoutSeconds,
 		allowRealData: ENV.CHF_SANDBOX_ALLOW_REAL_DATA ?? section.allowRealData ?? defaults.allowRealData,
 		maxRows: ENV.CHF_SANDBOX_MAX_ROWS ?? section.maxRows ?? defaults.maxRows,
 		replaceLogTables: ENV.CHF_SANDBOX_REPLACE_LOG_TABLES ?? section.replaceLogTables ?? defaults.replaceLogTables,
@@ -420,6 +424,7 @@ function findSandboxProblems({
 	connectionSettings,
 	database,
 	lifetimeMinutes,
+	requestTimeoutSeconds,
 	allowRealData,
 	maxRows,
 	replaceLogTables,
@@ -444,6 +449,10 @@ function findSandboxProblems({
 
 	if (typeof lifetimeMinutes !== 'number' || !(lifetimeMinutes > 0)) {
 		problems.push('lifetimeMinutes is not a positive number');
+	}
+
+	if (!Number.isInteger(requestTimeoutSeconds) || requestTimeoutSeconds < 1) {
+		problems.push('requestTimeoutSeconds is not a positive whole number');
 	}
 
 	if (!Number.isInteger(maxRows) || maxRows < 1) {

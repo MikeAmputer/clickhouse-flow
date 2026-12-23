@@ -12,7 +12,6 @@ import { canCopyRows, findSandboxObject, selectSandboxObjects, type SandboxSelec
 import {
 	describeSandboxError,
 	SandboxGoneError,
-	sandboxRequestTimeout,
 	SandboxSession,
 	type OpenedSandbox,
 	type SandboxInputRow,
@@ -133,7 +132,7 @@ export async function copySandboxRows(
 ): Promise<CopySandboxResult> {
 	const outcome = await runInSandbox(
 		`copy rows into the sandbox "${id}"`,
-		async (session, { allowRealData, maxRows }) => {
+		async (session, { allowRealData, maxRows, requestTimeoutSeconds }) => {
 			if (!allowRealData) {
 				throw new Error('Copying real rows is turned off in the ch-flow config.');
 			}
@@ -144,7 +143,7 @@ export async function copySandboxRows(
 				throw new Error(`The number of rows must be a whole number from 1 to ${maxRows.toLocaleString('en-US')}.`);
 			}
 
-			const client = createClient(connectionSettings, { request_timeout: sandboxRequestTimeout });
+			const client = createClient(connectionSettings, { request_timeout: requestTimeoutSeconds * 1000 });
 
 			try {
 				const problems: string[][] = await Promise.all(

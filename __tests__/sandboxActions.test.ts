@@ -64,6 +64,7 @@ const enable = (enabled: boolean, allowRealData: boolean = true): void => {
 			connectionSettings: { url: 'http://secret-host:8123', username: 'secret-user', password: 'secret-password' },
 			database: 'secret_db',
 			lifetimeMinutes: 120,
+			requestTimeoutSeconds: 30,
 			allowRealData,
 			maxRows: 1000,
 			replaceLogTables: true,
