@@ -342,9 +342,20 @@ export class SandboxSession {
 
 		const condition: string = `(_partition_id, _block_number, _block_offset) IN (${tuples.join(', ')})`;
 
-		await this.run(id, object.table, (name) => `DELETE FROM ${name} WHERE ${condition}`, {
-			max_query_size: String(condition.length + 10000),
-		});
+		const settings: ClickHouseSettings = { max_query_size: String(condition.length + 10000) };
+
+		try {
+			await this.run(id, object.table, (name) => `DELETE FROM ${name} WHERE ${condition}`, settings);
+		} catch (error) {
+			if (!isUnknownIdentifier(error)) {
+				throw error;
+			}
+
+			await this.run(id, object.table, (name) => `ALTER TABLE ${name} DELETE WHERE ${condition}`, {
+				...settings,
+				mutations_sync: '1',
+			});
+		}
 
 		return this.reloadDictionaries(id);
 	}
@@ -633,6 +644,10 @@ export class SandboxSession {
 
 function isViewFailure(error: unknown): boolean {
 	return error instanceof Error && error.message.includes('while pushing to view ');
+}
+
+function isUnknownIdentifier(error: unknown): boolean {
+	return error instanceof Error && 'type' in error && error.type === 'UNKNOWN_IDENTIFIER';
 }
 
 export function describeSandboxError(error: unknown): string {

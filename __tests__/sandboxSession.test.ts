@@ -590,6 +590,38 @@ describe('changes', () => {
 		]);
 	});
 
+	test('deletes with a mutation that waits when ClickHouse cannot analyze a computed column', async () => {
+		const table = stored('table', 'd.a');
+
+		respond({ objects: [marker, table] });
+		command.mockImplementation(async ({ query }: { query: string }): Promise<void> => {
+			if (query.startsWith('DELETE FROM')) {
+				throw Object.assign(new Error("Missing columns: 'item.quantity'"), { type: 'UNKNOWN_IDENTIFIER' });
+			}
+		});
+		await session().deleteRows(id, 'd.a', ['all/1/0']);
+
+		const [last] = command.mock.calls[command.mock.calls.length - 1];
+
+		expect(statements()).toHaveLength(2);
+		expect(last.query).toBe(
+			`ALTER TABLE \`box\`.\`${table.table}\` DELETE WHERE (_partition_id, _block_number, _block_offset) IN (('all', 1, 0))`,
+		);
+		expect(last.clickhouse_settings).toMatchObject({ mutations_sync: '1' });
+	});
+
+	test('reports any other error of a delete without trying again', async () => {
+		respond({ objects: [marker, stored('table', 'd.a')] });
+		command.mockImplementation(async ({ query }: { query: string }): Promise<void> => {
+			if (query.startsWith('DELETE FROM')) {
+				throw Object.assign(new Error('Not enough privileges'), { type: 'ACCESS_DENIED' });
+			}
+		});
+
+		await expect(session().deleteRows(id, 'd.a', ['all/1/0'])).rejects.toThrow('Not enough privileges');
+		expect(statements()).toHaveLength(1);
+	});
+
 	test.each(["x') OR 1 = 1 --/1/1", 'all/1', 'all/1/0)'])('refuses the row id %s', async (rowId) => {
 		respond({ objects: [marker, stored('table', 'd.a')] });
 
