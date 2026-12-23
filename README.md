@@ -9,6 +9,15 @@ Web service for visualizing ClickHouse data flows. It helps developers understan
 
 It is especially useful in local and dev environments, where the schema changes often and you want to see what a new materialized view or migration did. With secure connections and database comparison, it works for staging and production too.
 
+> [!NOTE]
+> This is an unofficial tool and is not affiliated with or endorsed by ClickHouse Inc.
+> 
+> "ClickHouse" is a registered trademark of ClickHouse Inc. — [clickhouse.com](https://clickhouse.com/)
+
+<p align="center">
+  <img src="docs/screenshots/data-flow.png" alt="Data flow graph of a demo shop database" width="75%"/>
+</p>
+
 - **Data flow graph.** Trace where the data of a table comes from and what depends on it as a directed acyclic graph (DAG), including joins, dictionaries and `Distributed` tables.
 - **Database comparison.** See added, removed and changed tables, columns and dependencies between two databases, such as dev and prod, with a side-by-side diff of each definition. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison)
 - **Sandbox.** Run test data through an empty copy of a data flow and see what every view does to it. Type, paste, generate or copy rows. Off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Sandbox)
@@ -20,14 +29,46 @@ It is especially useful in local and dev environments, where the schema changes 
 - **Secure connections.** Connect over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. Optional. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections)
 - **Export.** Save the whole graph or the selected tables as `PDF` or `SVG`.
 
+**Compare two databases**
+
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/57b19456-3363-4c41-8306-2bf2ecc1e66f" alt="Example flow" width="75%"/>
+  <img src="docs/screenshots/comparison.png" alt="Two databases compared in one graph, with added, removed and changed tables marked" width="75%"/>
 </p>
 
-> [!NOTE]
-> This is an unofficial tool and is not affiliated with or endorsed by ClickHouse Inc.
-> 
-> "ClickHouse" is a registered trademark of ClickHouse Inc. — [clickhouse.com](https://clickhouse.com/)
+**Try test data in the sandbox**
+
+<p align="center">
+  <img src="docs/screenshots/sandbox.png" alt="Sandbox with test rows in the orders table below its data flow" width="75%"/>
+</p>
+
+<details>
+<summary><b>More screenshots</b></summary>
+
+**Side-by-side diff of a definition**
+
+<p align="center">
+  <img src="docs/screenshots/comparison-diff.png" alt="Diff of a materialized view between two databases" width="75%"/>
+</p>
+
+**Search**
+
+<p align="center">
+  <img src="docs/screenshots/search.png" alt="Search with matching tables and columns highlighted" width="75%"/>
+</p>
+
+**Nested and Enum columns, and the query of a view**
+
+<p align="center">
+  <img src="docs/screenshots/nested-and-enum.png" alt="Expanded Nested and Enum columns next to the query of a materialized view" width="75%"/>
+</p>
+
+**Table stats**
+
+<p align="center">
+  <img src="docs/screenshots/table-stats.png" alt="Stats of a table and of a refreshable materialized view" width="75%"/>
+</p>
+
+</details>
 
 ## Actions
 
