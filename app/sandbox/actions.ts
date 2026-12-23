@@ -5,7 +5,7 @@ import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { getColumns } from '@/app/db/columns';
 import { getTables } from '@/app/db/tables';
 import { ChModel } from '@/app/schema/ChModel';
-import { quoteTable, type QualifiedName } from './rewrite';
+import type { QualifiedName } from './rewrite';
 import { isSandboxId } from './names';
 import { planSandbox } from './plan';
 import { canCopyRows, findSandboxObject, selectSandboxObjects, type SandboxSelection } from './selection';
@@ -126,12 +126,11 @@ export async function pasteSandboxRows(
 export async function copySandboxRows(
 	configName: string,
 	id: string,
-	tables: string[],
+	table: string,
 	limit: number,
-	reportsPartialCopies: boolean,
 ): Promise<CopySandboxResult> {
 	const outcome = await runInSandbox(
-		`copy rows into the sandbox "${id}"`,
+		`copy rows of "${table}" into the sandbox "${id}"`,
 		async (session, { allowRealData, maxRows, requestTimeoutSeconds }) => {
 			if (!allowRealData) {
 				throw new Error('Copying real rows is turned off in the ch-flow config.');
@@ -146,18 +145,14 @@ export async function copySandboxRows(
 			const client = createClient(connectionSettings, { request_timeout: requestTimeoutSeconds * 1000 });
 
 			try {
-				const problems: string[][] = await Promise.all(
-					tables.map((table) => copyRows(session, id, { client, table, targetDatabases, limit, reportsPartialCopies })),
-				);
-
-				return problems.flat();
+				return await copyRows(session, id, { client, table, targetDatabases, limit });
 			} finally {
 				await client.close();
 			}
 		},
 	);
 
-	return outcome.ok ? { ok: true, problems: Array.from(new Set(outcome.value)) } : outcome;
+	return outcome.ok ? { ok: true, problems: outcome.value } : outcome;
 }
 
 export async function deleteSandboxRows(
@@ -189,11 +184,10 @@ type CopyRequest = {
 	table: string;
 	targetDatabases: readonly string[];
 	limit: number;
-	reportsPartialCopies: boolean;
 };
 
 async function copyRows(session: SandboxSession, id: string, request: CopyRequest): Promise<string[]> {
-	const { client, table, targetDatabases, limit, reportsPartialCopies } = request;
+	const { client, table, targetDatabases, limit } = request;
 	const database: string | undefined = targetDatabases.find((name) => table.startsWith(`${name}.`));
 
 	try {
@@ -208,17 +202,10 @@ async function copyRows(session: SandboxSession, id: string, request: CopyReques
 			throw new Error(`Reading a ${engine} table would consume its messages.`);
 		}
 
-		const isPartial: boolean = reportsPartialCopies && (await hasMoreRows(client, source, limit));
 		const { viewFailure, reloadFailures } = await session.copyRows(id, table, { client, table: source, engine, limit });
 		const problems: string[] = viewFailure
 			? [`${table} has the copied rows, but no view processed them. ${viewFailure}`]
 			: [];
-
-		if (isPartial) {
-			problems.push(
-				`${table} was copied only in part (row limit: ${limit.toLocaleString('en-US')}). Some joins may find no match.`,
-			);
-		}
 
 		return [...problems, ...reloadFailures];
 	} catch (error) {
@@ -230,15 +217,6 @@ async function copyRows(session: SandboxSession, id: string, request: CopyReques
 
 		return [`${table} was not copied. ${describeSandboxError(error)}`];
 	}
-}
-
-async function hasMoreRows(client: ClickHouseClient, source: QualifiedName, count: number): Promise<boolean> {
-	const [{ found }] = await executeQuery<{ found: number | string }>(
-		client,
-		`SELECT count() AS found FROM (SELECT 1 FROM ${quoteTable(source)} LIMIT ${count + 1})`,
-	);
-
-	return Number(found) > count;
 }
 
 function findDatabaseConfig(configName: string): DatabaseConfig {

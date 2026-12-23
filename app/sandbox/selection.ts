@@ -97,26 +97,6 @@ export function findDownstream(selection: SandboxSelection, start: string): stri
 	return Array.from(found);
 }
 
-export function findLookups(selection: SandboxSelection, lineage: readonly string[]): string[] {
-	return lineage.filter((name) => {
-		const role: SandboxRole | undefined = selection.roles.get(name);
-		const isFilled: boolean = selection.links.some((link) => link.target === name && selection.roles.has(link.source));
-
-		if (role === 'dictionary') {
-			return !isFilled;
-		}
-
-		const outgoing: SandboxLink[] = selection.links.filter((link) => link.source === name);
-
-		return (
-			(role === 'table' || role === 'stand-in') &&
-			outgoing.length > 0 &&
-			outgoing.every((link) => link.isJoin || selection.roles.get(link.target) === 'dictionary') &&
-			!isFilled
-		);
-	});
-}
-
 export function storesRows(engine: string): boolean {
 	return storingEngineRegex.test(engine);
 }

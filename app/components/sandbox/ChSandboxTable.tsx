@@ -27,7 +27,6 @@ import {
 import {
 	canCopyRows,
 	findDownstream,
-	findLookups,
 	isViewRole,
 	type SandboxRole,
 	type SandboxSelection,
@@ -90,7 +89,7 @@ type LoadedTable = {
 	version: number;
 };
 
-type OpenDialog = 'paste' | 'generate' | 'copy' | 'copy-lookups';
+type OpenDialog = 'paste' | 'generate' | 'copy';
 
 const generatedCount: number = 20;
 const copiedCount: number = 100;
@@ -374,17 +373,15 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		}
 	};
 
-	const copyRows = async (tables: string[], count: number, reportsPartialCopies: boolean): Promise<void> => {
+	const copyRows = async (count: number): Promise<void> => {
 		closeDialog();
 
-		const result = await run(() => copySandboxRows(configName, id, tables, count, reportsPartialCopies));
+		const result = await run(() => copySandboxRows(configName, id, table, count));
 
 		if (result && result.problems.length > 0) {
 			onMessage({ severity: 'warning', paragraphs: result.problems });
 		}
 	};
-
-	const lookups: string[] = findLookups(selection, selection.lineages.get(table) ?? []);
 
 	const copyChoices: PanelChoice[] = [
 		{
@@ -394,15 +391,6 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 				? 'Copy rows from the real table into this sandbox copy'
 				: `Reading a ${engine} table consumes its messages, so its rows cannot be copied`,
 			run: () => setDialog('copy'),
-		},
-		{
-			label: 'Fill lookup tables…',
-			disabled: lookups.length === 0,
-			hint:
-				lookups.length === 0
-					? 'This lineage has no tables or dictionaries that views only look up'
-					: 'Copy real rows into the tables and dictionaries that views only look up, so that your rows find something to join',
-			run: () => setDialog('copy-lookups'),
 		},
 	];
 
@@ -611,19 +599,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 					initialCount={Math.min(copiedCount, maxRows)}
 					maxCount={maxRows}
 					onClose={closeDialog}
-					onConfirm={(count) => copyRows([table], count, false)}
-				/>
-			)}
-
-			{dialog === 'copy-lookups' && (
-				<RowCountDialog
-					title="Fill lookup tables with real rows"
-					description={`These tables and dictionaries are only looked up by views: ${lookups.join(', ')}.`}
-					confirmLabel="Copy"
-					initialCount={maxRows}
-					maxCount={maxRows}
-					onClose={closeDialog}
-					onConfirm={(count) => copyRows(lookups, count, true)}
+					onConfirm={copyRows}
 				/>
 			)}
 		</div>

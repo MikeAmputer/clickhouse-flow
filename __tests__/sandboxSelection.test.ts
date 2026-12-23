@@ -3,7 +3,6 @@ import type { ChTable } from '../app/db/tables';
 import {
 	canCopyRows,
 	findDownstream,
-	findLookups,
 	findSandboxObject,
 	listSandboxTables,
 	selectSandboxObjects,
@@ -139,7 +138,6 @@ describe('1. every local object of a lineage is copied', () => {
 
 		expect(roleOf(selection, 'dict_table')).toBe('table');
 		expect(selection.redirects.has('d.dict_table')).toBe(false);
-		expect(findLookups(selection, selection.lineages.get('d.v') as string[])).toEqual(['d.dict']);
 	});
 
 	test('a lineage without views', () => {
@@ -371,27 +369,6 @@ describe('lineages', () => {
 
 		expect(findDownstream(selection, 'd.a').sort()).toEqual(['d.a', 'd.ab', 'd.b', 'd.bc', 'd.c']);
 		expect(findDownstream(selection, 'd.lookup')).toEqual(['d.lookup']);
-	});
-
-	test('lookups are the tables that are only joined, and dictionaries without a source in the sandbox', () => {
-		const selection = select(
-			...objects,
-			dictionary('dict', "FILE(PATH 'x' FORMAT 'CSV')"),
-			view('vd', "SELECT dictGet('d.dict', 'id', id) AS id FROM d.c "),
-		);
-
-		expect(findLookups(selection, selection.lineages.get('d.a') as string[]).sort()).toEqual(['d.dict', 'd.lookup']);
-	});
-
-	test('the table that a dictionary loads from is the lookup, not the dictionary', () => {
-		const selection = select(
-			...objects,
-			table('feed'),
-			dictionary('dict', "CLICKHOUSE(DB 'd' TABLE 'feed')"),
-			view('vd', "SELECT dictGet('d.dict', 'id', id) AS id FROM d.c "),
-		);
-
-		expect(findLookups(selection, selection.lineages.get('d.a') as string[]).sort()).toEqual(['d.feed', 'd.lookup']);
 	});
 
 	test('a cycle of Distributed tables does not hang', () => {
