@@ -64,7 +64,9 @@ const rowNumberWidth: number = 76;
 const selectedColor = '#d6e6f7';
 const draftColor = '#fff7d6';
 const selectedDraftColor = '#e3e6c8';
-const borderStyle = '1px solid #e0e0e0';
+const borderColor = '#e0e0e0';
+const borderStyle = `1px solid ${borderColor}`;
+const lineAboveRow = `0 -1px ${borderColor}`;
 
 const cellStyle: CSSProperties = {
 	height: rowHeight,
@@ -82,6 +84,7 @@ const rowHeaderStyle: CSSProperties = {
 	left: 0,
 	zIndex: 1,
 	backgroundColor: '#f5f5f5',
+	boxShadow: lineAboveRow,
 	color: '#777',
 	fontWeight: 400,
 	textAlign: 'right',
@@ -141,6 +144,7 @@ const detailHeaderStyle: CSSProperties = {
 	left: 0,
 	zIndex: 1,
 	backgroundColor: '#f5f5f5',
+	boxShadow: lineAboveRow,
 };
 
 const fullTextStyle: CSSProperties = {

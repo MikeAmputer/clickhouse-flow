@@ -443,11 +443,24 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 							onClick={() => onDraftsChange([])}
 						/>
 						<PanelSeparator />
+					</>
+				)}
+
+				<PanelButton
+					label="Copy"
+					icon={CopyAllIcon}
+					disabled={isLocked || isCopying || !data || data.hint !== null}
+					hint={`Copy the whole table (up to ${countRows(maxRows)}), except computed columns, as\n${transferFormat}`}
+					onClick={copy}
+				/>
+
+				{isEditable && (
+					<>
 						<PanelButton
 							label="Paste"
 							icon={ContentPasteIcon}
 							disabled={isBusy}
-							hint={`Insert rows from the clipboard, given as ${transferFormat}. Ctrl+V in the table does the same.`}
+							hint={`Insert rows from the clipboard, given as\n${transferFormat} (Ctrl+V)`}
 							onClick={pasteFromClipboard}
 						/>
 						<PanelButton
@@ -461,20 +474,12 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 							label="Copy from real"
 							icon={DownloadIcon}
 							disabled={isBusy || !allowsRealData}
-							hint={allowsRealData ? undefined : 'Copying real rows is turned off in the ch-flow config.'}
+							hint={allowsRealData ? undefined : 'Copying real rows is turned off in the ch-flow config'}
 							choices={copyChoices}
 						/>
 						<PanelSeparator />
 					</>
 				)}
-
-				<PanelButton
-					label="Copy"
-					icon={CopyAllIcon}
-					disabled={isLocked || isCopying || !data || data.hint !== null}
-					hint={`Copy up to ${countRows(maxRows)} as ${transferFormat}, in no guaranteed order. Computed columns (MATERIALIZED, ALIAS, EPHEMERAL) and AggregateFunction columns are not copied.`}
-					onClick={copy}
-				/>
 
 				{data?.canMerge && (
 					<PanelButton
@@ -482,7 +487,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 						icon={CallMergeIcon}
 						disabled={isBusy}
 						isPressed={isMerged}
-						hint="Show the rows as they will be after ClickHouse merges them (FINAL)"
+						hint="Show the rows as they will be after ClickHouse merges them using FINAL"
 						onClick={() => setMerged(!isMerged)}
 					/>
 				)}
@@ -600,9 +605,14 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 	);
 };
 
-function describeDelete(cannotIdentify: boolean, isMerged: boolean, engine: string, hasProjections: boolean): string {
+function describeDelete(
+	cannotIdentify: boolean,
+	isMerged: boolean,
+	engine: string,
+	hasProjections: boolean,
+): string | undefined {
 	if (!cannotIdentify) {
-		return deleteNote;
+		return undefined;
 	}
 
 	if (isMerged) {

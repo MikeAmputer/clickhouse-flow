@@ -5,6 +5,8 @@ import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
 
 export const dialogButtonStyle: CSSProperties = { textTransform: 'none' };
 
+const hintSlotProps = { tooltip: { sx: { maxWidth: 400, whiteSpace: 'pre-line' } } } as const;
+
 export type PanelButtonProps = {
 	label: string;
 	icon: SvgIconComponent;
@@ -20,7 +22,7 @@ export const PanelButton: React.FC<PanelButtonProps> = (props) => {
 	const Icon: SvgIconComponent = props.icon;
 
 	return (
-		<Tooltip title={props.hint ?? ''} disableInteractive>
+		<Tooltip title={props.hint ?? ''} disableInteractive slotProps={hintSlotProps}>
 			<span>
 				<Button
 					size="small"
@@ -36,6 +38,7 @@ export const PanelButton: React.FC<PanelButtonProps> = (props) => {
 						height: 26,
 						padding: '0 8px',
 						fontSize: 13,
+						lineHeight: '26px',
 						textTransform: 'none',
 						backgroundColor: props.isPressed ? 'rgba(25, 118, 210, 0.12)' : undefined,
 						'& .MuiButton-startIcon': { marginRight: '4px', marginLeft: 0 },
@@ -43,7 +46,7 @@ export const PanelButton: React.FC<PanelButtonProps> = (props) => {
 						'& .MuiButton-startIcon .MuiSvgIcon-root': { fontSize: 16 },
 					}}
 				>
-					{props.label}
+					<span style={{ position: 'relative', top: 1 }}>{props.label}</span>
 				</Button>
 			</span>
 		</Tooltip>
@@ -106,7 +109,14 @@ export const PanelMenu: React.FC<PanelMenuProps> = ({ label, icon, disabled, hin
 					);
 
 					return choice.hint ? (
-						<Tooltip key={choice.label} title={choice.hint} placement="right" describeChild disableInteractive>
+						<Tooltip
+							key={choice.label}
+							title={choice.hint}
+							placement="right"
+							describeChild
+							disableInteractive
+							slotProps={hintSlotProps}
+						>
 							{item}
 						</Tooltip>
 					) : (
