@@ -135,6 +135,70 @@ describe('renameTables', () => {
 		expect(rename(sql, []).tableFunctions).toEqual(['url']);
 	});
 
+	test.each([
+		['a function', 'SELECT a FROM (SELECT toYear(d) AS a FROM shop.t)', ['shop.t']],
+		['a qualified column', 'SELECT a FROM (SELECT x.d AS a FROM shop.t AS x)', ['shop.t']],
+		['an expression in parentheses', 'SELECT a FROM (SELECT (toYear(d), x.e) AS a FROM shop.t AS x)', ['shop.t']],
+		['a function after DISTINCT', 'SELECT a FROM (SELECT DISTINCT toYear(d) AS a FROM shop.t)', ['shop.t']],
+		['a function after WITH', 'SELECT y FROM (WITH toYear(d) AS y, x.e AS e SELECT y FROM shop.t AS x)', ['shop.t']],
+		[
+			'a subquery after WITH',
+			'SELECT y FROM (WITH (SELECT max(d) FROM shop.t) AS y SELECT toYear(y) FROM shop.u)',
+			['shop.t', 'shop.u'],
+		],
+		[
+			'functions of a union',
+			'SELECT a FROM (SELECT toYear(d) AS a FROM shop.t UNION ALL SELECT toMonth(x.d) AS a FROM shop.u AS x)',
+			['shop.t', 'shop.u'],
+		],
+		[
+			'functions of a union in parentheses',
+			'SELECT a FROM ((SELECT toYear(d) AS a FROM shop.t) UNION ALL (SELECT toMonth(d) AS a FROM shop.u))',
+			['shop.t', 'shop.u'],
+		],
+		[
+			'functions in a comma list',
+			'SELECT 1 FROM shop.t AS t, (SELECT toYear(x.d) AS a FROM shop.u AS x) AS q, shop.v AS v',
+			['shop.t', 'shop.u', 'shop.v'],
+		],
+		[
+			'a function in a join',
+			'SELECT 1 FROM shop.t AS t LEFT JOIN (SELECT toYear(d) AS a FROM shop.u) AS q ON q.a = t.a',
+			['shop.t', 'shop.u'],
+		],
+	])('does not take %s in a subquery for a table', (_, sql, expected) => {
+		const { references, tableFunctions } = rename(sql, []);
+
+		expect(references).toEqual(expected);
+		expect(tableFunctions).toEqual([]);
+	});
+
+	test.each([
+		['a subquery', 'SELECT a FROM (SELECT toYear(d) AS a FROM url(x))'],
+		['a subquery with WITH', 'SELECT a FROM (WITH toYear(d) AS a SELECT a FROM url(x))'],
+		[
+			'a common table expression of a subquery',
+			'SELECT a FROM (WITH q AS (SELECT toYear(d) AS a FROM url(x)) SELECT a FROM q)',
+		],
+		['a union', 'SELECT a FROM (SELECT toYear(d) AS a FROM shop.t UNION ALL SELECT toYear(d) AS a FROM url(x))'],
+		['a comma list of a subquery', 'SELECT a FROM (SELECT toYear(d) AS a FROM shop.t AS t, url(x) AS u)'],
+		['a comma list after a subquery', 'SELECT a FROM (SELECT toYear(d) AS a FROM shop.t) AS q, url(x) AS u'],
+		['a join of a subquery', 'SELECT a FROM (SELECT toYear(d) AS a FROM shop.t AS t CROSS JOIN url(x) AS u)'],
+		['a nested subquery', 'SELECT a FROM (SELECT toYear(d) AS a FROM (SELECT toDate(e) AS d FROM url(x)))'],
+	])('reports a table function in %s', (_, sql) => {
+		expect(rename(sql, []).tableFunctions).toEqual(['url']);
+	});
+
+	test('renames tables of a subquery that starts with a function or a qualified column', () => {
+		const sql =
+			'SELECT a FROM (SELECT toYear(d) AS a FROM shop.t UNION ALL SELECT shop.u.d AS a FROM shop.u) AS q, shop.v AS v';
+
+		expect(sqlOf(sql, ['shop.t', 'shop.u', 'shop.v'])).toBe(
+			'SELECT a FROM (SELECT toYear(d) AS a FROM `box`.`copy_shop:t` AS `t` ' +
+				'UNION ALL SELECT `u`.d AS a FROM `box`.`copy_shop:u` AS `u`) AS q, `box`.`copy_shop:v` AS v',
+		);
+	});
+
 	test('leaves unknown tables as they are', () => {
 		const { sql, references } = rename('SELECT 1 FROM crm.b AS b', ['shop.a']);
 
