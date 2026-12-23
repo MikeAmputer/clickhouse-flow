@@ -6,6 +6,7 @@ type JsonObject = Record<string, unknown>;
 
 const numericTypeRegex = /^(?:U?Int\d+|B?Float\d+|Decimal\d*|Interval\w+)$/;
 const textTypeRegex = /^(?:String|FixedString|Enum\d*|Variant|Dynamic)$/;
+const shortTypeRegex = /^(?:Date|Time|UUID$|IPv[46]$)/;
 const containerTypes: ReadonlySet<string> = new Set(['Array', 'Map', 'Tuple']);
 const isoDateRegex = /^\d{4}-\d{2}-\d{2}(?=[T ]\d)/;
 const untypedNames: ReadonlySet<string> = new Set(['Variant', 'Dynamic']);
@@ -103,4 +104,10 @@ function toScalar(value: unknown, { name }: ParsedType): string {
 
 export function isWrittenBare(name: string): boolean {
 	return numericTypeRegex.test(name) || name === 'Bool';
+}
+
+export function canBeLong(type: string): boolean {
+	const { name } = parseType(type);
+
+	return !isWrittenBare(name) && !shortTypeRegex.test(name);
 }

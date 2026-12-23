@@ -39,12 +39,34 @@ export function splitTransferText(text: string): TransferLines {
 	return header.length < headerLength ? { ok: false, error: describeFormat() } : { ok: true, header, rows };
 }
 
+export function isTransferText(text: string): boolean {
+	const [names, types] = text
+		.split('\n')
+		.filter((line) => line.trim() !== '')
+		.slice(0, headerLength)
+		.map(parseHeaderLine);
+
+	return Boolean(names && types && names.length === types.length);
+}
+
 export function composeTransferText(header: readonly string[], rows: readonly string[]): string {
 	return [...header, ...rows].map((line) => `${line}\n`).join('');
 }
 
 function describeFormat(): string {
 	return `Rows are pasted as ${transferFormat}: a line with column names, a line with types, then one row per line.`;
+}
+
+function parseHeaderLine(line: string): string[] | null {
+	try {
+		const header: unknown = JSON.parse(line);
+
+		return Array.isArray(header) && header.length > 0 && header.every((item) => typeof item === 'string')
+			? header
+			: null;
+	} catch {
+		return null;
+	}
 }
 
 function isArrayLine(line: string): boolean {

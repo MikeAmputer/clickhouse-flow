@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useRef, useState, type CSSProperties } from 'react';
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
+import OpenInFullIcon from '@mui/icons-material/OpenInFull';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
 import type { SandboxCell } from '../../sandbox/session';
 import { parseType } from '../../sandbox/columnTypes';
-import { isNullWord } from '../../sandbox/cellText';
+import { canBeLong, isNullWord } from '../../sandbox/cellText';
 import {
 	composeBlankValue,
 	describeShape,
@@ -17,7 +18,10 @@ import {
 	type ValueField,
 	type ValueShape,
 } from '../../sandbox/cellValues';
+import { hasLineBreaks, normalizeLineBreaks, showLineBreaks } from '../../sandbox/lineBreaks';
+import { isTransferText } from '../../sandbox/transfer';
 import ChSandboxResizeHandle from './ChSandboxResizeHandle';
+import ChSandboxTextBox from './ChSandboxTextBox';
 
 export type FieldWidths = {
 	widths: Readonly<Record<string, number | undefined>>;
@@ -87,7 +91,7 @@ const smallButtonStyle: CSSProperties = {
 
 const readOnlyButtonClass = 'disabled:pointer-events-none disabled:opacity-50';
 
-const emptyButtonStyle: CSSProperties = {
+const inputButtonStyle: CSSProperties = {
 	position: 'absolute',
 	top: 0,
 	bottom: 0,
@@ -98,13 +102,24 @@ const emptyButtonStyle: CSSProperties = {
 	cursor: 'pointer',
 };
 
+const expandSpace: number = 20;
+const switchSpace: number = 16;
+
+type OpenTextBox = {
+	anchor: DOMRect;
+	text: string;
+	caret: number;
+};
+
 export type TextInputProps = {
 	label: string;
+	type: string;
 	text: string;
 	value: SandboxCell | undefined;
 	emptyValues: readonly EmptyValue[];
 	size?: number;
 	autoFocus?: boolean;
+	acceptsRows?: boolean;
 	style: CSSProperties;
 	onTextChange: (text: string) => void;
 	onEmptyChange: (value: SandboxCell | undefined) => void;
@@ -114,37 +129,101 @@ export type TextInputProps = {
 
 export const TextInput: React.FC<TextInputProps> = ({
 	label,
+	type,
 	text,
 	value,
 	emptyValues,
+	acceptsRows = false,
+	style,
 	onTextChange,
 	onEmptyChange,
 	...others
 }) => {
 	const isReadOnly: boolean = useContext(ReadOnlyContext);
 	const input = useRef<HTMLInputElement>(null);
+	const [textBox, setTextBox] = useState<OpenTextBox | null>(null);
+	const canExpand: boolean = canBeLong(type);
+	const isMultiline: boolean = hasLineBreaks(text);
 	const position: number = Math.max(
 		0,
 		emptyValues.findIndex((empty) => empty.value === value),
 	);
 	const next: EmptyValue | undefined = emptyValues[(position + 1) % emptyValues.length];
 	const placeholder: string | undefined = value === '' ? 'empty' : value ? undefined : emptyValues[position]?.text;
+	const canSwitch: boolean = text === '' && emptyValues.length > 1;
+
+	const openTextBox = (inserted = ''): void => {
+		const element = input.current as HTMLInputElement;
+		const shown: string = normalizeLineBreaks(text);
+		const added: string = normalizeLineBreaks(inserted);
+		const end: number = element.selectionEnd ?? shown.length;
+		const start: number = added === '' ? end : (element.selectionStart ?? end);
+
+		element.focus();
+		setTextBox({
+			anchor: element.getBoundingClientRect(),
+			text: shown.slice(0, start) + added + shown.slice(end),
+			caret: start + added.length,
+		});
+	};
+
+	const onKeyDown = (event: React.KeyboardEvent): void => {
+		const { key, altKey } = event;
+		const hasModifier: boolean = altKey || event.ctrlKey || event.metaKey;
+		const isTyped: boolean = key.length === 1 && !isReadOnly;
+		const isEdit: boolean = isTyped || key === 'Enter' || key === 'Backspace' || key === 'Delete';
+
+		if ((altKey && key === 'Enter') || (isMultiline && !hasModifier && isEdit)) {
+			event.preventDefault();
+			openTextBox(isTyped ? key : '');
+		}
+	};
+
+	const onPaste = (event: React.ClipboardEvent): void => {
+		const pasted: string = event.clipboardData.getData('text/plain');
+		const needsTextBox: boolean = isMultiline || hasLineBreaks(pasted.trim());
+
+		if (isReadOnly || !needsTextBox || (acceptsRows && isTransferText(pasted))) {
+			return;
+		}
+
+		event.preventDefault();
+		event.stopPropagation();
+		openTextBox(pasted);
+	};
 
 	return (
-		<div style={{ position: 'relative', height: '100%' }}>
+		<div className="group" style={{ position: 'relative', height: '100%' }}>
 			<input
 				{...others}
 				ref={input}
 				aria-label={label}
-				value={text}
-				readOnly={isReadOnly}
+				value={showLineBreaks(text)}
+				readOnly={isReadOnly || isMultiline}
 				placeholder={placeholder}
 				onChange={(event) => onTextChange(event.target.value)}
+				onClick={isMultiline ? () => openTextBox() : undefined}
+				onKeyDown={onKeyDown}
+				onPaste={onPaste}
 				spellCheck={false}
 				autoComplete="off"
 				className="placeholder:text-[#9e9e9e] placeholder:italic placeholder:opacity-100"
+				style={canExpand ? { ...style, paddingRight: expandSpace } : style}
 			/>
-			{text === '' && emptyValues.length > 1 && (
+			{canExpand && (
+				<button
+					type="button"
+					tabIndex={-1}
+					aria-label={`Open ${label} in a text box`}
+					title="Open in a text box (Alt+Enter)"
+					onClick={() => openTextBox()}
+					className="invisible group-focus-within:visible group-hover:visible"
+					style={canSwitch ? { ...inputButtonStyle, right: switchSpace } : inputButtonStyle}
+				>
+					<OpenInFullIcon sx={{ fontSize: 12 }} />
+				</button>
+			)}
+			{canSwitch && (
 				<button
 					type="button"
 					aria-label={`Switch ${label} to ${next.text}`}
@@ -155,10 +234,21 @@ export const TextInput: React.FC<TextInputProps> = ({
 						input.current?.focus();
 					}}
 					className={readOnlyButtonClass}
-					style={emptyButtonStyle}
+					style={inputButtonStyle}
 				>
 					<UnfoldMoreIcon sx={{ fontSize: 14 }} />
 				</button>
+			)}
+			{textBox && (
+				<ChSandboxTextBox
+					label={label}
+					text={text}
+					initialText={textBox.text}
+					initialCaret={textBox.caret}
+					anchor={textBox.anchor}
+					onChange={isReadOnly ? null : onTextChange}
+					onClose={() => setTextBox(null)}
+				/>
 			)}
 		</div>
 	);
@@ -259,6 +349,7 @@ const ValueInput: React.FC<ValueInputProps> = ({ label, type, value, autoFocus, 
 	return (
 		<TextInput
 			label={label}
+			type={type}
 			text={shown}
 			value={value}
 			emptyValues={listEmptyValues(type, null)}

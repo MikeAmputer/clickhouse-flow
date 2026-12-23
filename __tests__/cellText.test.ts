@@ -1,4 +1,4 @@
-import { isNullWord, toCell } from '../app/sandbox/cellText';
+import { canBeLong, isNullWord, toCell } from '../app/sandbox/cellText';
 
 describe('the word NULL', () => {
 	test.each(['String', 'Nullable(String)', "LowCardinality(Nullable(Enum8('NULL' = 1)))", 'Dynamic'])(
@@ -33,5 +33,18 @@ describe('toCell', () => {
 		[undefined, 'String', null],
 	])('%j as %s', (value, type, expected) => {
 		expect(toCell(value, type)).toBe(expected);
+	});
+});
+
+describe('canBeLong', () => {
+	test.each([
+		['LowCardinality(Nullable(String))', true],
+		['Array(UInt8)', true],
+		['JSON', true],
+		['Decimal(10, 2)', false],
+		["Nullable(DateTime64(3, 'UTC'))", false],
+		['IPv6', false],
+	])('%s: %s', (type, expected) => {
+		expect(canBeLong(type)).toBe(expected);
 	});
 });

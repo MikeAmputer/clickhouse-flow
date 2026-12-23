@@ -3,10 +3,13 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import type { SandboxCell, SandboxColumn, SandboxInputRow } from '../../sandbox/session';
 import { listEmptyValues, listEnumNames } from '../../sandbox/cellValues';
-import { isNullWord } from '../../sandbox/cellText';
+import { canBeLong, isNullWord } from '../../sandbox/cellText';
 import { maxDetailWidth, widenColumns, type DetailWidth } from '../../sandbox/columnWidths';
+import { hasLineBreaks, showLineBreaks } from '../../sandbox/lineBreaks';
 import { composeRowDetails, hasItems, type RowDetail } from '../../sandbox/rowDetails';
+import { isTransferText } from '../../sandbox/transfer';
 import ChSandboxResizeHandle from './ChSandboxResizeHandle';
+import ChSandboxTextBox from './ChSandboxTextBox';
 import { EnumSelect, FieldWidthsContext, TextInput, ValueItems, mutedStyle, type FieldWidths } from './ChSandboxValues';
 
 export type SandboxDraft = {
@@ -46,6 +49,13 @@ type OpenRow = {
 	height: number;
 };
 
+type OpenCell = {
+	rows: readonly SandboxCell[][];
+	name: string;
+	text: string;
+	anchor: DOMRect;
+};
+
 type ColumnWidths = {
 	initial: number[];
 	full: number[];
@@ -59,6 +69,7 @@ const maxColumnWidth: number = 420;
 const minColumnWidth: number = 50;
 const cellPadding: number = 20;
 const enumArrowLength: number = 3;
+const expandButtonLength: number = 2;
 const rowNumberWidth: number = 76;
 
 const selectedColor = '#d6e6f7';
@@ -166,6 +177,7 @@ const ChSandboxGrid: React.FC<ChSandboxGridProps> = (props) => {
 	const [scrollTop, setScrollTop] = useState<number>(0);
 
 	const [opened, setOpened] = useState<OpenRows>({ rows, indexes: noIndexes });
+	const [openCell, setOpenCell] = useState<OpenCell | null>(null);
 	const [detailHeights, setDetailHeights] = useState<Record<string, number>>({});
 	const [resized, setResized] = useState<Record<string, number>>({});
 	const [detailWidths, setDetailWidths] = useState<ReadonlyMap<number, DetailWidth>>(new Map());
@@ -304,7 +316,7 @@ const ChSandboxGrid: React.FC<ChSandboxGridProps> = (props) => {
 			return;
 		}
 
-		if (event.target instanceof HTMLInputElement && !/[\t\n]/.test(text.trim())) {
+		if (event.target instanceof HTMLInputElement && !isTransferText(text)) {
 			return;
 		}
 
@@ -325,7 +337,13 @@ const ChSandboxGrid: React.FC<ChSandboxGridProps> = (props) => {
 	};
 
 	const isCut = (cell: SandboxCell | undefined, position: number): boolean =>
-		cell != null && (cell.includes('\n') || measureText(cell) > widths[position]);
+		cell != null && (hasLineBreaks(cell) || measureText(cell) > widths[position]);
+
+	const showWholeText = (element: HTMLElement, cell: SandboxCell, name: string): void => {
+		if (cell && (hasLineBreaks(cell) || element.scrollWidth > element.clientWidth)) {
+			setOpenCell({ rows, name, text: cell, anchor: element.getBoundingClientRect() });
+		}
+	};
 
 	const readCells = (index: number, draft: SandboxDraft | undefined): readonly (SandboxCell | undefined)[] =>
 		draft ? columns.map((column) => draft.cells[column.name]) : rows[index];
@@ -474,9 +492,14 @@ const ChSandboxGrid: React.FC<ChSandboxGridProps> = (props) => {
 											<td
 												key={columns[position].name}
 												title={isCut(cell, position) ? (cell as string) : undefined}
+												onDoubleClick={(event) => showWholeText(event.currentTarget, cell, columns[position].name)}
 												style={cellStyle}
 											>
-												{cell || <span style={mutedStyle}>{cell === null ? 'NULL' : 'empty'}</span>}
+												{cell ? (
+													showLineBreaks(cell)
+												) : (
+													<span style={mutedStyle}>{cell === null ? 'NULL' : 'empty'}</span>
+												)}
 											</td>
 										))}
 									</tr>
@@ -501,6 +524,16 @@ const ChSandboxGrid: React.FC<ChSandboxGridProps> = (props) => {
 					{last < total && <tr aria-hidden="true" style={{ height: findRowTop(total, openRows) - lastTop }} />}
 				</tbody>
 			</table>
+
+			{openCell?.rows === rows && (
+				<ChSandboxTextBox
+					label={openCell.name}
+					text={openCell.text}
+					anchor={openCell.anchor}
+					onChange={null}
+					onClose={() => setOpenCell(null)}
+				/>
+			)}
 		</div>
 	);
 };
@@ -538,12 +571,14 @@ const DraftCell: React.FC<DraftCellProps> = ({ column, value, onChange, onFocus 
 	return (
 		<TextInput
 			label={column.name}
+			type={column.type}
 			text={value ?? ''}
 			value={value}
 			emptyValues={listEmptyValues(column.type, column.kind)}
 			onTextChange={change}
 			onEmptyChange={onChange}
 			onFocus={onFocus}
+			acceptsRows
 			style={inputStyle}
 		/>
 	);
@@ -691,7 +726,11 @@ function measureColumns(
 	};
 
 	rows.forEach((row) => row.forEach((cell, index) => include(index, cell?.length || 5)));
-	drafts.forEach(({ cells }) => columns.forEach(({ name }, index) => include(index, cells[name]?.length ?? 0)));
+	drafts.forEach(({ cells }) =>
+		columns.forEach(({ name, type }, index) =>
+			include(index, (cells[name]?.length ?? 0) + (canBeLong(type) ? expandButtonLength : 0)),
+		),
+	);
 
 	columns.forEach(({ type, editable }, index) => {
 		if (editable) {

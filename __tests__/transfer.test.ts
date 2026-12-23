@@ -1,4 +1,4 @@
-import { composeTransferText, splitTransferText } from '../app/sandbox/transfer';
+import { composeTransferText, isTransferText, splitTransferText } from '../app/sandbox/transfer';
 
 const header: string = '["id","s"]\n["UInt64","String"]\n';
 
@@ -23,5 +23,17 @@ describe('copied and pasted rows', () => {
 
 	test('are put together with a line break after every line', () => {
 		expect(composeTransferText(['[1]', '[2]'], ['[3]'])).toBe('[1]\n[2]\n[3]\n');
+	});
+
+	test.each([
+		['rows', `\r\n${header}[1,"a"]`, true],
+		['rows with a mistake', `${header}[1,`, true],
+		['lines of text', 'first\nsecond', false],
+		['JSON over several lines', '[\n"a",\n"b"\n]', false],
+		['arrays of different lengths', '["a","b"]\n["c"]', false],
+		['arrays of numbers', '[1,2]\n[3,4]', false],
+		['one line', '["id","s"]', false],
+	])('are told apart from text: %s', (_, text, expected) => {
+		expect(isTransferText(text)).toBe(expected);
 	});
 });
