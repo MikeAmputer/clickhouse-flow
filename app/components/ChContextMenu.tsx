@@ -1,5 +1,6 @@
 import { Divider, ListItemIcon, ListItemText, Menu, MenuItem, MenuList, Paper, Popper } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
+import CheckIcon from '@mui/icons-material/Check';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import { useEffect, useRef, useState, type MouseEvent, type ReactElement } from 'react';
 import { menuBorderColor, menuHighlightColor } from '../ui/menuColors';
@@ -55,7 +56,7 @@ const menuSx = {
 			backgroundColor: menuHighlightColor,
 		},
 	},
-	'& .MuiListItemIcon-root': {
+	'& .MuiMenuItem-root .MuiListItemIcon-root': {
 		minWidth: 0,
 		color: '#455a64',
 	},
@@ -197,11 +198,18 @@ const ChContextMenu: React.FC<ChContextMenuProps> = ({ state, actions, handlers,
 						{submenu?.item.choices?.map((choice) => (
 							<MenuItem
 								key={choice.id}
+								role={choice.selected == null ? undefined : 'menuitemradio'}
+								aria-checked={choice.selected ?? undefined}
 								onClick={() => {
 									close();
 									choice.run();
 								}}
 							>
+								{choice.selected != null && (
+									<ListItemIcon sx={{ visibility: choice.selected ? 'visible' : 'hidden' }}>
+										<CheckIcon fontSize="small" />
+									</ListItemIcon>
+								)}
 								<ListItemText>{choice.label}</ListItemText>
 							</MenuItem>
 						))}
