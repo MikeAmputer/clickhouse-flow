@@ -1,4 +1,4 @@
-import React, { memo, useContext, useState } from 'react';
+import React, { createContext, memo, useContext, useState } from 'react';
 import { styled } from '@mui/material/styles';
 import ChColumn, { ChColumnProps } from './ChColumn';
 import { SearchContext } from './ChSearch';
@@ -6,9 +6,12 @@ import ChEngineRow from './ChEngineRow';
 import ChTableHeader from './ChTableHeader';
 import ChEngineHeader, { ChRefreshableProps } from './ChEngineHeader';
 import SqlTableInfo from './SqlTableInfo';
+import ChProjections from './ChProjections';
+import type { ChProjection } from '../schema/ChProjection';
 import { DiffPanelContext, type OpenDiffPanel } from './ChDiffPanel';
 import { MaterializedViewsConfig } from '../config';
 import { diffColors } from '../ui/diffColors';
+import { ownDataStyling } from '@/app/ui/ownDataStyling';
 
 import { Table, TableBody, TableCell, TableContainer, TableRow, Paper, Collapse, Box } from '@mui/material';
 
@@ -16,12 +19,17 @@ const ownDataHeaderColor = '#000';
 const viewHeaderColor = '#383838';
 const rowsUnderlayColor = '#ebebeb';
 
+export const FadedTablesContext = createContext<ReadonlySet<string>>(new Set());
+
 interface TableStyledProps {
 	hasowndata?: boolean;
 	borderwidth?: number;
 }
 
-const StyledTable = styled(Table)<TableStyledProps>(({ hasowndata, borderwidth }) => ({
+const StyledTable = styled(
+	Table,
+	ownDataStyling,
+)<TableStyledProps>(({ hasowndata, borderwidth }) => ({
 	borderCollapse: 'separate',
 	borderSpacing: 0,
 	background: hasowndata ? ownDataHeaderColor : viewHeaderColor,
@@ -57,6 +65,7 @@ export type ChTableProps = {
 	sortingKey: string;
 	primaryKey: string;
 	samplingKey: string;
+	projections?: ChProjection[];
 	refreshable: ChRefreshableProps | null;
 	asSelect: string | null;
 	createCommand: string;
@@ -66,11 +75,13 @@ export type ChTableProps = {
 const ChTable: React.FC<ChTableProps> = (table) => {
 	const openDiffPanel = useContext(DiffPanelContext);
 	const search = useContext(SearchContext);
+	const isFaded: boolean = useContext(FadedTablesContext).has(table.fullName);
 	const isSearching: boolean = search.matches != null;
 	const isTableMatch: boolean = search.matches?.tables.has(table.fullName) ?? false;
 	const isActiveTable: boolean = search.activeTable === table.fullName;
 	const isUnchanged: boolean = table.diff?.status === 'same' || table.diff?.status === 'environment';
 	const isDimmed: boolean = isSearching ? !isTableMatch : isUnchanged;
+	const opacity: number = isDimmed ? (isSearching ? 0.25 : 0.55) : 1;
 
 	return (
 		<TableContainer
@@ -79,7 +90,7 @@ const ChTable: React.FC<ChTableProps> = (table) => {
 			aria-label="ch-table-container"
 			data-search-match={isTableMatch || undefined}
 			style={{
-				opacity: isDimmed ? (isSearching ? 0.25 : 0.55) : 1,
+				opacity: isFaded ? Math.min(opacity, 0.35) : opacity,
 				outline: isTableMatch ? `4px solid ${isActiveTable ? '#ff6d00' : '#ffb300'}` : 'none',
 				transition: 'opacity 0.15s',
 			}}
@@ -143,6 +154,8 @@ const ChTableContent = memo(function ChTableContent({
 		table.engineRowArguments.length > 0
 			? [...changedEngine, ...nonEmptyEngineKeys, ['ENGINE ARGUMENTS', table.engineRowArguments]]
 			: [...changedEngine, ...nonEmptyEngineKeys];
+
+	const projections: ChProjection[] = table.projections ?? [];
 
 	const openDiff: (() => void) | null =
 		openDiffPanel && table.diff?.definitions ? () => openDiffPanel(table.fullName) : null;
@@ -267,7 +280,7 @@ const ChTableContent = memo(function ChTableContent({
 					engineName={table.engine}
 					engineArguments={table.engineArguments}
 					hasOwnData={table.hasOwnData}
-					hasEngineKeys={engineRows.length > 0}
+					hasEngineKeys={engineRows.length > 0 || projections.length > 0}
 					openState={[engineOpen, setEngineOpen]}
 					refreshable={table.refreshable}
 				/>
@@ -298,6 +311,9 @@ const ChTableContent = memo(function ChTableContent({
 												value={row[1]}
 											/>
 										))}
+										{projections.length > 0 && (
+											<ChProjections position={engineRows.length + 1} projections={projections} />
+										)}
 									</TableBody>
 								</Table>
 							</Box>

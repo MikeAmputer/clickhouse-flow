@@ -1,0 +1,819 @@
+import { ChModel } from '../app/schema/ChModel';
+import type { ChColumn } from '../app/db/columns';
+import type { ChTable } from '../app/db/tables';
+import { findLoopingViews, planSandbox, type SandboxPlan, type SandboxTarget } from '../app/sandbox/plan';
+import { selectSandboxObjects } from '../app/sandbox/selection';
+
+const id = '1797781524_91ade9cf';
+
+const target: SandboxTarget = {
+	id,
+	database: 'box',
+	connectionSettings: { url: 'http://localhost:8123', username: 'sandbox', password: "p'w" },
+	supportsRowIds: true,
+	supportsProjectionDeletes: true,
+	replaceLogTables: true,
+	replaceMemoryTables: true,
+	reservesTableNameColumns: false,
+};
+
+const nameOf = (kind: string, name: string): string => `\`box\`.\`chflow_sandbox_${id}_${kind}_d:${name}\``;
+
+const makeObject = (name: string, engine: string, overrides: Partial<ChTable>): ChTable => ({
+	database: 'd',
+	name,
+	uuid: `uuid-${name}`,
+	engine,
+	engineFull: '',
+	createCommand: '',
+	asSelect: null,
+	hasOwnData: true,
+	hasStats: true,
+	partitionKey: '',
+	sortingKey: '',
+	primaryKey: '',
+	samplingKey: '',
+	...overrides,
+});
+
+const table = (name: string, engineFull: string = 'MergeTree ORDER BY id', columns: string = '`id` UInt64'): ChTable =>
+	makeObject(name, (engineFull.match(/^\w+/) as RegExpMatchArray)[0], {
+		engineFull,
+		createCommand: `CREATE TABLE d.${name} (${columns}) ENGINE = ${engineFull}`,
+	});
+
+const matView = (name: string, to: string, asSelect: string, refresh: string = ''): ChTable =>
+	makeObject(name, 'MaterializedView', {
+		createCommand: `CREATE MATERIALIZED VIEW d.${name}${refresh} TO ${to} (\`id\` UInt64) AS ${asSelect}`,
+		asSelect,
+	});
+
+const view = (name: string, asSelect: string): ChTable =>
+	makeObject(name, 'View', { createCommand: `CREATE VIEW d.${name} (\`id\` UInt64) AS ${asSelect}`, asSelect });
+
+const dictionary: ChTable = makeObject('dict', 'Dictionary', {
+	createCommand:
+		"CREATE DICTIONARY d.dict (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'd' TABLE 'feed' USER 'u' PASSWORD '[HIDDEN]')) LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())",
+});
+
+const plan = (objects: ChTable[], start: string, overrides: Partial<SandboxTarget> = {}): SandboxPlan => {
+	const columns: ChColumn[] = objects.map((object) => ({
+		database: object.database,
+		table: object.name,
+		name: 'id',
+		type: 'UInt64',
+		position: 1,
+		defaultKind: '',
+		defaultExpression: '',
+	}));
+	const model = new ChModel(objects, columns, true);
+	const selection = selectSandboxObjects(model);
+
+	return planSandbox(model, selection, selection.lineages.get(`d.${start}`) as string[], { ...target, ...overrides });
+};
+
+const statementOf = (result: SandboxPlan, kind: string, name: string): string | undefined =>
+	result.steps.find((step) => step.kind === kind && step.object === `d.${name}`)?.statement;
+
+const rowIds = 'enable_block_number_column = 1, enable_block_offset_column = 1';
+
+describe('tables', () => {
+	const planTable = (engineFull: string, columns?: string): string =>
+		statementOf(plan([table('t', engineFull, columns), view('v', 'SELECT id FROM d.t')], 't'), 'table', 't') as string;
+
+	test('a replicated table becomes a local one without expiry', () => {
+		expect(planTable("ReplicatedMergeTree('/p', '{replica}') ORDER BY id TTL d SETTINGS storage_policy = 'x'")).toBe(
+			`CREATE TABLE ${nameOf('table', 't')} (\`id\` UInt64) ENGINE = MergeTree() ORDER BY id SETTINGS ${rowIds}`,
+		);
+	});
+
+	test.each(['Null', 'Set', 'Join(ANY, LEFT, id)'])('%s keeps its engine', (engine) => {
+		expect(planTable(engine)).toContain(`ENGINE = ${engine}`);
+	});
+
+	test.each(["Kafka('h', 't', 'g', 'f')", "PostgreSQL('h', 'd', 't', 'u', 'p')"])(
+		'%s becomes a plain table that touches no outside system',
+		(engine) => {
+			expect(planTable(engine)).toContain(`ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`);
+		},
+	);
+
+	test.each([
+		['rebuilds them on deletes', true, ` SETTINGS ${rowIds}, lightweight_mutation_projection_mode = 'rebuild'`],
+		['gets no row ids where the server cannot delete from it', false, ''],
+	])('a table with projections keeps them and %s', (_, supportsProjectionDeletes, settings) => {
+		const columns: string = '`id` UInt64, PROJECTION p (SELECT id, count() GROUP BY id)';
+		const result: SandboxPlan = plan(
+			[table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')],
+			't',
+			{ supportsProjectionDeletes },
+		);
+
+		expect(statementOf(result, 'table', 't')).toBe(
+			`CREATE TABLE ${nameOf('table', 't')} (${columns}) ENGINE = MergeTree ORDER BY id${settings}`,
+		);
+	});
+
+	describe('Memory and Log tables', () => {
+		const planEngine = (engineFull: string, overrides: Partial<SandboxTarget> = {}): SandboxPlan =>
+			plan([table('t', engineFull), view('v', 'SELECT id FROM d.t')], 't', overrides);
+
+		test.each(['Memory', 'Log', 'TinyLog', 'StripeLog'])('%s is replaced with a warning that says why', (engine) => {
+			const result = planEngine(engine);
+
+			expect(statementOf(result, 'table', 't')).toContain(`ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`);
+			expect(result.engines.get('d.t')).toBe('MergeTree');
+			expect(result.warnings.has('d.t')).toBe(true);
+			expect(result.notes.get('d.t')).toBe(
+				`Not the real behavior. In production this is a ${engine} table, whose rows cannot be deleted one by one. ` +
+					'Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.',
+			);
+		});
+
+		test('a replaced Memory table says that its limit is not applied', () => {
+			expect(planEngine('Memory SETTINGS max_rows_to_keep = 100').notes.get('d.t')).toContain(
+				'keeps only its newest rows',
+			);
+		});
+
+		test.each<[string, Partial<SandboxTarget>]>([
+			['Memory', { replaceMemoryTables: false }],
+			['Memory SETTINGS max_rows_to_keep = 100', { replaceMemoryTables: false }],
+			['TinyLog', { replaceLogTables: false }],
+			['Memory', { supportsRowIds: false }],
+			['Log', { supportsRowIds: false }],
+		])('%s is kept with %p', (engine, overrides) => {
+			const result = planEngine(engine, overrides);
+
+			expect(statementOf(result, 'table', 't')).toMatch(new RegExp(`ENGINE = ${engine}$`));
+			expect(result.notes.size + result.engines.size).toBe(0);
+		});
+
+		test('each option applies only to its own engines', () => {
+			expect(planEngine('Memory', { replaceLogTables: false }).engines.get('d.t')).toBe('MergeTree');
+			expect(planEngine('Log', { replaceMemoryTables: false }).engines.get('d.t')).toBe('MergeTree');
+		});
+	});
+
+	test('a copy says what was changed in it', () => {
+		const changed = plan(
+			[
+				table('t', "ReplicatedMergeTree('/p', '{replica}') ORDER BY id TTL d SETTINGS storage_policy = 'x'"),
+				view('v', 'SELECT id FROM d.t'),
+			],
+			't',
+		);
+		const kept = plan([table('t'), view('v', 'SELECT id FROM d.t')], 't');
+
+		expect(changed.engines.get('d.t')).toBe('MergeTree');
+		expect(changed.notes.get('d.t')).toBe(
+			'The copy is not replicated. Its TTL is removed, so ClickHouse does not delete or move rows while you test. ' +
+				'It is stored on the default disk, not with its storage policy.',
+		);
+		expect(kept.engines.size + kept.notes.size).toBe(0);
+		expect(changed.warnings.size).toBe(0);
+	});
+
+	test('row ids are not asked for when the server does not know them', () => {
+		const result = plan([table('t'), view('v', 'SELECT id FROM d.t')], 't', { supportsRowIds: false });
+
+		expect(statementOf(result, 'table', 't')).toMatch(/ENGINE = MergeTree ORDER BY id$/);
+	});
+
+	test('a Kafka stand-in gets the virtual columns that views read', () => {
+		const result = plan(
+			[table('q', "Kafka('h', 't', 'g', 'f')"), table('out'), matView('mv', 'd.out', 'SELECT _offset AS id FROM d.q')],
+			'q',
+		);
+
+		expect(statementOf(result, 'table', 'q')).toContain(
+			"(`id` UInt64, `_offset` UInt64 MATERIALIZED defaultValueOfTypeName('UInt64'))",
+		);
+	});
+
+	describe('virtual columns', () => {
+		const kafka: ChTable = table('q', "Kafka('h', 't', 'g', 'f')");
+
+		const virtualColumnsOf = (result: SandboxPlan, name: string): string[] =>
+			Array.from(
+				statementOf(result, 'table', name)?.matchAll(/`(\w+)` [^`]+ MATERIALIZED/g) ?? [],
+				(match) => match[1],
+			);
+
+		test.each(["PostgreSQL('h', 'd', 't', 'u', 'p')", "URL('http://h/x', 'CSV')", "Distributed('c', 'other', 'x')"])(
+			'of a queue are not added to %s that the same view reads',
+			(engine) => {
+				const query = 'SELECT q.id AS id, _timestamp FROM d.q AS q JOIN d.ext AS e ON q.id = e.id';
+				const result = plan([kafka, table('ext', engine), table('out'), matView('mv', 'd.out', query)], 'q');
+
+				expect(virtualColumnsOf(result, 'q')).toEqual(['_timestamp']);
+				expect(virtualColumnsOf(result, 'ext')).toEqual([]);
+				expect(result.notes.get('d.ext')).not.toContain('default value');
+			},
+		);
+
+		test('are not added for a column of the same name in another table', () => {
+			const result = plan(
+				[
+					kafka,
+					table('out', undefined, '`id` UInt64, `_timestamp` DateTime'),
+					table('last'),
+					matView('fill', 'd.out', 'SELECT id FROM d.q'),
+					matView('filter', 'd.last', 'SELECT id FROM d.out WHERE _timestamp > 0'),
+				],
+				'q',
+			);
+
+			expect(virtualColumnsOf(result, 'q')).toEqual([]);
+		});
+
+		test('are added when a view reads them through a Distributed table', () => {
+			const result = plan(
+				[
+					table('files', "S3('http://h/x', 'CSV')"),
+					table('all', "Distributed('c', 'd', 'files')"),
+					view('v', 'SELECT id, _path FROM d.all'),
+				],
+				'files',
+			);
+
+			expect(virtualColumnsOf(result, 'files')).toEqual(['_path']);
+		});
+
+		test.each([
+			["URL('http://h/x', 'CSV')", ['_path', '_etag', '_headers']],
+			["S3('http://h/x', 'CSV')", ['_path', '_etag']],
+		])('of %s are the ones that it has', (engine, expected) => {
+			const result = plan([table('t', engine), view('v', 'SELECT id, _path, _etag, _headers, _topic FROM d.t')], 't');
+
+			expect(virtualColumnsOf(result, 't')).toEqual(expected);
+		});
+
+		test('have the type that their engine gives them', () => {
+			const result = plan(
+				[
+					table('q', 'RabbitMQ SETTINGS x = 1'),
+					table('out'),
+					matView('mv', 'd.out', 'SELECT _timestamp AS id FROM d.q'),
+				],
+				'q',
+			);
+
+			expect(statementOf(result, 'table', 'q')).toContain('`_timestamp` UInt64 MATERIALIZED');
+		});
+
+		describe('of a Distributed table', () => {
+			const all: ChTable = table('all', "Distributed('c', 'd', 'local')");
+			const byShard: ChTable = view('v', 'SELECT id, _shard_num FROM d.all');
+
+			test('are added to the copy of its local table, after everything that the table declares', () => {
+				const local: ChTable = table('local', undefined, '`id` UInt64, INDEX i id TYPE minmax');
+				const result = plan([local, all, byShard], 'local');
+
+				expect(statementOf(result, 'table', 'local')).toContain(
+					"(`id` UInt64, INDEX i id TYPE minmax, `_shard_num` UInt32 MATERIALIZED defaultValueOfTypeName('UInt32'))",
+				);
+				expect(result.notes.get('d.local')).toMatch(/^The real table has no column _shard_num\./);
+				expect(result.warnings.has('d.local')).toBe(false);
+				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+			});
+
+			test('are not added for a view that reads the local table itself', () => {
+				const result = plan(
+					[
+						table('local'),
+						all,
+						view('v', 'SELECT id FROM d.all'),
+						view('w', 'SELECT id, 1 AS _shard_num FROM d.local'),
+					],
+					'local',
+				);
+
+				expect(virtualColumnsOf(result, 'local')).toEqual([]);
+				expect(result.notes.has('d.local')).toBe(false);
+				expect(result.notes.get('d.all')).not.toContain('_shard_num');
+			});
+
+			test('are added once when its local table is not loaded, also under another Distributed table', () => {
+				const result = plan(
+					[table('all', "Distributed('c', 'other', 'x')"), table('outer', "Distributed('c', 'd', 'all')"), byShard],
+					'all',
+				);
+
+				expect(virtualColumnsOf(result, 'all')).toEqual(['_shard_num']);
+				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+			});
+
+			test('are not added to a table with the Dictionary engine, which ClickHouse could not read then', () => {
+				const result = plan([dictionary, table('local', "Dictionary('d.dict')"), all, byShard], 'local');
+
+				expect(virtualColumnsOf(result, 'local')).toEqual([]);
+			});
+
+			test('come next to those of the table below it', () => {
+				const result = plan(
+					[table('local', "Merge('d', '^x')"), all, view('v', 'SELECT id, _shard_num, _table FROM d.all')],
+					'local',
+				);
+
+				expect(virtualColumnsOf(result, 'local')).toEqual(['_table', '_shard_num']);
+			});
+		});
+
+		describe('with the name of a table', () => {
+			const merged: ChTable = table('t', "Merge('d', '^x')");
+			const byTable: ChTable = view('v', 'SELECT id, _table FROM d.t');
+			const sandboxNames = 'Views that read _table from it get names from the sandbox, not the real ones.';
+
+			test('are added to the copy of a Merge table', () => {
+				const result = plan([merged, byTable], 't');
+
+				expect(statementOf(result, 'table', 't')).toContain('`_table` LowCardinality(String) MATERIALIZED');
+				expect(result.notes.get('d.t')).toContain(
+					'In production Merge fills _table itself. Here it has a default value, such as 0 or an empty string, unless you set it.',
+				);
+				expect(result.notes.get('d.t')).not.toContain(sandboxNames);
+			});
+
+			test('are named together in one warning', () => {
+				const result = plan([merged, view('v', 'SELECT id, _table, _database FROM d.t')], 't');
+
+				expect(result.notes.get('d.t')).toContain(
+					'In production Merge fills _table and _database itself. Here they have default values, such as 0 or an empty string, unless you set them.',
+				);
+			});
+
+			test('are not added when the server reserves them, and the copy warns about it', () => {
+				const result = plan([merged, byTable], 't', { reservesTableNameColumns: true });
+
+				expect(virtualColumnsOf(result, 't')).toEqual([]);
+				expect(result.notes.get('d.t')).toContain(`${sandboxNames} This server reserves these column names`);
+				expect(result.notes.get('d.t')).toContain('allow_reserved_column_names');
+			});
+
+			test('are never added to other tables, whose copies warn about them', () => {
+				const result = plan([table('t'), byTable], 't');
+
+				expect(virtualColumnsOf(result, 't')).toEqual([]);
+				expect(result.notes.get('d.t')).toBe(sandboxNames);
+				expect(result.warnings.has('d.t')).toBe(true);
+			});
+		});
+	});
+
+	test('a column default that uses a dictionary is created after it', () => {
+		const result = plan(
+			[
+				table('t', undefined, "`id` UInt64 DEFAULT dictGet('d.dict', 'id', 1)"),
+				dictionary,
+				view('v', "SELECT dictGet('d.dict', 'id', id) AS id FROM d.t"),
+			],
+			't',
+		);
+
+		expect(statementOf(result, 'table', 't')).toContain(`dictGet('box.chflow_sandbox_${id}_dictionary_d:dict'`);
+		expect(result.steps.map((step) => step.kind)).toEqual(['source', 'dictionary', 'table', 'view']);
+	});
+});
+
+describe('a replaced object warns that it does not behave as in production', () => {
+	const kafka = "Kafka('h', 't', 'g', 'f')";
+	const warningOf = (result: SandboxPlan, name: string): string | undefined =>
+		result.warnings.has(`d.${name}`) ? result.notes.get(`d.${name}`) : undefined;
+
+	test('a queue that views read', () => {
+		const result = plan(
+			[table('q', kafka), table('out'), matView('mv', 'd.out', 'SELECT _offset AS id FROM d.q')],
+			'q',
+		);
+
+		expect(result.engines.get('d.q')).toBe('MergeTree');
+		expect(warningOf(result, 'q')).toBe(
+			'Not the real behavior. In production this Kafka table reads messages, and reading it here would take them away from other readers. ' +
+				'Here it is a MergeTree table that you fill, and views read your rows instead of the messages. ' +
+				'In production Kafka fills _offset itself. Here it has a default value, such as 0 or an empty string, unless you set it.',
+		);
+	});
+
+	test('a queue that views write to', () => {
+		const result = plan([table('a'), table('q', kafka), matView('mv', 'd.q', 'SELECT id FROM d.a')], 'a');
+
+		expect(warningOf(result, 'q')).toBe(
+			'Not the real behavior. In production this Kafka table sends the rows written to it as messages. ' +
+				'Here they stay in a MergeTree table, so you can see what would be sent.',
+		);
+	});
+
+	test('a queue that views write to and read', () => {
+		const result = plan(
+			[
+				table('a'),
+				table('q', kafka),
+				table('out'),
+				matView('produce', 'd.q', 'SELECT id FROM d.a'),
+				matView('consume', 'd.out', 'SELECT id FROM d.q'),
+			],
+			'a',
+		);
+
+		expect(warningOf(result, 'q')).toBe(
+			'Not the real behavior. In production this Kafka table sends the rows written to it as messages, and reads messages. ' +
+				'Here it is a MergeTree table: views read the rows written or put here instead of the messages.',
+		);
+	});
+
+	test('an external table that views read', () => {
+		const result = plan([table('t', "PostgreSQL('h', 'd', 't', 'u', 'p')"), view('v', 'SELECT id FROM d.t')], 't');
+
+		expect(result.engines.get('d.t')).toBe('MergeTree');
+		expect(warningOf(result, 't')).toBe(
+			'Not the real behavior. In production this PostgreSQL table reads its rows from outside the sandbox. ' +
+				'Here it is a MergeTree table that you fill, and views read your rows instead.',
+		);
+	});
+
+	test('an external table that views write to', () => {
+		const result = plan([table('a'), table('f', "File('CSV')"), matView('mv', 'd.f', 'SELECT id FROM d.a')], 'a');
+
+		expect(warningOf(result, 'f')).toBe(
+			'Not the real behavior. In production this File table writes the rows it receives outside the sandbox. ' +
+				'Here they stay in a MergeTree table, so you can see what would be written.',
+		);
+	});
+
+	test('an external table that views write to and read', () => {
+		const result = plan(
+			[
+				table('a'),
+				table('f', "File('CSV')"),
+				table('out'),
+				matView('write', 'd.f', 'SELECT id FROM d.a'),
+				matView('read', 'd.out', 'SELECT id FROM d.f'),
+			],
+			'a',
+		);
+
+		expect(warningOf(result, 'f')).toBe(
+			'Not the real behavior. In production this File table reads and writes its rows outside the sandbox. ' +
+				'Here it is a MergeTree table: views read the rows written or put here.',
+		);
+	});
+
+	test('a Distributed table over a local table that is not loaded', () => {
+		const result = plan([table('all', "Distributed('c', 'other', 'local')"), view('v', 'SELECT id FROM d.all')], 'all');
+
+		expect(warningOf(result, 'all')).toBe(
+			'Not the real behavior. In production this Distributed table spreads rows over the shards of a cluster, into other.local, ' +
+				'which ch-flow has not loaded. Here it is a MergeTree table that keeps all rows in one place.',
+		);
+	});
+
+	test('a table with the Dictionary engine over a dictionary that is not loaded', () => {
+		const result = plan([table('dt', "Dictionary('other.dict')"), view('v', 'SELECT id FROM d.dt')], 'dt');
+
+		expect(warningOf(result, 'dt')).toBe(
+			'Not the real behavior. In production this Dictionary table shows the rows of the dictionary other.dict, ' +
+				'which ch-flow has not loaded. Here it is a MergeTree table that you fill.',
+		);
+	});
+
+	describe('a Distributed table over a local table of the sandbox', () => {
+		const local: ChTable = table('local');
+		const all: ChTable = table('all', "Distributed('c', 'd', 'local')");
+
+		test('shows the copy of the local table', () => {
+			const result = plan([local, all], 'all');
+
+			expect(result.steps.map((step) => step.object)).toEqual(['d.local']);
+			expect(result.engines.get('d.all')).toBe('MergeTree');
+			expect(warningOf(result, 'all')).toBe(
+				'Not the real behavior. In production this Distributed table spreads rows over the shards of a cluster. ' +
+					'The sandbox has no shards: reads and writes go to the copy of d.local, whose rows are shown here.',
+			);
+		});
+
+		test('says nothing about a materialized view that writes back into the local table, which loops here', () => {
+			const result = plan([local, all, matView('mv', 'd.local', 'SELECT id FROM d.all')], 'all');
+
+			expect(warningOf(result, 'all')).not.toMatch(/Materialized views/);
+		});
+
+		test('says that its materialized views also run on rows that go into the local table', () => {
+			const result = plan([local, all, table('out'), matView('mv', 'd.out', 'SELECT id FROM d.all')], 'all');
+
+			expect(warningOf(result, 'all')).toMatch(
+				/Materialized views of this table are attached to that copy, so they also run when rows go into d\.local directly\.$/,
+			);
+		});
+	});
+
+	test('but not a copy, nor a dictionary that loads from a copy', () => {
+		const result = plan(
+			[
+				table('t', "ReplicatedMergeTree('/p', '{replica}') ORDER BY id"),
+				table('feed'),
+				dictionary,
+				view('v', "SELECT dictGet('d.dict', 'id', id) AS id FROM d.t"),
+			],
+			't',
+		);
+
+		expect(result.notes.has('d.t')).toBe(true);
+		expect(result.notes.has('d.dict')).toBe(true);
+		expect(result.warnings.size).toBe(0);
+	});
+});
+
+describe('dictionaries', () => {
+	const objects: ChTable[] = [dictionary, table('t'), view('v', "SELECT dictGet('d.dict', 'id', id) AS id FROM d.t")];
+
+	test('read a table of the sandbox with the sandbox login', () => {
+		const result = plan(objects, 't');
+
+		expect(statementOf(result, 'source', 'dict')).toBe(
+			`CREATE TABLE ${nameOf('source', 'dict')} (\`id\` UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`,
+		);
+		expect(statementOf(result, 'dictionary', 'dict')).toBe(
+			`CREATE DICTIONARY ${nameOf('dictionary', 'dict')} (\`id\` UInt64) PRIMARY KEY id ` +
+				`SOURCE(CLICKHOUSE(USER 'sandbox' PASSWORD 'p\\'w' DB 'box' TABLE 'chflow_sandbox_${id}_source_d:dict')) ` +
+				'LIFETIME(0) LAYOUT(FLAT())',
+		);
+	});
+
+	const loadingFrom = (source: string, rest: string = 'LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())'): ChTable =>
+		makeObject('dict', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.dict (\`id\` UInt64) PRIMARY KEY id SOURCE(${source}) ${rest}`,
+		});
+
+	const planWith = (source: string, rest?: string): SandboxPlan =>
+		plan([table('feed'), loadingFrom(source, rest), ...objects.slice(1)], 't');
+
+	test('load from the copy of their source table, with its condition but not its invalidate query', () => {
+		const result = planWith(
+			"CLICKHOUSE(DB 'd' TABLE 'feed' USER 'u' PASSWORD '[HIDDEN]' WHERE 'id > 1' INVALIDATE_QUERY 'SELECT max(id) FROM d.feed' UPDATE_FIELD 'id')",
+		);
+
+		expect(statementOf(result, 'source', 'dict')).toBeUndefined();
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(
+			`SOURCE(CLICKHOUSE(USER 'sandbox' PASSWORD 'p\\'w' DB 'box' TABLE 'chflow_sandbox_${id}_table_d:feed' WHERE 'id > 1' UPDATE_FIELD 'id'))`,
+		);
+		expect(result.steps.map((step) => `${step.kind} ${step.object}`).slice(0, 2)).toEqual([
+			'table d.feed',
+			'dictionary d.dict',
+		]);
+		expect(result.notes.get('d.dict')).toBe(
+			'ClickHouse cannot insert into a dictionary: it loads its rows from d.feed. Put rows there, and this shows what the dictionary holds. ' +
+				'In the sandbox it reloads right after every change, while in production it reloads every 60–120 s. ' +
+				'There it loads only the rows whose id changed, here all of them.',
+		);
+	});
+
+	test('with a query load from the copies of the tables it reads', () => {
+		const dictionaryStatement = statementOf(
+			planWith("CLICKHOUSE(QUERY 'SELECT id FROM d.feed WHERE id > 1')", 'LIFETIME(300) LAYOUT(FLAT())'),
+			'dictionary',
+			'dict',
+		);
+
+		expect(dictionaryStatement).toMatch(/ DB 'box' QUERY 'SELECT id FROM [^']*chflow_sandbox_\w+_table_d:feed/);
+	});
+
+	test.each([
+		["CLICKHOUSE(HOST 'other' DB 'd' TABLE 'feed')", 'It loads from another server, other.'],
+		["POSTGRESQL(HOST 'h' DB 'd' TABLE 'feed')", 'It loads from a POSTGRESQL source, outside ClickHouse.'],
+		[
+			"CLICKHOUSE(NAME 'conn' TABLE 'feed')",
+			'It takes its source from the named collection conn, which ch-flow cannot read.',
+		],
+		["CLICKHOUSE(QUERY 'SELECT id FROM x.y')", 'Its query reads x.y, which is not part of the sandbox.'],
+		["CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM x.y)')", 'Its WHERE condition reads other tables.'],
+	])('load from a stand-in when the source is %s', (source, reason) => {
+		const result = planWith(source);
+
+		expect(statementOf(result, 'source', 'dict')).toBeDefined();
+		expect(result.warnings.has('d.dict')).toBe(true);
+		expect(result.notes.get('d.dict')).toContain(
+			`Not the real behavior. ${reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`,
+		);
+	});
+
+	test.each([
+		['LIFETIME(0) LAYOUT(FLAT())', 'in production it loads its rows once and does not reload them.'],
+		['LIFETIME(MAX 20 MIN 10) LAYOUT(HASHED())', 'in production it reloads every 10–20 s.'],
+		['LAYOUT(DIRECT())', 'It looks every key up in its source when asked'],
+		['LIFETIME(5) LAYOUT(CACHE(SIZE_IN_CELLS 10))', 'It keeps only the keys that were looked up'],
+	])('say how %s loads in production', (rest, description) => {
+		expect(planWith("CLICKHOUSE(DB 'd' TABLE 'feed')", rest).notes.get('d.dict')).toContain(description);
+	});
+
+	test('a table with the Dictionary engine reads the copy of its dictionary', () => {
+		const result = plan([...objects, table('dict_table', "Dictionary('d.dict')")], 't');
+
+		expect(statementOf(result, 'table', 'dict_table')).toBe(
+			`CREATE TABLE ${nameOf('table', 'dict_table')} (\`id\` UInt64) ENGINE = Dictionary('box.chflow_sandbox_${id}_dictionary_d:dict')`,
+		);
+		expect(result.steps.map((step) => step.kind).indexOf('dictionary')).toBeLessThan(
+			result.steps.findIndex((step) => step.object === 'd.dict_table'),
+		);
+		expect(result.notes.get('d.dict_table')).toBe(
+			'It has no rows of its own: it shows the rows of the dictionary d.dict.',
+		);
+	});
+
+	test('are not created when the sandbox logs in with a certificate only', () => {
+		const result = plan(objects, 't', {
+			connectionSettings: { url: 'https://h', username: 'u', password: '', tls: { certPath: 'c', keyPath: 'k' } },
+		});
+
+		expect(result.problems.get('d.dict')).toMatch(/password/);
+		expect(statementOf(result, 'dictionary', 'dict')).toBeUndefined();
+	});
+});
+
+describe('views', () => {
+	test('an incremental view writes to the copy of its target, and is backed by nothing else', () => {
+		const result = plan([table('a'), table('b'), matView('mv', 'd.b', 'SELECT id FROM d.a')], 'a');
+
+		expect(statementOf(result, 'view', 'mv')).toBe(
+			`CREATE MATERIALIZED VIEW ${nameOf('view', 'mv')} TO ${nameOf('table', 'b')} ` +
+				`(\`id\` UInt64) AS SELECT id FROM ${nameOf('table', 'a')} AS \`a\``,
+		);
+		expect(result.steps.filter((step) => step.object === 'd.mv').map((step) => step.kind)).toEqual(['view']);
+		expect(result.problems.size + result.notes.size).toBe(0);
+	});
+
+	test('a refreshable view runs only on demand and keeps its mode', () => {
+		const refresh = ' REFRESH EVERY 1 HOUR DEPENDS ON d.x APPEND';
+		const result = plan([table('a'), table('b'), matView('mv', 'd.b', 'SELECT id FROM d.a', refresh)], 'a');
+
+		expect(statementOf(result, 'view', 'mv')).toBe(
+			`CREATE MATERIALIZED VIEW ${nameOf('view', 'mv')} REFRESH AFTER 10 YEAR APPEND TO ${nameOf('table', 'b')} ` +
+				`(\`id\` UInt64) EMPTY AS SELECT id FROM ${nameOf('table', 'a')} AS \`a\``,
+		);
+		expect(result.steps.filter((step) => step.object === 'd.mv').map((step) => step.kind)).toEqual(['view']);
+	});
+
+	describe('an incremental view that reads the target of a refreshable view', () => {
+		const planChain = (mode: string, next: string): SandboxPlan =>
+			plan(
+				[
+					table('a'),
+					table('b'),
+					table('c'),
+					table('e'),
+					matView('refresh', 'd.b', 'SELECT id FROM d.a', ` REFRESH EVERY 1 HOUR${mode}`),
+					matView('next', 'd.c', next),
+				],
+				'a',
+			);
+
+		test('warns that it does not run when that view replaces all rows', () => {
+			const result = planChain('', 'SELECT id FROM d.b');
+
+			expect(result.notes.get('d.next')).toBe(
+				'It runs only when rows are inserted into d.b. d.refresh replaces all rows of d.b each time it refreshes, ' +
+					'without inserting them, so this view does not run on its result. The same happens in production.',
+			);
+			expect(result.warnings.has('d.next')).toBe(true);
+		});
+
+		test.each([
+			['the refreshable view appends its rows', ' APPEND', 'SELECT id FROM d.b'],
+			['it only joins that target', '', 'SELECT id FROM d.e JOIN d.b USING id'],
+		])('says nothing when %s', (_, mode, next) => {
+			expect(planChain(mode, next).notes.has('d.next')).toBe(false);
+		});
+	});
+
+	test.each(['', ' REFRESH EVERY 1 HOUR'])('a view%s whose target is not loaded is not created', (refresh) => {
+		const result = plan([table('a'), matView('mv', 'other.sink', 'SELECT id FROM d.a', refresh)], 'a');
+
+		expect(result.steps.map((step) => step.object)).toEqual(['d.a']);
+		expect(result.problems.get('d.mv')).toBe(
+			'It writes to other.sink, which ch-flow has not loaded, so it is not created here.',
+		);
+	});
+
+	test('a view writes to the stand-in of an external target', () => {
+		const result = plan(
+			[table('a'), table('sink', "Kafka('h', 't', 'g', 'f')"), matView('mv', 'd.sink', 'SELECT id FROM d.a')],
+			'a',
+		);
+		const writing = result.steps.filter((step) => step.writesTo !== undefined);
+
+		expect(statementOf(result, 'table', 'sink')).toContain('ENGINE = MergeTree ORDER BY tuple()');
+		expect(writing.map((step) => [step.kind, step.writesTo])).toEqual([['view', `chflow_sandbox_${id}_table_d:sink`]]);
+		expect(result.notes.has('d.mv')).toBe(false);
+	});
+
+	test('Distributed tables are replaced by the copy of their local table', () => {
+		const result = plan(
+			[
+				table('a'),
+				table('local'),
+				table('all', "Distributed('c', 'd', 'local')"),
+				matView('mv', 'd.all', 'SELECT id FROM d.a'),
+				view('v', 'SELECT all.id FROM d.all'),
+			],
+			'a',
+		);
+
+		expect(statementOf(result, 'view', 'mv')).toContain(`TO ${nameOf('table', 'local')}`);
+		expect(statementOf(result, 'view', 'v')).toContain(`SELECT all.id FROM ${nameOf('table', 'local')} AS \`all\``);
+	});
+
+	test('a view over a view is created after it', () => {
+		const result = plan(
+			[view('outer', 'SELECT id FROM d.inner'), view('inner', 'SELECT id FROM d.a'), table('a')],
+			'a',
+		);
+
+		expect(result.steps.map((step) => step.object)).toEqual(['d.a', 'd.inner', 'd.outer']);
+	});
+});
+
+describe('isolation', () => {
+	const problemOf = (query: string, refresh: string = ''): string | undefined => {
+		const result = plan([table('a'), table('b'), matView('mv', 'd.b', query, refresh)], 'b');
+
+		expect(result.steps.some((step) => step.object === 'd.mv')).toBe(!result.problems.has('d.mv'));
+
+		return result.problems.get('d.mv');
+	};
+
+	test('a view that reads a table outside the sandbox is not created', () => {
+		expect(problemOf('SELECT id FROM d.a INNER JOIN other.t USING (id)')).toMatch(/other\.t/);
+		expect(problemOf('SELECT id FROM d.a WHERE id IN (other.t)')).toMatch(/other\.t/);
+		expect(problemOf("SELECT dictGet('other.dict', 'x', id) AS id FROM d.a")).toMatch(/other\.dict/);
+	});
+
+	test.each(['url', 's3', 'remote', 'cluster', 'merge', 'postgresql'])(
+		'a view that reads through %s() is not created',
+		(name) => {
+			expect(problemOf(`SELECT id FROM d.a INNER JOIN ${name}('x', 'y') AS r ON r.id = a.id`)).toMatch(`${name}()`);
+		},
+	);
+
+	test('no view is attached to a system table that receives real rows', () => {
+		expect(problemOf('SELECT 1 AS id FROM system.query_log')).toMatch(/system\.query_log/);
+		expect(problemOf('SELECT 1 AS id FROM system.one')).toMatch(/no table/);
+	});
+
+	test('constant system tables may be joined, and refreshable views may read any system table', () => {
+		expect(problemOf('SELECT id FROM d.a INNER JOIN system.one AS o ON o.dummy = a.id')).toBeUndefined();
+		expect(problemOf('SELECT 1 AS id FROM system.tables', ' REFRESH EVERY 1 HOUR')).toBeUndefined();
+	});
+
+	test('every statement creates an object of this sandbox', () => {
+		const result = plan(
+			[table('a'), table('b'), dictionary, matView('mv', 'd.b', "SELECT dictGet('d.dict', 'id', id) AS id FROM d.a")],
+			'a',
+		);
+
+		result.steps.forEach((step) => {
+			expect(step.statement).toMatch(/^CREATE (?:TABLE|DICTIONARY|VIEW|MATERIALIZED VIEW) `box`\.`chflow_sandbox_/);
+		});
+	});
+});
+
+describe('findLoopingViews', () => {
+	test('finds a view that writes into its own source', () => {
+		expect(findLoopingViews([['a', 'mv']], new Map([['mv', 'a']]))).toEqual(['mv']);
+	});
+
+	test('cuts only the view that closes a longer loop', () => {
+		const triggers: [string, string][] = [
+			['a', 'ab'],
+			['b', 'bc'],
+			['c', 'ca'],
+		];
+		const targets = new Map([
+			['ab', 'b'],
+			['bc', 'c'],
+			['ca', 'a'],
+		]);
+
+		expect(findLoopingViews(triggers, targets)).toEqual(['ca']);
+	});
+
+	test('accepts a view that only looks its target up', () => {
+		expect(findLoopingViews([['a', 'mv']], new Map([['mv', 'b']]))).toEqual([]);
+	});
+
+	test('accepts several views between the same tables', () => {
+		const triggers: [string, string][] = [
+			['a', 'x'],
+			['a', 'y'],
+		];
+
+		expect(
+			findLoopingViews(
+				triggers,
+				new Map([
+					['x', 'b'],
+					['y', 'b'],
+				]),
+			),
+		).toEqual([]);
+	});
+});

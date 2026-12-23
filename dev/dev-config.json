@@ -1,0 +1,76 @@
+{
+  "databaseConfigs": [
+    {
+      "name": "flow_test",
+      "config": {
+        "connectionSettings": {
+          "url": "http://localhost:44123",
+          "username": "developer",
+          "password": "developer"
+        },
+        "targetDatabases": ["flow_test"],
+        "presentationDatabase": "flow_test",
+        "joinEdgeStyle": "DASHED",
+        "engineArgumentsStyle": "SHORTEN_LONG"
+      }
+    },
+    {
+      "name": "flow_compare_prod",
+      "config": {
+        "connectionSettings": {
+          "url": "http://localhost:44123",
+          "username": "developer",
+          "password": "developer"
+        },
+        "targetDatabases": ["flow_compare_prod"],
+        "presentationDatabase": "flow_compare_prod",
+        "joinEdgeStyle": "DASHED",
+        "engineArgumentsStyle": "SHORTEN_LONG"
+      }
+    },
+    {
+      "name": "flow_compare_dev",
+      "config": {
+        "connectionSettings": {
+          "url": "http://localhost:44123",
+          "username": "developer",
+          "password": "developer"
+        },
+        "targetDatabases": ["flow_compare_dev"],
+        "presentationDatabase": "flow_compare_dev",
+        "joinEdgeStyle": "DASHED",
+        "engineArgumentsStyle": "SHORTEN_LONG"
+      }
+    }
+  ],
+  "exportConfig": {
+    "format": "PDF",
+    "padding": 20
+  },
+  "canvasConfig": {
+    "snapToGrid": true,
+    "gridSize": 15,
+    "backgroundColor": "#e0e0dc",
+    "autoFitView": true
+  },
+  "materializedViewsConfig": {
+    "renderMode": "AS_SELECT"
+  },
+  "mcpConfig": {
+    "enabled": true
+  },
+  "sandboxConfig": {
+    "enabled": true,
+    "connectionSettings": {
+      "url": "http://localhost:44123",
+      "username": "developer",
+      "password": "developer"
+    },
+    "database": "flow_sandbox",
+    "clickhouseSettings": {
+      "allow_reserved_column_names": 1,
+      "allow_suspicious_low_cardinality_types": 1
+    },
+    "maxRows": 100
+  }
+}

@@ -1,5 +1,6 @@
 import { ChTableNodeProps, handleId, statsHandleId } from './ChTableNode';
-import type { ChTableProps } from './ChTable';
+import { FadedTablesContext, type ChTableProps } from './ChTable';
+import ChSandboxPanel from './sandbox/ChSandboxPanel';
 import { edgeTypes, nodeTypes, type CustomNodeType } from '../nodes';
 import { statsInputHandleId, type ChStatsNodeData } from './ChStatsNode';
 import { statsEdgeStyle } from './ChStatsEdge';
@@ -32,6 +33,8 @@ import {
 	type NodeSize,
 } from '../utils/tableLayout';
 import { findSatelliteAnchors } from '../utils/satellites';
+import { findSandboxObject, listSandboxTables, type SandboxSelection } from '../sandbox/selection';
+import type { ActiveSandbox } from '../sandbox/useSandbox';
 
 import {
 	ReactFlow,
@@ -69,11 +72,12 @@ const edgeColors: Record<EdgeStatus, string> = {
 	same: '#000',
 };
 
-const keepNodesReachable = (): void => {};
-
 const statsNodePrefix = 'stats:';
 
 const statsNodeId = (tableId: string): string => `${statsNodePrefix}${tableId}`;
+
+const tableOfNode = (nodeId: string): string =>
+	nodeId.startsWith(statsNodePrefix) ? nodeId.slice(statsNodePrefix.length) : nodeId;
 
 const statsEdgeId = (tableId: string): string => `stats-edge:${tableId}`;
 
@@ -91,12 +95,16 @@ export type ChFlowProps = {
 	edgeStatuses?: ReadonlyMap<string, EdgeStatus>;
 	comparedNames?: ComparedNames;
 	summary?: ComparisonSummaryData;
+	sandboxSelection?: SandboxSelection | null;
 	appSettings: AppSettings | null;
 	dbConfigName: string | null;
 };
 
 export type ChFlowProviderProps = ChFlowProps & {
 	summarySlot?: HTMLElement | null;
+	sandbox?: ActiveSandbox | null;
+	onSandboxOpen?: (start: string, selected?: string) => void;
+	onSandboxSelect?: (table: string) => void;
 	onLayoutReady: (dbConfigName: string) => void;
 };
 
@@ -128,6 +136,10 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	comparedNames,
 	summary,
 	summarySlot,
+	sandboxSelection,
+	sandbox,
+	onSandboxOpen,
+	onSandboxSelect,
 	appSettings,
 	dbConfigName,
 	onLayoutReady,
@@ -240,6 +252,86 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		[nodesInitialized],
 	);
 
+	const sandboxStart: string | null = sandbox?.start ?? null;
+
+	const lineage = useMemo<ReadonlySet<string> | null>(
+		() => (sandboxStart === null ? null : new Set(sandboxSelection?.lineages.get(sandboxStart))),
+		[sandboxStart, sandboxSelection],
+	);
+
+	const shownTableNodes = useMemo<ChTableNodeProps[]>(
+		() => (lineage ? tableNodes.filter((node) => lineage.has(node.table.fullName)) : tableNodes),
+		[tableNodes, lineage],
+	);
+
+	const isShown = (nodeId: string): boolean => !lineage || lineage.has(tableOfNode(nodeId));
+
+	const sandboxObjects = sandbox?.objects;
+
+	const fadedTables = useMemo<ReadonlySet<string>>(
+		() =>
+			new Set(
+				Array.from(lineage ?? []).filter((name) => {
+					const object: string | null = sandboxSelection ? findSandboxObject(sandboxSelection, name) : null;
+
+					return object === null || sandboxObjects?.get(object)?.problem != null;
+				}),
+			),
+		[lineage, sandboxSelection, sandboxObjects],
+	);
+
+	const tablesByName = useMemo<ReadonlyMap<string, ChTableProps>>(
+		() => new Map(tableNodes.map((node): [string, ChTableProps] => [node.table.fullName, node.table])),
+		[tableNodes],
+	);
+
+	const selectOnCanvas = useCallback(
+		(table: string): void => {
+			reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: node.id === table })));
+		},
+		[reactFlowInstance],
+	);
+
+	useEffect(() => {
+		if (!lineage || sandboxStart === null) {
+			return;
+		}
+
+		let isClosed: boolean = false;
+		const viewport = reactFlowInstance.getViewport();
+		const isOutside = (nodeId: string): boolean => !lineage.has(tableOfNode(nodeId));
+
+		reactFlowInstance.setNodes((current) =>
+			current.map((node) =>
+				isOutside(node.id) ? { ...node, selectable: false, style: { ...node.style, visibility: 'hidden' } } : node,
+			),
+		);
+		reactFlowInstance.setEdges((current) => current.map((edge) => ({ ...edge, hidden: isOutside(edge.source) })));
+		selectOnCanvas(sandboxStart);
+
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {
+				if (!isClosed) {
+					reactFlowInstance.fitView({ nodes: Array.from(lineage, (id) => ({ id })), duration: 300 });
+				}
+			});
+		});
+
+		return () => {
+			isClosed = true;
+
+			reactFlowInstance.setNodes((current) =>
+				current.map((node) =>
+					isOutside(node.id)
+						? { ...node, selectable: undefined, style: { ...node.style, visibility: undefined } }
+						: node,
+				),
+			);
+			reactFlowInstance.setEdges((current) => current.map((edge) => ({ ...edge, hidden: false })));
+			reactFlowInstance.setViewport(viewport);
+		};
+	}, [lineage, sandboxStart, reactFlowInstance, selectOnCanvas]);
+
 	const [isExporting, setIsExporting] = useState<boolean>(false);
 	const [locked, setLocked] = useState<boolean>(false);
 
@@ -258,10 +350,10 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			focusedStatus
 				? findTablesWithStatus(tableNodes, focusedStatus)
 				: findMatches(
-						tableNodes.map((node) => node.table),
+						shownTableNodes.map((node) => node.table),
 						searchQuery,
 					),
-		[tableNodes, searchQuery, focusedStatus],
+		[tableNodes, shownTableNodes, searchQuery, focusedStatus],
 	);
 
 	const matchIds = useMemo<string[]>(
@@ -326,7 +418,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		setSearchQuery(query);
 		centerOnFirst(
 			findMatches(
-				tableNodes.map((node) => node.table),
+				shownTableNodes.map((node) => node.table),
 				query,
 			),
 		);
@@ -383,7 +475,10 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent): void => {
-			if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('.MuiModal-root'))) {
+			if (
+				event.key !== 'Escape' ||
+				(event.target instanceof Element && event.target.closest('.MuiModal-root, .nokey'))
+			) {
 				return;
 			}
 
@@ -415,13 +510,15 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			if (
 				event.target instanceof Element &&
 				(event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') ||
-					event.target.closest('.MuiModal-root'))
+					event.target.closest('.MuiModal-root, .nokey'))
 			) {
 				return;
 			}
 
 			event.preventDefault();
-			reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: true })));
+			reactFlowInstance.setNodes((current) =>
+				current.map((node) => ({ ...node, selected: node.style?.visibility !== 'hidden' })),
+			);
 		};
 
 		window.addEventListener('keydown', onKeyDown);
@@ -437,6 +534,11 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	const statsTableIds = useMemo<ReadonlySet<string>>(
 		() => new Set(tableNodes.filter((node) => node.table.hasStats).map((node) => node.table.fullName)),
 		[tableNodes],
+	);
+
+	const sandboxTableIds = useMemo<ReadonlySet<string> | null>(
+		() => (sandboxSelection && sandboxStart === null ? listSandboxTables(sandboxSelection) : null),
+		[sandboxSelection, sandboxStart],
 	);
 
 	const openMenu = (event: MouseEvent | globalThis.MouseEvent, nodeId: string | null): void => {
@@ -461,6 +563,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 					.filter((node) => node.selected)
 					.map((node) => node.id),
 				statsTableIds,
+				sandboxTableIds,
 				locked,
 			},
 		});
@@ -471,13 +574,16 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 	const openSelectionMenu = (event: MouseEvent): void => {
 		const point = reactFlowInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY });
 
-		const boxes: IdBox[] = reactFlowInstance.getNodes().map((node) => ({
-			id: node.id,
-			x: node.position.x,
-			y: node.position.y,
-			width: node.measured?.width ?? 250,
-			height: node.measured?.height ?? 100,
-		}));
+		const boxes: IdBox[] = reactFlowInstance
+			.getNodes()
+			.filter((node) => isShown(node.id))
+			.map((node) => ({
+				id: node.id,
+				x: node.position.x,
+				y: node.position.y,
+				width: node.measured?.width ?? 250,
+				height: node.measured?.height ?? 100,
+			}));
 
 		openMenu(event, findBoxAt(boxes, point));
 	};
@@ -615,6 +721,20 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		}
 	};
 
+	const listShownNodes = (): { id: string }[] | undefined =>
+		lineage
+			? reactFlowInstance
+					.getNodes()
+					.filter((node) => isShown(node.id))
+					.map(({ id }) => ({ id }))
+			: undefined;
+
+	const selectInSandbox = (event: MouseEvent, node: Node): void => {
+		if (sandbox && node.type === 'ch-table') {
+			onSandboxSelect?.(node.id);
+		}
+	};
+
 	const menuHandlers: MenuHandlers = {
 		showStats: (tableIds) => {
 			const placed: EdgeBox[] = [];
@@ -622,7 +742,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			tableIds.forEach((tableId) => showStats(tableId, placed));
 		},
 		fitView: () => {
-			reactFlowInstance.fitView({ duration: 300 });
+			reactFlowInstance.fitView({ duration: 300, nodes: listShownNodes() });
 		},
 		toggleLock: () => {
 			if (!locked) {
@@ -634,62 +754,86 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		closeStats: (tableIds) =>
 			reactFlowInstance.deleteElements({ nodes: tableIds.map((id) => ({ id: statsNodeId(id) })) }),
 		exportDiagram: (format, nodeIds) => {
-			exportFlow(format, nodeIds);
+			exportFlow(format, nodeIds ?? listShownNodes()?.map((node) => node.id));
 		},
+		openSandbox: (tableId) => onSandboxOpen?.(tableId),
 	};
 
 	return appSettings ? (
 		<SearchContext.Provider value={searchContextValue}>
 			<DiffPanelContext.Provider value={comparedNames ? setDiffTableId : null}>
-				<ReactFlow
-					id="clickhouse-dag-flow"
-					className="ch-show-selection"
-					multiSelectionKeyCode={multiSelectionKeys}
-					style={{ background: appSettings.canvasConfig.backgroundColor }}
-					nodes={nodes}
-					edges={edges}
-					onNodesChange={onNodesChange}
-					onEdgesChange={onEdgesChange}
-					nodeTypes={nodeTypes}
-					edgeTypes={edgeTypes}
-					onNodeClick={keepNodesReachable}
-					onNodeContextMenu={openNodeMenu}
-					onSelectionContextMenu={openSelectionMenu}
-					onPaneContextMenu={(event) => openMenu(event, null)}
-					onNodesDelete={removeStatsOfDeletedTables}
-					minZoom={0.1}
-					maxZoom={1}
-					proOptions={{ hideAttribution: true }}
-					snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
-					snapToGrid={appSettings.canvasConfig.snapToGrid}
-					nodesDraggable={!locked}
-					nodesConnectable={!locked}
-					elementsSelectable={!locked}
-				>
-					{isExporting && (
-						<Panel position="bottom-left" export-hide="true">
-							<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
-								<CircularProgress size={14} color="inherit" aria-label="Exporting" />
-								<span>Exporting…</span>
-							</Stack>
-						</Panel>
-					)}
+				<FadedTablesContext.Provider value={fadedTables}>
+					<div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+						<div style={{ flex: 1, minHeight: 0 }}>
+							<ReactFlow
+								id="clickhouse-dag-flow"
+								className="ch-show-selection"
+								multiSelectionKeyCode={multiSelectionKeys}
+								style={{ background: appSettings.canvasConfig.backgroundColor }}
+								nodes={nodes}
+								edges={edges}
+								onNodesChange={onNodesChange}
+								onEdgesChange={onEdgesChange}
+								nodeTypes={nodeTypes}
+								edgeTypes={edgeTypes}
+								onNodeClick={selectInSandbox}
+								deleteKeyCode={sandbox ? null : 'Backspace'}
+								onNodeContextMenu={openNodeMenu}
+								onSelectionContextMenu={openSelectionMenu}
+								onPaneContextMenu={(event) => openMenu(event, null)}
+								onNodesDelete={removeStatsOfDeletedTables}
+								minZoom={0.1}
+								maxZoom={1}
+								proOptions={{ hideAttribution: true }}
+								snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
+								snapToGrid={appSettings.canvasConfig.snapToGrid}
+								nodesDraggable={!locked}
+								nodesConnectable={!locked}
+								elementsSelectable={!locked}
+							>
+								{isExporting && (
+									<Panel position="bottom-left" export-hide="true">
+										<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
+											<CircularProgress size={14} color="inherit" aria-label="Exporting" />
+											<span>Exporting…</span>
+										</Stack>
+									</Panel>
+								)}
 
-					{searchOpen && (
-						<Panel position="top-right" export-hide="true">
-							<ChSearch
-								query={searchQuery}
-								onQueryChange={changeSearchQuery}
-								matchCount={matchIds.length}
-								activeIndex={activeMatchIndex}
-								onNext={() => stepMatch(1)}
-								onPrevious={() => stepMatch(-1)}
-								onClose={closeSearch}
-								inputRef={searchInputRef}
+								{searchOpen && (
+									<Panel position="top-right" export-hide="true">
+										<ChSearch
+											query={searchQuery}
+											onQueryChange={changeSearchQuery}
+											matchCount={matchIds.length}
+											activeIndex={activeMatchIndex}
+											onNext={() => stepMatch(1)}
+											onPrevious={() => stepMatch(-1)}
+											onClose={closeSearch}
+											inputRef={searchInputRef}
+										/>
+									</Panel>
+								)}
+							</ReactFlow>
+						</div>
+
+						{sandbox && sandboxSelection && dbConfigName && (
+							<ChSandboxPanel
+								configName={dbConfigName}
+								allowsRealData={appSettings.sandboxAllowsRealData}
+								maxRows={appSettings.sandboxMaxRows}
+								sandbox={sandbox}
+								selection={sandboxSelection}
+								tables={tablesByName}
+								onSelect={(table) => {
+									selectOnCanvas(table);
+									onSandboxSelect?.(table);
+								}}
+								onReopen={() => onSandboxOpen?.(sandbox.start, sandbox.selected)}
 							/>
-						</Panel>
-					)}
-				</ReactFlow>
+						)}
+					</div>
+				</FadedTablesContext.Provider>
 			</DiffPanelContext.Provider>
 
 			{comparedNames && diffTable?.diff?.definitions && (

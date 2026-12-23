@@ -4,7 +4,7 @@ ch-flow: a Next.js (App Router) web app that visualizes ClickHouse data flows (t
 
 ## Stack
 
-Next.js 15 (App Router, `output: 'standalone'`), React 19, TypeScript (strict), `@xyflow/react` (graph canvas; the layered layout is our own), MUI 7 + Tailwind 4, `@clickhouse/client`, `@modelcontextprotocol/server`, `znv`/`zod` (env parsing), `jspdf`/`svg2pdf.js`/`dom-to-svg` (export), Jest 30 + Testing Library (jsdom).
+Next.js 16 (App Router, `output: 'standalone'`), React 19, TypeScript (strict), `@xyflow/react` (graph canvas; the layered layout is our own), MUI 9 + Tailwind 4, `@clickhouse/client`, `@modelcontextprotocol/server`, `znv`/`zod` (env parsing), `jspdf`/`svg2pdf.js`/`dom-to-svg` (export), `sql-formatter` (definitions), `@faker-js/faker` (sandbox rows, loaded on demand), Jest 30 + Testing Library (jsdom).
 
 ## Commands
 
@@ -13,25 +13,27 @@ npm run dev           # dev server on :3000
 npm run build         # production build (standalone)
 npm test              # jest (tests live in __tests__/)
 npm test -- <pattern> # single test file
-npm run lint          # next lint (use lint:fix to autofix)
+npm run lint          # eslint . (use lint:fix to autofix)
 npm run typecheck     # tsc --noEmit
 npm run format        # prettier --write . (format:check to verify)
 ```
 
-Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — starts ClickHouse on `localhost:44123` (user/password `developer`, db `flow_test`) and applies `dev/migrations/*.up.sql` via ch-migrate. `app/config/dev-config.json` points at it. `.devcontainer/` is a separate Codespaces demo (bank_demo / shop_demo).
+Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — starts ClickHouse on `localhost:44123` (user/password `developer`, db `flow_test`), with PostgreSQL and Kafka for the external tables, and applies `dev/migrations/*.up.sql` via ch-migrate. `dev/dev-config.json` points at it. `.devcontainer/` is a separate Codespaces demo (bank_demo / shop_demo).
 
 ## Architecture
 
 - `app/page.tsx` — single client page. Calls server actions, builds a `ChModel`, maps to node props, renders `ChFlowProvider`.
-- `app/actions.ts` — `'use server'` actions: `getAvailableDatabases`, `getDatabaseInfo(configName)`, `getAppSettings`. Only place the client talks to ClickHouse (via server). Browser never sees connection settings.
-- `app/db/` — ClickHouse client (`createClient`, `executeQuery`) and queries against `system.tables` / `system.columns` (`tables.ts`, `columns.ts`).
-- `app/schema/ChModel.ts` — builds tables/columns map and **table-to-table transitions by regex-parsing `create_table_query`** (`TO`, `FROM`, optionally `JOIN` clauses; also `extractRefreshExpression` for refreshable MVs). Edge detection is regex-based, so changes here need tests.
-- `app/components/` — `ChFlow` (React Flow canvas, export), `ChTableNode`/`ChTable*`/`ChEngine*`/`ChColumn` (node rendering), `DatabaseSelector`, `SqlTableInfo`.
+- `app/actions.ts` — `'use server'` actions: `getAvailableDatabases`, `getDatabaseInfo`, `getComparisonInfo`, `getTableStats`, `getAppSettings`. Together with `app/sandbox/actions.ts`, the only place where the client talks to ClickHouse (via server). Browser never sees connection settings.
+- `app/db/` — ClickHouse client (`createClient`, `executeQuery`) and queries against `system.tables` / `system.columns` (`tables.ts`, `columns.ts`), table stats (`stats.ts`) and error messages that are safe to show (`errors.ts`).
+- `app/schema/ChModel.ts` — builds tables/columns map and **table-to-table transitions by regex-parsing `create_table_query`** (`TO`, `FROM`, optionally `JOIN` clauses; also `extractRefreshExpression` for refreshable MVs). Edge detection is regex-based, so changes here need tests. References that these clauses don't express (`Distributed`, dictionaries, `dictGet`) are found by `ChReferences.ts`.
+- `app/schema/ChDiff.ts` — compares the schemas of two databases, with definitions brought to a canonical form by the tokenizer in `ChDdl.ts`.
+- `app/components/` — `ChFlow` (React Flow canvas, export), `ChTableNode`/`ChTable*`/`ChEngine*`/`ChColumn` (node rendering), `ChStats*` (stats next to a table), `ChDiffPanel` and `ComparisonSummary` (comparison), `DatabaseSelector`, `SqlTableInfo`.
 - `app/utils/tableLayout.ts` — table placement: each lineage is laid out on its own and stacked, tables without edges form a grid below. `layerOrder.ts` assigns columns and orders them to reduce edge crossings (a table joined by only one view stays below that view's data sources); `layerPositions.ts` sets vertical positions. Distributed tables take no column: each is stacked under its local table (`satellites.ts` finds the pairs). An edge that closes a cycle leaves the left side and enters the right side of its tables, and every edge end on a side gets its own handle slot (`routeTransitions`, `assignHandles`). `cycles.ts` finds the cycles that `get_lineage` reports.
-- `app/nodes/index.ts` — React Flow custom `nodeTypes` (`ch-table`).
-- `app/utils/export.ts` — PDF/SVG export.
+- `app/nodes/index.ts` — React Flow custom `nodeTypes` (`ch-table`, `ch-stats`) and `edgeTypes`.
+- `app/utils/export.ts` — PDF/SVG export, with `exportLayout.ts` and `exportSvg.ts`.
 - `app/mcp/` — MCP endpoint for AI agents at `/mcp` (off by default, enabled in the dev config). `route.ts` handles access, `server.ts` defines the tools, `lineage.ts` traverses the edges of `ChModel`, `compare.ts` and `stats.ts` shape the output of those tools.
-- `app/config/` — config loading. `env.ts` validates `CHF_*` env vars with zod; `index.ts` merges config file + env vars + defaults. Precedence: **env var > config file > default**. A single DB can be defined purely via `CHF_DB_*` env vars and is prepended to `databaseConfigs`. Config file path: `app/config/dev-config.json` when `NODE_ENV !== 'production'`, else `CHF_CONFIG_PATH` (default `/app/config/config.json`). Config is cached unless `CHF_CACHE_CONFIG=false`.
+- `app/sandbox/` — test data in an empty copy of a lineage, with the real views (off by default, enabled in the dev config, database `flow_sandbox`). `selection.ts` decides which objects are copied, for both the menu and the server; `plan.ts` composes the statements, with names rewritten by `rewrite.ts`; `session.ts` runs them and does every read, insert, delete and drop; `actions.ts` are its server actions; `names.ts` defines the names of the copies. Nothing is kept in server memory: the browser holds the sandbox id, and a marker table in the database holds its expiry. `sweeper.ts` (started by `instrumentation.ts`) drops expired ones, `close/route.ts` is called when the tab closes. The panel is in `app/components/sandbox/`, its rows come from `fakeRows.ts`. Copy and paste use only `JSONCompactEachRowWithNamesAndTypes`: ClickHouse writes and parses the values, and `transfer.ts` only checks and counts the lines. `Save` sends rows as `JSONStringsEachRow`, or as `TSKV` when a cell needs the difference between null and the word NULL. ClickHouse parses the values in both. `cellText.ts` turns values into the text of a cell. `columnTypes.ts` parses column types, `cellValues.ts` reads and writes arrays, maps and tuples, `rowDetails.ts` decides what opens below a row. `lineBreaks.ts` keeps the line breaks of a value, which browsers remove from an `input` and change in a `textarea`: every input that may hold one goes through `TextInput`, which opens `ChSandboxTextBox` for it. Code that only the sandbox uses belongs here, not in `app/utils/` or `app/schema/`.
+- `app/config/` — config loading. `env.ts` validates `CHF_*` env vars with zod; `index.ts` merges config file + env vars + defaults. Precedence: **env var > config file > default**. A single DB can be defined purely via `CHF_DB_*` env vars and is prepended to `databaseConfigs`. Config file path: `dev/dev-config.json` when `NODE_ENV !== 'production'`, else `CHF_CONFIG_PATH` (default `/app/config/config.json`). Config is cached unless `CHF_CACHE_CONFIG=false`.
 
 ## MCP
 
@@ -53,11 +55,51 @@ When developing the app:
 - MCP exposes schema, lineage and table stats only: read-only, never table rows or connection settings. ClickHouse error messages can quote row values, so don't return them.
 - Tool names, parameters and result shapes are user-facing. Update `MCP-Server.md` in the wiki when they change.
 
+## ClickHouse
+
+- Never change settings of a server, a user, a profile or a real table, and never turn on a setting without the user knowing. ch-flow may only send settings with its own requests, and only those that a statement of its own cannot work without. Tables that the sandbox creates may have table settings of their own.
+- Settings that allow something, such as `allow_suspicious_*`, are the user's decision. They come from the config (`sandboxConfig.clickhouseSettings`), which also wins over what ch-flow sends. Every setting that ch-flow sends is listed with its reason in `Sandbox.md` in the wiki.
+- Support every column type, including rare ones: integers up to 256 bits and `Decimal`s of any size without losing digits, all variants of dates, times and intervals, geo types, `UUID`, `IPv4`/`IPv6`, `JSON`, `Variant`, `Dynamic`, `QBit`, and `AggregateFunction` / `SimpleAggregateFunction`.
+- Support types inside types at any depth: `Array`, `Map`, `Tuple`, `Nested` (also with `flatten_nested = 0`, inside another `Nested` and in an `Array`), `Nullable`, `LowCardinality` and `Enum`.
+- Values travel as text. Never pass one through a JavaScript number if it could lose digits.
+
+## Sandbox
+
+The sandbox may share a server, and even a database, with real data. Keep these rules when changing it:
+
+- Create a view, or point a dictionary at its source, only if everything it reads is in the sandbox. A view's target and a dictionary's connection are always composed by ch-flow, never taken from the original definition.
+- Every statement that writes goes through `SandboxSession` and accepts only names with the prefix of that sandbox. The browser sends table names and values, never SQL.
+- Source databases are only read, and only to copy rows, which `allowRealData = false` in `sandboxConfig` forbids. The server checks it, not only the panel. Queues such as `Kafka` are never read.
+- `getTables` and `getColumns` skip sandbox names, so they don't reach the canvas, comparisons or MCP.
+- Let ClickHouse do the work. Data passes through real tables, materialized views and dictionaries, and defaults, computed columns, merges and refreshes come from the server. Don't calculate or imitate their results in ch-flow.
+- External tables (`Kafka`, `PostgreSQL`, `S3`, `URL`, ...) in a lineage are backed by a local table, and `Distributed` tables by the copy of their local table. The copies never read from or send to an outside system.
+- Virtual columns of external tables, such as `_timestamp` of `Kafka`, come from a fixed list per engine in `plan.ts`. A copy gets one only if its engine has it and a view reads it from that table. Don't look them up on the server: `system.columns` doesn't have them, and `DESCRIBE` would need a setting that `readonly = 1` users can't send, or a query per column that fails when the column is missing. When one is missing from the list, add it with the type from the ClickHouse source. `_shard_num` of `Distributed` goes into the copy of its local table, so `Import` must not ask the real local table for it. `_table` and `_database` of `Merge` are not added when the server reserves these names.
+- Whenever the sandbox behaves differently from production, such as a replaced table or a view that is not created, the panel must warn about it and say why and what it changes.
+- `Memory` and `Log` tables become `MergeTree` only so that single rows can be deleted, as `replaceMemoryTables` and `replaceLogTables` in `sandboxConfig` say. `MergeTree` tables, without replication, and `Set`, `Join` and `Null` tables always keep their engine.
+- Everything local in a lineage can be opened, and so can a local table on its own if it keeps rows. External objects on their own cannot. The tests in `__tests__/sandboxSelection.test.ts` fix these rules.
+- A type that a table can have must be created, copied, shown, inserted, pasted and generated without changing the value. The exceptions are listed under `Limits` in `Sandbox.md` in the wiki. Edit composite values item by item where possible, and as text otherwise. Add new types to a migration such as `030_special_types.up.sql`, and compare values with the real table after copying and after saving them from the panel.
+- New statements may need new rights: update the grants in `Sandbox.md` in the wiki.
+
+To check a change against the dev ClickHouse, open a sandbox for tables of different kinds (`raw_input`, `dictionary_visits`, `distributed_input`, `distributed_requests`, `kafka_clicks_queue`, `refresh_source`, `cyclic_orders_local`, `standalone_logs`, `special_types`, `virtual_visits`, `memory_latest`) and make sure that no `chflow_sandbox_*` tables are left after closing it.
+
 ## Wiki
 
-User-facing docs (config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Config-File.md`, `Environment-Variables.md`, `MCP-Server.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
+User-facing docs (usage, config file format, `CHF_*` env vars) live in the GitHub wiki, a separate git repo (`https://github.com/MikeAmputer/clickhouse-flow.wiki.git`, branch `master`) cloned next to the main checkout as `clickhouse-flow.wiki/`. Pages: `Home.md`, `Usage.md`, `Config-File.md`, `Environment-Variables.md`, `Secure-Connections.md`, `Database-Comparison.md`, `MCP-Server.md`, `Sandbox.md`. Clone it there if missing, request directory access if the session lacks it, and `git pull` before reading or editing. It is committed and pushed separately from this repo; a push publishes immediately, so push only when asked.
 
 Wikis have no pull requests and only `master` is published, so review happens before the push. When a code change needs a docs update, draft it in the local clone (uncommitted or on a local branch) and show the diff alongside the code PR. Merge into `master` and push only when asked, ideally after the release containing the feature is out.
+
+## Tests
+
+Every second of `npm test` is paid by each developer and pipeline, so the repository holds only tests of logic. Cover behavior that could break, not every detail.
+
+- Commit tests of logic: SQL parsing and rewriting, schema, edge detection and lineage, comparison, database queries and errors, config, MCP, sandbox rules, value parsing and formatting.
+- **Never commit UI tests**, not even for a bug fix. That means anything that:
+  - renders a component or a page, or uses `render`, `screen`, `fireEvent` or snapshots;
+  - checks styles, colors, sizes, positions, table placement or how an export looks;
+  - checks what a menu, form, dialog or other control contains, or that a click calls its handler.
+- When a component holds logic worth testing, move that logic to a plain function and test the function. A hook with logic of its own may be tested with `renderHook`, as in `__tests__/useSandbox.test.tsx`.
+- To check UI while working, use the browser preview or a temporary test. Name it `__tests__/tmp-<name>.test.tsx`, run only that file with `npm test -- tmp-<name>`, and delete it before finishing the task, whether it passed or not. Never commit it, and make sure that `git status` shows no `tmp-` files.
+- Don't raise the run time without need: no real timers or waiting, and no module reloads per test when one load is enough.
 
 ## Conventions
 
@@ -68,7 +110,8 @@ Wikis have no pull requests and only `master` is published, so review happens be
 - Scope: keep changes limited to what was asked. Don't refactor, reformat, rename, or restyle code unrelated to the task, and don't retrofit existing code to newer conventions, unless asked. Mention such opportunities instead of acting on them. The conventions below apply to code you write or modify.
 - Types: be explicit. Every function (declarations, arrow functions assigned to variables, methods, exported or not) declares parameter types and an explicit return type; inline callbacks passed to `map`/`filter`/etc. may rely on inference. Annotate variables whenever the type isn't plain from the initializer (empty arrays/objects, `null` initial values, results of untyped calls) and model data with named `type`s rather than inline shapes. Never annotate types that are trivially inferable (`const n: number = 0`, `const s: string = 'a'`, `const x: Foo = new Foo()`, default parameters like `flag: boolean = false`) — it's noise and ESLint's `no-inferrable-types` flags the primitive cases. Never use `any` as a shortcut even though the lint rule is off.
 - Comments: write none by default. No `//` comments, and no one-line `/** ... */` comments on fields, types, or functions — names and types should carry the meaning. The only allowed comment is a multi-line block at the top of a file that documents an external syntax or format the file handles (e.g. the grammar of the ClickHouse clause a parser targets). Don't restate what the code does, add `@param`/`@returns` tags, or document obvious behavior.
-- Adding a new setting: add the type + default + env substitution in `app/config/index.ts`, the env var in `app/config/env.ts`, and, if the client needs it, expose it through `AppSettings` in `app/actions.ts`. `AppSettings` is sent to the browser, so server-only settings and secrets (such as `mcpConfig`) stay out of it. Env vars are documented in the project wiki, so note user-facing additions in the PR.
+- Hints: a tooltip is one sentence without a period at the end. What to do about it goes after a colon, as in `Only the whole table can be copied here: press Esc to deselect the rows`. Text shown in the page itself, such as messages and dialog descriptions, keeps normal punctuation.
+- Adding a new setting: add the type + default + env substitution in `app/config/index.ts`, the env var in `app/config/env.ts`, and, if the client needs it, expose it through `AppSettings` in `app/actions.ts`. `AppSettings` is sent to the browser, so server-only settings and secrets (such as `mcpConfig` and `sandboxConfig`) stay out of it. Env vars are documented in the project wiki, so note user-facing additions in the PR.
 - Server-only code (config, db, ENV) must stay out of client components; reach it through server actions.
 
 ## Release

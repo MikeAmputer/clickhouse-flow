@@ -4,9 +4,15 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { ConfigFile, DatabaseConfig } from '../app/config';
+import type { ConfigFile, DatabaseConfig, SandboxConfig } from '../app/config';
 
 type ConfigModule = typeof import('../app/config');
+
+const zod: typeof import('zod') = jest.requireActual('zod');
+const znv: typeof import('znv') = jest.requireActual('znv');
+
+jest.doMock('zod', () => zod);
+jest.doMock('znv', () => znv);
 
 const originalEnv: NodeJS.ProcessEnv = process.env;
 const directory: string = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-flow-config-'));
@@ -443,5 +449,139 @@ describe('engine arguments style', () => {
 		const config = loadEntries([], { ...envDatabase('db'), CHF_DB_ENGINE_ARGUMENTS_STYLE: style });
 
 		expect(styleOf(config)).toBe(style);
+	});
+});
+
+describe('sandbox config', () => {
+	const complete = {
+		enabled: true,
+		connectionSettings: { url: 'https://file-host:8443', username: 'file-user', password: 'file-password' },
+		database: 'file_db',
+	};
+
+	const loadSandbox = (section: unknown, env: Record<string, string> = {}): SandboxConfig =>
+		loadFile({ sandboxConfig: section }, env).getConfig().sandboxConfig;
+
+	let logged: jest.SpyInstance;
+
+	beforeEach(() => {
+		logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		logged.mockRestore();
+	});
+
+	test('is off by default', () => {
+		expect(loadSandbox(undefined)).toMatchObject({ enabled: false, lifetimeMinutes: 120, requestTimeoutSeconds: 30 });
+		expect(loadSandbox({ ...complete, enabled: undefined }).enabled).toBe(false);
+		expect(logged).not.toHaveBeenCalled();
+	});
+
+	test('is read from the file', () => {
+		const section = {
+			...complete,
+			lifetimeMinutes: 5,
+			requestTimeoutSeconds: 60,
+			allowRealData: false,
+			maxRows: 50,
+			replaceLogTables: true,
+			replaceMemoryTables: true,
+			clickhouseSettings: { allow_suspicious_codecs: 1 },
+		};
+
+		expect(loadSandbox(section)).toEqual(section);
+	});
+
+	test('env variables win over the file', () => {
+		const env: Record<string, string> = {
+			CHF_SANDBOX_DB_URL: 'https://env-host:8443',
+			CHF_SANDBOX_DB_USERNAME: 'env-user',
+			CHF_SANDBOX_DB_PASSWORD: 'env-password',
+			CHF_SANDBOX_DB_NAME: 'env_db',
+			CHF_SANDBOX_DB_TLS_CERT_PATH: '/cert',
+			CHF_SANDBOX_DB_TLS_KEY_PATH: '/key',
+			CHF_SANDBOX_LIFETIME_MINUTES: '1.5',
+			CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS: '90',
+			CHF_SANDBOX_ALLOW_REAL_DATA: 'false',
+			CHF_SANDBOX_MAX_ROWS: '25',
+			CHF_SANDBOX_REPLACE_LOG_TABLES: 'true',
+			CHF_SANDBOX_REPLACE_MEMORY_TABLES: 'false',
+			CHF_SANDBOX_CLICKHOUSE_SETTINGS: '{"allow_suspicious_codecs": 1, "max_threads": "2", "async_insert": true}',
+		};
+
+		expect(
+			loadSandbox({ ...complete, replaceMemoryTables: true, clickhouseSettings: { max_memory_usage: 1 } }, env),
+		).toEqual({
+			enabled: true,
+			connectionSettings: {
+				url: 'https://env-host:8443',
+				username: 'env-user',
+				password: 'env-password',
+				tls: { certPath: '/cert', keyPath: '/key' },
+			},
+			database: 'env_db',
+			lifetimeMinutes: 1.5,
+			requestTimeoutSeconds: 90,
+			allowRealData: false,
+			maxRows: 25,
+			replaceLogTables: true,
+			replaceMemoryTables: false,
+			clickhouseSettings: { allow_suspicious_codecs: 1, max_threads: '2', async_insert: true },
+		});
+	});
+
+	test('can be set up and switched off by env variables alone', () => {
+		const env: Record<string, string> = {
+			CHF_SANDBOX_ENABLED: 'true',
+			CHF_SANDBOX_DB_URL: 'http://env-host:8123',
+			CHF_SANDBOX_DB_USERNAME: 'env-user',
+			CHF_SANDBOX_DB_NAME: 'env_db',
+		};
+
+		expect(loadSandbox(undefined, env).enabled).toBe(true);
+		expect(loadSandbox(complete, { CHF_SANDBOX_ENABLED: 'false' }).enabled).toBe(false);
+	});
+
+	test.each<[string, Record<string, unknown>, string]>([
+		['a url', { connectionSettings: { username: 'u', password: '' } }, 'connectionSettings.url is empty'],
+		['a user', { connectionSettings: { url: 'http://h', password: '' } }, 'connectionSettings.username is empty'],
+		['a connection', { connectionSettings: 'http://h' }, 'connectionSettings.url is empty'],
+		['a database', { database: '' }, 'database is empty'],
+		['a positive lifetime', { lifetimeMinutes: 0 }, 'lifetimeMinutes is not a positive number'],
+		['a positive timeout', { requestTimeoutSeconds: 0 }, 'requestTimeoutSeconds is not a positive whole number'],
+		['a whole number of rows', { maxRows: 1.5 }, 'maxRows is not a positive whole number'],
+		['a yes or no about real data', { allowRealData: 'no' }, 'allowRealData is not true or false'],
+		['a yes or no', { replaceLogTables: 'no' }, 'replaceLogTables is not true or false'],
+		['an object of settings', { clickhouseSettings: ['max_threads'], database: '' }, 'clickhouseSettings is not'],
+		['a value for every setting', { clickhouseSettings: { max_threads: null } }, 'clickhouseSettings is not'],
+		[
+			'a complete certificate',
+			{ connectionSettings: { ...complete.connectionSettings, tls: { certPath: '/cert' } } },
+			'connectionSettings.tls.keyPath is empty',
+		],
+	])('is off and says why without %s', (_, section, problem) => {
+		expect(loadSandbox({ ...complete, ...section }).enabled).toBe(false);
+		expect(logged).toHaveBeenCalledWith(expect.stringContaining(problem));
+	});
+
+	test('blank tls settings are ignored, and a section of the wrong shape is off', () => {
+		const tls = { certPath: '', keyPath: '' };
+
+		expect(loadSandbox({ ...complete, connectionSettings: { ...complete.connectionSettings, tls } })).toEqual({
+			...complete,
+			lifetimeMinutes: 120,
+			requestTimeoutSeconds: 30,
+			allowRealData: true,
+			maxRows: 1000,
+			replaceLogTables: false,
+			replaceMemoryTables: false,
+			clickhouseSettings: {},
+		});
+		expect(loadSandbox('on').enabled).toBe(false);
+	});
+
+	test.each(['false', 'true', 1])('is not enabled by the non-boolean %p', (enabled) => {
+		expect(loadSandbox({ ...complete, enabled }).enabled).toBe(false);
 	});
 });

@@ -35,7 +35,7 @@ const targetStyles: Record<DiffRow['status'], CellStyle> = {
 	changed: { row: '#e9f4e8', segment: '#b4dab1' },
 };
 
-async function formatDefinition(sql: string | null): Promise<string | null> {
+export async function formatDefinition(sql: string | null): Promise<string | null> {
 	if (sql == null) {
 		return null;
 	}

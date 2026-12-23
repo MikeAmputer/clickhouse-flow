@@ -61,17 +61,17 @@ type Clause = {
 
 type TokenKind = 'word' | 'identifier' | 'string' | 'symbol';
 
-type Token = {
+export type Token = {
 	kind: TokenKind;
 	value: string;
 };
 
-type SourceToken = Token & {
+export type SourceToken = Token & {
 	start: number;
 	end: number;
 };
 
-type TokenRange = {
+export type TokenRange = {
 	start: number;
 	end: number;
 };
@@ -94,8 +94,8 @@ const maskedValue: Token = { kind: 'symbol', value: '?' };
 
 const tokenRegex = /'(?:[^'\\]|\\.|'')*'|`(?:[^`\\]|\\.|``)*`|"(?:[^"\\]|\\.|"")*"|[\p{L}\p{N}_$]+|\S/gu;
 const plainIdentifierRegex = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
-const replicatedEngineRegex = /^(?:Replicated|Shared)(\w*MergeTree)$/;
-const qualifiedNameFunctionRegex = /^(?:[Dd]ictionary|dictGet\w*|dictHas|dictIsIn|joinGet\w*)$/;
+export const replicatedEngineRegex = /^(?:Replicated|Shared)(\w*MergeTree)$/;
+export const qualifiedNameFunctionRegex = /^(?:[Dd]ictionary|dictGet\w*|dictHas|dictIsIn|joinGet\w*)$/;
 const leadingDatabaseFunctions: ReadonlySet<string> = new Set([
 	'merge',
 	'loop',
@@ -261,7 +261,7 @@ export function normalizeEngine(engineFull: string, options: DdlNormalization): 
 	return render(tokens.slice(0, end));
 }
 
-function tokenize(sql: string): SourceToken[] {
+export function tokenize(sql: string): SourceToken[] {
 	return Array.from(sql.matchAll(tokenRegex), (match): SourceToken => {
 		const text: string = match[0];
 		const position = { start: match.index, end: match.index + text.length };
@@ -293,7 +293,12 @@ function render(tokens: Token[]): string {
 		.join(' ');
 }
 
-function findAtTopLevel(tokens: Token[], start: number, end: number, matches: (index: number) => boolean): number {
+export function findAtTopLevel(
+	tokens: Token[],
+	start: number,
+	end: number,
+	matches: (index: number) => boolean,
+): number {
 	let depth: number = 0;
 
 	for (let index = start; index < end; index++) {
@@ -325,7 +330,7 @@ function withoutComments(tokens: Token[]): Token[] {
 	return tokens.filter((_, index) => !isCommentClause(tokens, index) && !isCommentClause(tokens, index - 1));
 }
 
-function isColumnOptionAt(tokens: Token[], index: number): boolean {
+export function isColumnOptionAt(tokens: Token[], index: number): boolean {
 	const token: Token = tokens[index];
 	const previous: Token = tokens[index - 1];
 
@@ -354,7 +359,7 @@ function startsClauseExpression(tokens: Token[], index: number): boolean {
 	return clause !== null && twoWordClauses.get(clause) === tokens[index - 1].value;
 }
 
-function clauseAt(tokens: Token[], index: number): string | null {
+export function clauseAt(tokens: Token[], index: number): string | null {
 	const token: Token = tokens[index];
 	const previous: Token | undefined = tokens[index - 1];
 
@@ -664,7 +669,7 @@ function singleToken(tokens: Token[], range: TokenRange | undefined): Token | un
 	return range && range.end - range.start === 1 ? tokens[range.start] : undefined;
 }
 
-function splitArguments(tokens: Token[], openIndex: number): TokenRange[] {
+export function splitArguments(tokens: Token[], openIndex: number): TokenRange[] {
 	const close: number = findClosingParenthesis(tokens, openIndex);
 	const result: TokenRange[] = [];
 	let depth: number = 0;
@@ -688,7 +693,7 @@ function splitArguments(tokens: Token[], openIndex: number): TokenRange[] {
 	return result;
 }
 
-function findClosingParenthesis(tokens: Token[], openIndex: number): number {
+export function findClosingParenthesis(tokens: Token[], openIndex: number): number {
 	let depth: number = 0;
 
 	for (let index = openIndex; index < tokens.length; index++) {
@@ -768,7 +773,7 @@ function isTablePosition(tokens: Token[], index: number): boolean {
 	return tablePositionWords.has(word);
 }
 
-function isQualifier(tokens: Token[], index: number): boolean {
+export function isQualifier(tokens: Token[], index: number): boolean {
 	return (
 		isName(tokens[index]) &&
 		isSymbol(tokens[index + 1], '.') &&
@@ -777,14 +782,14 @@ function isQualifier(tokens: Token[], index: number): boolean {
 	);
 }
 
-function isName(token: Token | undefined): boolean {
+export function isName(token: Token | undefined): boolean {
 	return token?.kind === 'word' || token?.kind === 'identifier';
 }
 
-function isWord(token: Token | undefined, value: string): boolean {
+export function isWord(token: Token | undefined, value: string): boolean {
 	return token?.kind === 'word' && token.value.toUpperCase() === value;
 }
 
-function isSymbol(token: Token | undefined, value: string): boolean {
+export function isSymbol(token: Token | undefined, value: string): boolean {
 	return token?.kind === 'symbol' && token.value === value;
 }

@@ -50,6 +50,12 @@ describe('createClient', () => {
 		expect(createSecureContext).not.toHaveBeenCalled();
 	});
 
+	test('passes extra client options', () => {
+		createClient({ url, username: 'flow', password: 'secret' }, { request_timeout: 5 });
+
+		expect(passedOptions()).toMatchObject({ url, request_timeout: 5 });
+	});
+
 	test.each(['', undefined])('logs in as usual without tls settings when the password is %p', (password) => {
 		createClient({ url, username: 'flow', password } as ChConnectionSettings);
 

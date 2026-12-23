@@ -9,6 +9,7 @@ export interface ConfigFile {
 	canvasConfig: CanvasConfig;
 	materializedViewsConfig: MaterializedViewsConfig;
 	mcpConfig: McpConfig;
+	sandboxConfig: SandboxConfig;
 }
 
 export interface DatabaseConfigEntry {
@@ -56,6 +57,21 @@ export interface McpConfig {
 	token?: string;
 }
 
+export type ClickHouseSettingValues = Record<string, string | number | boolean>;
+
+export interface SandboxConfig {
+	enabled: boolean;
+	connectionSettings: ChConnectionSettings;
+	database: string;
+	lifetimeMinutes: number;
+	requestTimeoutSeconds: number;
+	allowRealData: boolean;
+	maxRows: number;
+	replaceLogTables: boolean;
+	replaceMemoryTables: boolean;
+	clickhouseSettings: ClickHouseSettingValues;
+}
+
 const defaultJoinEdgeStyle: JoinEdgeStyle = 'DASHED';
 const defaultDistributedEdgeStyle: DistributedEdgeStyle = 'DOTTED';
 const defaultEngineArgumentsStyle: EngineArgumentsStyle = 'SHORTEN_LONG';
@@ -78,6 +94,18 @@ const defaultConfig: ConfigFile = {
 	mcpConfig: {
 		enabled: false,
 	},
+	sandboxConfig: {
+		enabled: false,
+		connectionSettings: { url: '', username: '', password: '' },
+		database: '',
+		lifetimeMinutes: 120,
+		requestTimeoutSeconds: 30,
+		allowRealData: true,
+		maxRows: 1000,
+		replaceLogTables: false,
+		replaceMemoryTables: false,
+		clickhouseSettings: {},
+	},
 };
 
 function isObject(value: unknown): boolean {
@@ -86,7 +114,7 @@ function isObject(value: unknown): boolean {
 
 function loadConfigFile(): ConfigFile | null {
 	const configPath: string =
-		ENV.NODE_ENV !== 'production' ? path.resolve('./app/config/dev-config.json') : ENV.CHF_CONFIG_PATH;
+		ENV.NODE_ENV !== 'production' ? path.resolve('./dev/dev-config.json') : ENV.CHF_CONFIG_PATH;
 
 	try {
 		if (fs.existsSync(configPath)) {
@@ -110,9 +138,7 @@ function loadConfigFile(): ConfigFile | null {
 	return null;
 }
 
-function getEnvTlsSettings(): ChTlsSettings | undefined {
-	const { CHF_DB_TLS_CERT_PATH: certPath, CHF_DB_TLS_KEY_PATH: keyPath } = ENV;
-
+function composeTlsSettings(certPath: string | undefined, keyPath: string | undefined): ChTlsSettings | undefined {
 	if (!certPath && !keyPath) {
 		return undefined;
 	}
@@ -127,7 +153,7 @@ function getDefaultDatabaseConfig(): {
 	const { CHF_DB_URL: url, CHF_DB_USERNAME: username, CHF_DB_PASSWORD: password, CHF_DB_NAME: name } = ENV;
 
 	if (url && username && name) {
-		const tls = getEnvTlsSettings();
+		const tls = composeTlsSettings(ENV.CHF_DB_TLS_CERT_PATH, ENV.CHF_DB_TLS_KEY_PATH);
 
 		return {
 			dbConfig: {
@@ -172,7 +198,7 @@ function removeBadlyShapedValues(config: ConfigFile): void {
 		return true;
 	});
 
-	const sections = ['exportConfig', 'canvasConfig', 'materializedViewsConfig', 'mcpConfig'] as const;
+	const sections = ['exportConfig', 'canvasConfig', 'materializedViewsConfig', 'mcpConfig', 'sandboxConfig'] as const;
 
 	sections.forEach((section) => {
 		if (config[section] != null && !isObject(config[section])) {
@@ -198,21 +224,18 @@ function setupDbConfigs(config: ConfigFile): void {
 	}
 }
 
-function removeBlankTlsSettings(config: ConfigFile): void {
-	config.databaseConfigs.forEach((entry) => {
-		const connectionSettings: ChConnectionSettings | undefined = entry.config?.connectionSettings;
-		const tls: unknown = connectionSettings?.tls;
+function removeBlankTlsSettings(connectionSettings: ChConnectionSettings | undefined): void {
+	const tls: unknown = connectionSettings?.tls;
 
-		if (!connectionSettings || !isObject(tls)) {
-			return;
-		}
+	if (!connectionSettings || !isObject(tls)) {
+		return;
+	}
 
-		const { certPath, keyPath } = tls as Partial<ChTlsSettings>;
+	const { certPath, keyPath } = tls as Partial<ChTlsSettings>;
 
-		if (!certPath && !keyPath) {
-			delete connectionSettings.tls;
-		}
-	});
+	if (!certPath && !keyPath) {
+		delete connectionSettings.tls;
+	}
 }
 
 function findTlsProblems(connectionSettings: ChConnectionSettings): string[] {
@@ -347,6 +370,109 @@ function substituteEnv(config: ConfigFile) {
 	config.mcpConfig.enabled = ENV.CHF_MCP_ENABLED ?? config.mcpConfig.enabled ?? defaultConfig.mcpConfig.enabled;
 
 	config.mcpConfig.token = ENV.CHF_MCP_TOKEN ?? config.mcpConfig.token;
+
+	config.sandboxConfig = resolveSandboxConfig(config.sandboxConfig ?? {});
+}
+
+function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
+	const defaults: SandboxConfig = defaultConfig.sandboxConfig;
+	const fromFile: Partial<ChConnectionSettings> = isObject(section.connectionSettings)
+		? (section.connectionSettings as ChConnectionSettings)
+		: {};
+	const tls: ChTlsSettings | undefined =
+		composeTlsSettings(ENV.CHF_SANDBOX_DB_TLS_CERT_PATH, ENV.CHF_SANDBOX_DB_TLS_KEY_PATH) ?? fromFile.tls;
+
+	const connectionSettings: ChConnectionSettings = {
+		url: ENV.CHF_SANDBOX_DB_URL ?? fromFile.url ?? defaults.connectionSettings.url,
+		username: ENV.CHF_SANDBOX_DB_USERNAME ?? fromFile.username ?? defaults.connectionSettings.username,
+		password: ENV.CHF_SANDBOX_DB_PASSWORD ?? fromFile.password ?? defaults.connectionSettings.password,
+		...(tls && { tls }),
+	};
+
+	removeBlankTlsSettings(connectionSettings);
+
+	const resolved: SandboxConfig = {
+		enabled: ENV.CHF_SANDBOX_ENABLED ?? section.enabled ?? defaults.enabled,
+		connectionSettings,
+		database: ENV.CHF_SANDBOX_DB_NAME ?? section.database ?? defaults.database,
+		lifetimeMinutes: ENV.CHF_SANDBOX_LIFETIME_MINUTES ?? section.lifetimeMinutes ?? defaults.lifetimeMinutes,
+		requestTimeoutSeconds:
+			ENV.CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS ?? section.requestTimeoutSeconds ?? defaults.requestTimeoutSeconds,
+		allowRealData: ENV.CHF_SANDBOX_ALLOW_REAL_DATA ?? section.allowRealData ?? defaults.allowRealData,
+		maxRows: ENV.CHF_SANDBOX_MAX_ROWS ?? section.maxRows ?? defaults.maxRows,
+		replaceLogTables: ENV.CHF_SANDBOX_REPLACE_LOG_TABLES ?? section.replaceLogTables ?? defaults.replaceLogTables,
+		replaceMemoryTables:
+			ENV.CHF_SANDBOX_REPLACE_MEMORY_TABLES ?? section.replaceMemoryTables ?? defaults.replaceMemoryTables,
+		clickhouseSettings:
+			ENV.CHF_SANDBOX_CLICKHOUSE_SETTINGS ?? section.clickhouseSettings ?? defaults.clickhouseSettings,
+	};
+
+	if (resolved.enabled !== true) {
+		return { ...resolved, enabled: false };
+	}
+
+	const problems: string[] = findSandboxProblems(resolved);
+
+	if (problems.length > 0) {
+		console.error(`Sandbox is disabled: ${problems.join(', ')}.`);
+	}
+
+	return { ...resolved, enabled: problems.length === 0 };
+}
+
+function findSandboxProblems({
+	connectionSettings,
+	database,
+	lifetimeMinutes,
+	requestTimeoutSeconds,
+	allowRealData,
+	maxRows,
+	replaceLogTables,
+	replaceMemoryTables,
+	clickhouseSettings,
+}: SandboxConfig): string[] {
+	const problems: string[] = [];
+
+	if (!connectionSettings.url) {
+		problems.push('connectionSettings.url is empty');
+	}
+
+	if (!connectionSettings.username) {
+		problems.push('connectionSettings.username is empty');
+	}
+
+	problems.push(...findTlsProblems(connectionSettings));
+
+	if (!database) {
+		problems.push('database is empty');
+	}
+
+	if (typeof lifetimeMinutes !== 'number' || !(lifetimeMinutes > 0)) {
+		problems.push('lifetimeMinutes is not a positive number');
+	}
+
+	if (!Number.isInteger(requestTimeoutSeconds) || requestTimeoutSeconds < 1) {
+		problems.push('requestTimeoutSeconds is not a positive whole number');
+	}
+
+	if (!Number.isInteger(maxRows) || maxRows < 1) {
+		problems.push('maxRows is not a positive whole number');
+	}
+
+	Object.entries({ allowRealData, replaceLogTables, replaceMemoryTables }).forEach(([name, value]) => {
+		if (typeof value !== 'boolean') {
+			problems.push(`${name} is not true or false`);
+		}
+	});
+
+	if (
+		!isObject(clickhouseSettings) ||
+		!Object.values(clickhouseSettings).every((value) => ['string', 'number', 'boolean'].includes(typeof value))
+	) {
+		problems.push('clickhouseSettings is not an object with a value for every setting');
+	}
+
+	return problems;
 }
 
 let cachedConfig: ConfigFile | null = null;
@@ -360,7 +486,7 @@ export function getConfig(): ConfigFile {
 
 	removeBadlyShapedValues(config);
 	setupDbConfigs(config);
-	removeBlankTlsSettings(config);
+	config.databaseConfigs.forEach((entry) => removeBlankTlsSettings(entry.config?.connectionSettings));
 	removeInvalidDbConfigs(config);
 	resolveDisplaySettings(config);
 	substituteEnv(config);

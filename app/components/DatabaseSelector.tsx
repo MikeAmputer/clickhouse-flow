@@ -48,6 +48,8 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 			onOpen={handleOpen}
 			onClose={handleClose}
 			MenuProps={{
+				disableRestoreFocus: true,
+				sx: { '&[aria-hidden="true"] .MuiMenu-paper': { pointerEvents: 'none' } },
 				slotProps: {
 					transition: { onExited: handleMenuExited },
 					paper: {
@@ -113,10 +115,6 @@ const DatabaseSelector: React.FC<DatabaseSelectorProps> = (props) => {
 				},
 			}}
 		>
-			<MenuItem value="" style={{ display: 'none' }}>
-				{placeholder}
-			</MenuItem>
-
 			{props.databases.map((db) => (
 				<MenuItem key={`dropdown-menu-item-${db}`} value={db}>
 					{db}

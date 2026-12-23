@@ -199,17 +199,16 @@ left join (
     select
         database,
         table,
-        count() as activeParts,
-        uniqExact(partition) as partitions,
-        sum(data_compressed_bytes) as compressedBytes,
-        sum(data_uncompressed_bytes) as uncompressedBytes,
-        toString(max(modification_time), 'UTC') as lastModified
+        toNullable(count()) as activeParts,
+        toNullable(uniqExact(partition)) as partitions,
+        toNullable(sum(data_compressed_bytes)) as compressedBytes,
+        toNullable(sum(data_uncompressed_bytes)) as uncompressedBytes,
+        toNullable(toString(max(modification_time), 'UTC')) as lastModified
     from system.parts
     where active and database in {databases: Array(String)}
     group by database, table
 ) as p on t.database = p.database and t.name = p.table
 where t.database in {databases: Array(String)}${filter}
-settings join_use_nulls = 1
 `;
 
 const getRefreshStatsSql: string = refreshStatsSql(" and concat(database, '.', view) = {fullName: String}");

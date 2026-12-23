@@ -1,3 +1,5 @@
+import { sandboxPrefix } from '@/app/sandbox/names';
+import type { ChProjection } from '@/app/schema/ChProjection';
 import { ClickHouseClient, executeQuery } from '.';
 
 export type ChTable = {
@@ -14,10 +16,11 @@ export type ChTable = {
 	sortingKey: string;
 	primaryKey: string;
 	samplingKey: string;
+	projections?: ChProjection[];
 };
 
 export const getTables = async (client: ClickHouseClient, databases: string[]): Promise<ChTable[]> => {
-	const params = { databases: databases };
+	const params = { databases: databases, sandboxPrefix };
 
 	const tables = await executeQuery<ChTable>(client, getTablesSql, params);
 
@@ -40,5 +43,5 @@ select
     primary_key as primaryKey,
     sampling_key as samplingKey
 from system.tables
-where database in {databases: Array(String)} and not is_temporary
+where database in {databases: Array(String)} and not is_temporary and not startsWith(name, {sandboxPrefix: String})
 `;
