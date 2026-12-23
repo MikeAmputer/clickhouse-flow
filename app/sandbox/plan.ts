@@ -385,9 +385,17 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 }
 
 function describeVirtualColumns({ engine }: TableEntry['table'], columns: readonly VirtualColumn[]): string {
-	return engine === 'Distributed'
-		? shardNumberHint
-		: `The columns ${columns.map((column) => column.name).join(', ')} that ${engine} fills hold default values here.`;
+	if (engine === 'Distributed') {
+		return shardNumberHint;
+	}
+
+	const names: string = new Intl.ListFormat('en').format(columns.map((column) => column.name));
+	const defaults: string =
+		columns.length === 1
+			? 'it has a default value, such as 0 or an empty string, unless you set it'
+			: 'they have default values, such as 0 or an empty string, unless you set them';
+
+	return `In production ${engine} fills ${names} itself. Here ${defaults}.`;
 }
 
 function describeSandboxNames({ engine }: TableEntry['table'], columns: readonly string[]): string {

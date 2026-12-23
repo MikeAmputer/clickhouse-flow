@@ -208,7 +208,7 @@ describe('tables', () => {
 
 				expect(virtualColumnsOf(result, 'q')).toEqual(['_timestamp']);
 				expect(virtualColumnsOf(result, 'ext')).toEqual([]);
-				expect(result.notes.get('d.ext')).not.toContain('hold default values');
+				expect(result.notes.get('d.ext')).not.toContain('default value');
 			},
 		);
 
@@ -329,8 +329,18 @@ describe('tables', () => {
 				const result = plan([merged, byTable], 't');
 
 				expect(statementOf(result, 'table', 't')).toContain('`_table` LowCardinality(String) MATERIALIZED');
-				expect(result.notes.get('d.t')).toContain('The columns _table that Merge fills hold default values here.');
+				expect(result.notes.get('d.t')).toContain(
+					'In production Merge fills _table itself. Here it has a default value, such as 0 or an empty string, unless you set it.',
+				);
 				expect(result.notes.get('d.t')).not.toContain(sandboxNames);
+			});
+
+			test('are named together in one warning', () => {
+				const result = plan([merged, view('v', 'SELECT id, _table, _database FROM d.t')], 't');
+
+				expect(result.notes.get('d.t')).toContain(
+					'In production Merge fills _table and _database itself. Here they have default values, such as 0 or an empty string, unless you set them.',
+				);
 			});
 
 			test('are not added when the server reserves them, and the copy warns about it', () => {
@@ -381,7 +391,7 @@ describe('a replaced object warns that it does not behave as in production', () 
 		expect(warningOf(result, 'q')).toBe(
 			'Not the real behavior. In production this Kafka table reads messages, and reading it here would take them away from other readers. ' +
 				'Here it is a MergeTree table that you fill, and views read your rows instead of the messages. ' +
-				'The columns _offset that Kafka fills hold default values here.',
+				'In production Kafka fills _offset itself. Here it has a default value, such as 0 or an empty string, unless you set it.',
 		);
 	});
 

@@ -68,6 +68,7 @@
     },
     "database": "flow_sandbox",
     "clickhouseSettings": {
+      "allow_reserved_column_names": 1,
       "allow_suspicious_low_cardinality_types": 1
     },
     "maxRows": 100

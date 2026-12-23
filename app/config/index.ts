@@ -114,7 +114,7 @@ function isObject(value: unknown): boolean {
 
 function loadConfigFile(): ConfigFile | null {
 	const configPath: string =
-		ENV.NODE_ENV !== 'production' ? path.resolve('./app/config/dev-config.json') : ENV.CHF_CONFIG_PATH;
+		ENV.NODE_ENV !== 'production' ? path.resolve('./dev/dev-config.json') : ENV.CHF_CONFIG_PATH;
 
 	try {
 		if (fs.existsSync(configPath)) {
