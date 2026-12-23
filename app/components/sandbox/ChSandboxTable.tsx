@@ -279,7 +279,7 @@ const ChSandboxTable: React.FC<ChSandboxTableProps> = (props) => {
 		const rowsText: string = composeTransferText(lines.header, sent);
 
 		if (new Blob([JSON.stringify(rowsText)]).size > maxRequestBytes) {
-			onMessage({ severity: 'error', paragraphs: ['Nothing was pasted: the rows are larger than 50 MB.'] });
+			onMessage({ severity: 'error', paragraphs: ['Nothing was pasted: the rows are larger than 5 MB.'] });
 			return;
 		}
 

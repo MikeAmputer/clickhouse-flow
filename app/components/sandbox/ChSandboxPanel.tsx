@@ -39,8 +39,7 @@ const panelTabs: readonly PanelTab[] = ['Data', 'Definition'];
 const initialHeight: number = 320;
 const minHeight: number = 140;
 const reservedForCanvas: number = 140;
-const tooLargeToSave =
-	'These rows are larger than 50 MB, which is too much to save at once. Save them in several parts';
+const tooLargeToSave = 'These rows are larger than 5 MB, which is too much to save at once. Save them in several parts';
 
 const headerStyle: CSSProperties = {
 	display: 'flex',

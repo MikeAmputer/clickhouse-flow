@@ -11,7 +11,7 @@
 
 export const transferFormat = 'JSONCompactEachRowWithNamesAndTypes';
 
-export const maxRequestBytes: number = 49 * 1024 * 1024;
+export const maxRequestBytes: number = 5000 * 1024;
 
 export type TransferLines = { ok: true; header: string[]; rows: string[] } | { ok: false; error: string };
 
