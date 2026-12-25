@@ -148,8 +148,8 @@ const separatelyComparedClauses: ReadonlySet<string> = new Set([
 	'ORDER',
 	'SAMPLE',
 ]);
-const expressionKeywords: ReadonlySet<string> = new Set(['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL']);
-const tableElements: ReadonlySet<string> = new Set(['INDEX', 'PROJECTION', 'CONSTRAINT']);
+export const expressionKeywords: ReadonlySet<string> = new Set(['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL']);
+export const tableElements: ReadonlySet<string> = new Set(['INDEX', 'PROJECTION', 'CONSTRAINT']);
 const columnOptionWords: ReadonlySet<string> = new Set([
 	'COMMENT',
 	'CODEC',

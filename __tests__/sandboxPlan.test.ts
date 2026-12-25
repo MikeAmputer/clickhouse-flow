@@ -812,6 +812,32 @@ describe('isolation', () => {
 		expect(problemOf("SELECT dictGet('other.dict', 'x', id) AS id FROM d.a")).toMatch(/other\.dict/);
 	});
 
+	test('a view that reads a real table through a function is not created', () => {
+		expect(problemOf('SELECT in(id, other.s) AS id FROM d.a')).toMatch(/other\.s/);
+		expect(problemOf("SELECT joinGet('j', 'v', id) AS id FROM d.a")).toMatch(/default\.j/);
+	});
+
+	test('a bare joinGet name is renamed to the copy of the table that the graph links', () => {
+		const result = plan(
+			[
+				table('j', 'Join(ANY, LEFT, id)'),
+				table('a'),
+				table('b'),
+				matView('mv', 'd.b', "SELECT joinGet('j', 'id', id) AS id FROM d.a"),
+			],
+			'a',
+		);
+
+		expect(statementOf(result, 'view', 'mv')).toContain('_table_d:j');
+		expect(result.problems.size).toBe(0);
+	});
+
+	test('a column named join does not hide the table that follows it', () => {
+		const result = plan([table('a'), table('b'), matView('mv', 'd.b', 'SELECT id, join FROM d.a')], 'b');
+
+		expect(statementOf(result, 'view', 'mv')).toContain(`FROM ${nameOf('table', 'a')} AS \`a\``);
+	});
+
 	test.each(['url', 's3', 'remote', 'cluster', 'merge', 'postgresql'])(
 		'a view that reads through %s() is not created',
 		(name) => {
@@ -838,6 +864,110 @@ describe('isolation', () => {
 		result.steps.forEach((step) => {
 			expect(step.statement).toMatch(/^CREATE (?:TABLE|DICTIONARY|VIEW|MATERIALIZED VIEW) `box`\.`chflow_sandbox_/);
 		});
+	});
+});
+
+describe('expressions of a table that read outside the sandbox', () => {
+	const planColumns = (columns: string): SandboxPlan =>
+		plan([table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')], 't');
+	const columnsOf = (result: SandboxPlan): string =>
+		(statementOf(result, 'table', 't') as string).split(' ENGINE = ')[0].replace(/^.*?_table_d:t` /, '');
+
+	test.each([
+		['joinGet with a bare name', "DEFAULT joinGet('j', 'v', id)"],
+		['joinGet with an identifier', "MATERIALIZED joinGet(j, 'v', id)"],
+		['a dictionary of another database', "DEFAULT dictGet('other.dict', 'v', id)"],
+		['in() with a set', 'ALIAS in(id, d.s)'],
+		['IN with a set', 'DEFAULT id IN (d.s)'],
+		['an ephemeral value', "EPHEMERAL joinGet('d.j', 'v', id)"],
+	])('%s gets the empty value of the type, with a warning', (_, expression) => {
+		const keyword: string = expression.split(' ')[0];
+		const result = planColumns(`\`id\` UInt64, \`x\` String ${expression} COMMENT 'c'`);
+
+		expect(columnsOf(result)).toBe(
+			`(\`id\` UInt64, \`x\` String ${keyword} defaultValueOfTypeName('String') COMMENT 'c')`,
+		);
+		expect(result.warnings.has('d.t')).toBe(true);
+		expect(result.notes.get('d.t')).toMatch(/column x reads .+, which is not part of the sandbox\./);
+	});
+
+	test('quotes in the type are escaped', () => {
+		const result = planColumns("`id` UInt64, `x` Enum8('a' = 1) DEFAULT joinGet('j', 'v', id)");
+
+		expect(columnsOf(result)).toContain("DEFAULT defaultValueOfTypeName('Enum8(\\'a\\' = 1)'))");
+	});
+
+	test('a constraint is left out, with a warning', () => {
+		const result = planColumns('`id` UInt64, CONSTRAINT k CHECK notIn(id, d.s)');
+
+		expect(columnsOf(result)).toBe('(`id` UInt64)');
+		expect(result.notes.get('d.t')).toMatch(/constraint k of this table reads d\.s.+rows that it would reject/);
+	});
+
+	test('expressions that read nothing outside stay as they are', () => {
+		const columns: string =
+			"`id` UInt64, `x` String DEFAULT concat('joinGet(j)', toString(id)), CONSTRAINT k CHECK id IN (1, 2)";
+		const result = planColumns(columns);
+
+		expect(columnsOf(result)).toBe(`(${columns})`);
+		expect(result.warnings.has('d.t')).toBe(false);
+	});
+
+	test('a set of the sandbox is read from its copy', () => {
+		const result = plan(
+			[
+				table('s', 'Set'),
+				table('t', 'MergeTree ORDER BY id', '`id` UInt64, `x` UInt8 DEFAULT in(id, d.s)'),
+				view('v', 'SELECT t.id FROM d.t INNER JOIN d.s ON s.id = t.id'),
+			],
+			't',
+		);
+
+		expect(statementOf(result, 'table', 't')).toContain(`DEFAULT in(id, ${nameOf('table', 's')})`);
+		expect(result.warnings.has('d.t')).toBe(false);
+	});
+});
+
+describe('a dictionary that loads with a query', () => {
+	const planQuery = (query: string): SandboxPlan => {
+		const loaded: ChTable = makeObject('loaded', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.loaded (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY '${query}')) LIFETIME(0) LAYOUT(FLAT())`,
+		});
+
+		return plan([table('feed'), loaded, view('v', "SELECT dictGet('d.loaded', 'id', id) AS id FROM d.feed")], 'feed');
+	};
+
+	test.each(['SELECT id FROM feed', 'SELECT id FROM d.feed WHERE id IN feed_ids'])(
+		'gets a stand-in table when "%s" names a table without its database',
+		(query) => {
+			const result: SandboxPlan = planQuery(query);
+
+			expect(statementOf(result, 'source', 'loaded')).toMatch(/^CREATE TABLE /);
+			expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('QUERY');
+			expect(result.warnings.has('d.loaded')).toBe(true);
+			expect(result.notes.get('d.loaded')).toMatch(/Its query reads feed\w* without naming the database/);
+		},
+	);
+
+	test('loads from the copy of a table named after a comment', () => {
+		const statement: string = statementOf(planQuery('SELECT id FROM /* source */ d.feed'), 'dictionary', 'loaded')!;
+
+		expect(statement).toContain('_table_d:feed');
+		expect(statement).not.toContain('d.feed');
+	});
+
+	test('loads from the copy of its table', () => {
+		const statement: string = statementOf(planQuery('FROM d.feed SELECT id'), 'dictionary', 'loaded') as string;
+
+		expect(statement).toContain('_table_d:feed');
+		expect(statement).not.toContain('d.feed SELECT');
+	});
+
+	test('is not loaded from a table outside the sandbox', () => {
+		const result: SandboxPlan = planQuery('FROM other.t SELECT id');
+
+		expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('other.t');
+		expect(result.notes.get('d.loaded')).toMatch(/Its query reads other\.t/);
 	});
 });
 
