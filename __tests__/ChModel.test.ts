@@ -775,6 +775,7 @@ describe('ChModel dictionary() table function', () => {
 describe('ChModel dictionary source queries', () => {
 	const events = makeTable('d', 'events');
 	const users = makeTable('d', 'users');
+	const defaultEvents = makeTable('default', 'events');
 	const dictionary = (query: string): ChTable =>
 		makeTable('d', 'dict', {
 			engine: 'Dictionary',
@@ -815,11 +816,20 @@ describe('ChModel dictionary source queries', () => {
 		['an unqualified name', 'SELECT id FROM events'],
 		['an unqualified name before a clause', 'SELECT id FROM events WHERE id > 1'],
 		['a line comment with an apostrophe', "SELECT id -- don\\'t touch\\nFROM events"],
-	])('resolves %s against the database of the dictionary', (_, query) => {
-		expect(transitionsOf([events, users, dictionary(query)], true)).toEqual([['d.events', 'd.dict']]);
+	])('resolves %s against the default database of the server', (_, query) => {
+		expect(transitionsOf([events, defaultEvents, users, dictionary(query)], true)).toEqual([
+			['default.events', 'd.dict'],
+		]);
 	});
 
-	test('resolves unqualified names against the DB of the source when it names one', () => {
+	test('reports a bare name that the default database does not have', () => {
+		const model = new ChModel([events, dictionary('SELECT id FROM events')], [], true);
+
+		expect(model.getTransitions()).toEqual([]);
+		expect(model.getUnresolvedReferences().map(({ reference }) => reference)).toEqual(['default.events']);
+	});
+
+	test('resolves unqualified names against the default database even when the source names a DB', () => {
 		const table = makeTable('d', 'dict', {
 			engine: 'Dictionary',
 			engineFull: '',
@@ -827,7 +837,7 @@ describe('ChModel dictionary source queries', () => {
 				"CREATE DICTIONARY d.dict (id UInt64) SOURCE (CLICKHOUSE (DB 'raw' QUERY 'SELECT id FROM events'))",
 		});
 
-		expect(transitionsOf([events, makeTable('raw', 'events'), table])).toEqual([['raw.events', 'd.dict']]);
+		expect(transitionsOf([defaultEvents, makeTable('raw', 'events'), table])).toEqual([['default.events', 'd.dict']]);
 	});
 
 	test('a table function in a query is not a table', () => {
@@ -842,6 +852,77 @@ describe('ChModel dictionary source queries', () => {
 		});
 
 		expect(transitionsOf([events, table], true)).toEqual([]);
+	});
+});
+
+describe('ChModel references by joinGet and in()', () => {
+	const own = makeTable('d', 'j');
+	const inDefault = makeTable('default', 'j');
+	const other = makeTable('other', 'j');
+	const source = makeTable('d', 'src');
+	const view = (query: string): ChTable => ({
+		...makeView('d', 'v', `CREATE VIEW d.v AS SELECT ${query} FROM d.src`),
+		engine: 'View',
+	});
+	const matView = (query: string): ChTable =>
+		makeView('d', 'v', `CREATE MATERIALIZED VIEW d.v AS SELECT ${query} FROM d.src`);
+	const withDefault = (expression: string): ChTable =>
+		makeTable('d', 't', { createCommand: `CREATE TABLE d.t (\`id\` UInt64, \`x\` String DEFAULT ${expression})` });
+	const readersOf = (objects: ChTable[], target: string): string[] =>
+		transitionsOf(objects, true)
+			.filter(([, reader]) => reader === target)
+			.map(([table]) => table)
+			.filter((table) => table !== 'd.src')
+			.sort();
+
+	test.each(["'d.j'", "'j'", 'j', '`j`', 'd.j', '`d`.`j`'])('joinGet(%s) in a view is a join', (name) => {
+		const model = new ChModel([source, own, view(`joinGet(${name}, 'v', id)`)], [], true);
+
+		expect(model.getJoinTransitions()).toEqual([['d.j', 'd.v']]);
+	});
+
+	test.each(['joinGetOrNull', 'joinGet'])('%s reads the table of another database that it names', (name) => {
+		expect(readersOf([source, own, other, view(`${name}('other.j', 'v', id)`)], 'd.v')).toEqual(['other.j']);
+	});
+
+	test('a bare name in a view is a table of the database of the view', () => {
+		expect(readersOf([source, own, inDefault, view("joinGet('j', 'v', id)")], 'd.v')).toEqual(['d.j']);
+	});
+
+	test.each([
+		['a materialized view', matView("joinGet('j', 'v', id)"), 'd.v'],
+		['a column default', withDefault("joinGet('j', 'v', id)"), 'd.t'],
+	])('a bare name in %s is a table of the default database, if there is one', (_, reader, target) => {
+		expect(readersOf([source, own, inDefault, reader], target)).toEqual(['default.j']);
+		expect(readersOf([source, own, reader], target)).toEqual(['d.j']);
+	});
+
+	test('a joinGet inside a string is not a read', () => {
+		expect(readersOf([source, own, view("'joinGet(\\'d.j\\')' AS note")], 'd.v')).toEqual([]);
+	});
+
+	test.each(['in', 'notIn', 'nullIn', 'globalIn', 'globalNotIn', 'inIgnoreSet'])(
+		'%s() written as a function reads its set',
+		(name) => {
+			const model = new ChModel([source, own, view(`${name}(toString(id, 'a,b'), d.j)`)], [], true);
+
+			expect(model.getJoinTransitions()).toEqual([['d.j', 'd.v']]);
+		},
+	);
+
+	test('in() in a column default reads its set', () => {
+		expect(readersOf([own, withDefault('in((id, 1), d.j)')], 'd.t')).toEqual(['d.j']);
+	});
+
+	test.each([
+		['a column as the second argument', 'in(src.id, src.ids)'],
+		['a list', 'in(id, (1, 2))'],
+		['another function that ends in in', 'min(id, d.j)'],
+	])('in() with %s reads no table', (_, expression) => {
+		const model = new ChModel([source, own, view(expression)], [], true);
+
+		expect(model.getTransitions()).toEqual([['d.src', 'd.v']]);
+		expect(model.getUnresolvedReferences()).toEqual([]);
 	});
 });
 

@@ -8,14 +8,16 @@ import {
 	findDictionarySource,
 	findDictionarySourceQuery,
 	findDistributedLocalTable,
+	findJoinGetDatabases,
 	listClickHouseSourceParameters,
 	loadsFromAnotherServer,
+	serverDefaultDatabase,
 	type SourceParameter,
-	type SourceQuery,
 } from '@/app/schema/ChReferences';
 import {
 	composeLocalEngine,
 	extractColumnList,
+	isolateColumnList,
 	mentionsName,
 	quoteIdentifier,
 	quoteString,
@@ -23,7 +25,9 @@ import {
 	renameTables,
 	rewriteDictionary,
 	type QualifiedName,
+	type ColumnListElement,
 	type RenamedSql,
+	type ReplacedElement,
 } from './rewrite';
 import {
 	findDictionaryLayout,
@@ -330,7 +334,10 @@ function kindOfRole(role: SandboxRole): SandboxKind {
 function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): void {
 	const { table, fullName } = entry;
 	const declared: string = extractColumnList(table.createCommand) ?? composeColumns(entry.columns);
-	const renamed: RenamedSql = rename(declared, table.database, context);
+	const { sql: isolated, replaced } = isolateColumnList(declared, (expression, element) =>
+		findIsolationProblem(renameIn(expression, table, context), role, context, nameElement(element)),
+	);
+	const renamed: RenamedSql = renameIn(isolated, table, context);
 	const virtualColumns: VirtualColumn[] = role === 'stand-in' ? findVirtualColumns(entry, context) : [];
 	const shardColumns: VirtualColumn[] = findShardColumns(entry, findDistributedTables(entry, context), context);
 	const addedColumns: VirtualColumn[] = [...virtualColumns, ...shardColumns];
@@ -377,6 +384,10 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 		}
 	}
 
+	if (replaced.length > 0) {
+		addWarning(context, fullName, describeReplacedElements(replaced));
+	}
+
 	if (shardColumns.length > 0) {
 		addNote(
 			context,
@@ -392,6 +403,30 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	if (sandboxNames.length > 0) {
 		addWarning(context, fullName, describeSandboxNames(table, sandboxNames));
 	}
+}
+
+function nameElement({ kind, name }: ColumnListElement): string {
+	return kind === 'column' || kind === 'alias'
+		? `The expression of column ${name}`
+		: `The ${kind} ${name} of this table`;
+}
+
+function describeReplacedElements(replaced: readonly ReplacedElement[]): string {
+	const emptyValue: string = 'the empty value of its type, such as 0 or an empty string';
+	const leftOut: string = 'Such an index or projection is left out here.';
+	const effects: Record<ColumnListElement['kind'], string> = {
+		column: `Here such a column gets ${emptyValue}, unless you set it.`,
+		alias: `Here such an ALIAS column always has ${emptyValue}.`,
+		constraint: 'Such a constraint is left out here, so rows that it would reject are accepted.',
+		index: leftOut,
+		projection: leftOut,
+	};
+
+	return [
+		notRealBehavior,
+		...replaced.map(({ problem }) => problem),
+		...new Set(replaced.map(({ kind }) => effects[kind])),
+	].join(' ');
 }
 
 function describeVirtualColumns({ engine }: TableEntry['table'], columns: readonly VirtualColumn[]): string {
@@ -604,7 +639,11 @@ function findDictionarySourceCopy({ table }: TableEntry, context: PlanContext): 
 	const where: SourceParameter | undefined = find('WHERE');
 	const whereReads: RenamedSql | null = where ? rename(`SELECT 1 WHERE ${where.value}`, table.database, context) : null;
 
-	if (whereReads && (whereReads.references.length > 0 || whereReads.tableFunctions.length > 0)) {
+	const isReading: boolean =
+		whereReads !== null &&
+		[whereReads.references, whereReads.tableFunctions, whereReads.bareNames].some((names) => names.length > 0);
+
+	if (isReading) {
 		return standIn('Its WHERE condition reads other tables.');
 	}
 
@@ -628,14 +667,15 @@ function findDictionarySourceCopy({ table }: TableEntry, context: PlanContext): 
 		};
 	}
 
-	const sourceQuery: SourceQuery | null = findDictionarySourceQuery(table);
+	const sourceQuery: string | null = findDictionarySourceQuery(table);
 
 	if (!sourceQuery) {
 		return standIn('ch-flow cannot tell which table it loads from.');
 	}
 
-	const renamed: RenamedSql = rename(sourceQuery.query, sourceQuery.database, context);
-	const problem: string | null = findIsolationProblem(renamed, 'dictionary', context, 'Its query');
+	const renamed: RenamedSql = rename(sourceQuery, serverDefaultDatabase, context);
+	const problem: string | null =
+		describeBareNames(renamed) ?? findIsolationProblem(renamed, 'dictionary', context, 'Its query');
 
 	if (problem !== null) {
 		return standIn(problem);
@@ -647,6 +687,12 @@ function findDictionarySourceCopy({ table }: TableEntry, context: PlanContext): 
 		parameters: [`DB ${quoteString(context.target.database)}`, `QUERY ${quoteString(renamed.sql)}`, ...kept],
 		requires: findRequirements(renamed, context),
 	};
+}
+
+function describeBareNames({ bareNames }: RenamedSql): string | null {
+	return bareNames.length > 0
+		? `Its query reads ${bareNames.join(', ')} without naming the database, so ch-flow cannot tell which object that is.`
+		: null;
 }
 
 function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocation {
@@ -708,7 +754,7 @@ function describeLifetime(lifetime: DictionaryLifetime | null): string {
 function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): void {
 	const { table, fullName } = entry;
 	const { plan, selection, renames } = context;
-	const renamed: RenamedSql = rename(table.asSelect ?? '', table.database, context);
+	const renamed: RenamedSql = renameIn(table.asSelect ?? '', table, context);
 	const problem: string | null = findIsolationProblem(renamed, role, context);
 
 	if (problem !== null) {
@@ -821,8 +867,19 @@ function findIsolationProblem(
 	return null;
 }
 
-function rename(sql: string, defaultDatabase: string, { renames, columnNames }: PlanContext): RenamedSql {
-	return renameTables(sql, { renames, defaultDatabase, columnNames });
+function rename(
+	sql: string,
+	defaultDatabase: string,
+	{ renames, columnNames }: PlanContext,
+	otherJoinGetDatabases: readonly string[] = [],
+): RenamedSql {
+	return renameTables(sql, { renames, defaultDatabase, otherJoinGetDatabases, columnNames });
+}
+
+function renameIn(sql: string, table: TableEntry['table'], context: PlanContext): RenamedSql {
+	const [first, ...others] = findJoinGetDatabases(table);
+
+	return rename(sql, first, context, others);
 }
 
 function findRequirements({ references }: RenamedSql, { renames }: PlanContext): string[] {

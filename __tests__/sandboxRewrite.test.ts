@@ -199,6 +199,149 @@ describe('renameTables', () => {
 		);
 	});
 
+	test.each([
+		['last in the select list', 'SELECT id, join FROM shop.a'],
+		['the only selected one', 'SELECT join FROM shop.a'],
+		['before a join', 'SELECT id, join FROM shop.a AS a INNER JOIN shop.b AS b ON a.id = b.id'],
+		['in the first part of a union', 'SELECT join FROM shop.a UNION ALL SELECT id FROM shop.b'],
+		['in a subquery', 'SELECT x FROM (SELECT join AS x FROM shop.a)'],
+		['after DISTINCT', 'SELECT DISTINCT join FROM shop.a'],
+		['compared after WHERE', 'SELECT id FROM shop.a WHERE join IN (SELECT id FROM shop.b) ORDER BY join ASC'],
+	])('takes a column named join that is %s for a column', (_, sql) => {
+		const { references, tableFunctions } = rename(sql, []);
+
+		expect(references).toEqual(sql.match(/shop\.\w/g));
+		expect(tableFunctions).toEqual([]);
+	});
+
+	test.each([
+		['USING', 'SELECT 1 FROM shop.a AS a INNER JOIN shop.b AS b USING id INNER JOIN shop.c AS c USING id'],
+		[
+			'a function named like a clause',
+			"SELECT 1 FROM shop.a AS a INNER JOIN shop.b AS b ON a.x = format('{}', b.x) INNER JOIN shop.c AS c ON 1",
+		],
+		['parentheses', 'SELECT 1 FROM (shop.a AS a INNER JOIN shop.b AS b ON 1) INNER JOIN shop.c AS c ON 1'],
+		['ARRAY JOIN', 'SELECT 1 FROM shop.a AS a ARRAY JOIN a.p AS p INNER JOIN shop.b AS b ON 1, shop.c AS c'],
+		['a FROM that opens the query', 'FROM shop.a AS a INNER JOIN shop.b AS b ON 1 INNER JOIN shop.c AS c ON 1'],
+	])('finds a joined table after %s', (_, sql) => {
+		expect(rename(sql, []).references).toEqual(expect.arrayContaining(['shop.b', 'shop.c']));
+	});
+
+	test.each([
+		'in',
+		'notIn',
+		'nullIn',
+		'notNullIn',
+		'globalIn',
+		'globalNotIn',
+		'globalNullIn',
+		'globalNotNullIn',
+		'inIgnoreSet',
+	])('renames the table of %s() written as a function', (name) => {
+		const sql = `SELECT ${name}(a.x, shop.s) FROM shop.a AS a`;
+
+		expect(sqlOf(sql, ['shop.s'])).toBe(`SELECT ${name}(a.x, \`box\`.\`copy_shop:s\`) FROM shop.a AS a`);
+		expect(rename(sql, []).references).toEqual(['shop.s', 'shop.a']);
+	});
+
+	test('leaves a column as the second argument of in() alone', () => {
+		const sql = 'SELECT in(a.x, a.y), in(x, n.y), in(x, (1, 2)) FROM shop.a AS a';
+
+		expect(rename(sql, [], ['n.y']).references).toEqual(['shop.a']);
+	});
+
+	test.each(["'j'", 'j', '`j`'])('reads the table that joinGet names as %s in the default database', (name) => {
+		const sql = `SELECT joinGet(${name}, 'v', id) FROM crm.a AS a`;
+
+		expect(rename(sql, []).references).toEqual(['shop.j', 'crm.a']);
+		expect(sqlOf(sql, ['shop.j'])).toBe("SELECT joinGet('box.copy_shop:j', 'v', id) FROM crm.a AS a");
+	});
+
+	test.each([
+		['before SELECT', 'FROM shop.t SELECT id'],
+		['without SELECT', 'FROM shop.t'],
+		['after WITH', 'WITH 1 AS x FROM shop.t SELECT x'],
+		['after WITH and without SELECT', 'WITH 1 AS x FROM shop.t'],
+		['in a subquery', 'SELECT id FROM (FROM shop.t SELECT id)'],
+		['in a union', 'SELECT 1 UNION ALL FROM shop.t SELECT id'],
+		['in a comma list', 'FROM shop.a AS a, shop.t SELECT a.id'],
+	])('renames a table of a FROM that stands %s', (_, sql) => {
+		const { sql: renamed, references } = rename(sql, ['shop.t']);
+
+		expect(references).toContain('shop.t');
+		expect(renamed).toContain('`box`.`copy_shop:t` AS `t`');
+	});
+
+	test('takes a column named join of a query that starts with FROM for a column', () => {
+		expect(rename('FROM shop.a SELECT id, join', []).references).toEqual(['shop.a']);
+	});
+
+	test.each([
+		'extract(day FROM a.d)',
+		'substring(a.s FROM a.n)',
+		"trim(BOTH ' ' FROM a.s)",
+		"OVERLAY(a.s PLACING 'x' FROM a.n)",
+	])('does not take the operand of %s for a table', (expression) => {
+		expect(rename(`SELECT ${expression} FROM shop.a AS a`, []).references).toEqual(['shop.a']);
+	});
+
+	test('renames the table of a subquery inside extract()', () => {
+		const sql = 'SELECT extract(day FROM (SELECT max(d) FROM shop.t)) FROM shop.a AS a';
+
+		expect(rename(sql, []).references).toEqual(['shop.t', 'shop.a']);
+	});
+
+	test.each([
+		['a block comment', "SELECT id FROM /* it's here */ shop.t"],
+		['a nested block comment', 'SELECT id FROM /* a /* b */ c */ shop.t'],
+		['a comment with dashes', "SELECT id FROM -- it's here\nshop.t"],
+		['a comment with slashes', 'SELECT id FROM // here\n shop.t'],
+		['a comment with a hash and a space', 'SELECT id FROM # here\n shop.t'],
+		['a comment with a hash and a bang', 'SELECT id FROM #!here\n shop.t'],
+		['a comment before the query', '/* source */ FROM shop.t SELECT id'],
+	])('finds a table after %s', (_, sql) => {
+		const { sql: renamed, references, bareNames } = rename(sql, ['shop.t']);
+
+		expect(references).toEqual(['shop.t']);
+		expect(bareNames).toEqual([]);
+		expect(renamed).toContain(sql.slice(0, 12));
+		expect(renamed).toContain('`box`.`copy_shop:t` AS `t`');
+	});
+
+	test.each([
+		["a string that looks like a comment's start", "SELECT '/*' AS x FROM shop.t"],
+		['a string with dashes', "SELECT '--' AS x FROM shop.t"],
+		['a heredoc', 'SELECT $a$ /* $a$ AS x FROM shop.t'],
+		['a quoted name', 'SELECT `//` FROM shop.t'],
+	])('does not take %s for a comment', (_, sql) => {
+		expect(rename(sql, []).references).toEqual(['shop.t']);
+	});
+
+	test.each([
+		['after FROM', 'SELECT id FROM feed'],
+		['after JOIN', 'SELECT id FROM shop.a INNER JOIN feed USING id'],
+		['in a comma list', 'SELECT id FROM shop.a, feed'],
+		['after IN', 'SELECT id FROM shop.a WHERE id IN feed'],
+		['after IN in parentheses', 'SELECT id FROM shop.a WHERE id IN (feed)'],
+		['in in()', 'SELECT in(id, feed) FROM shop.a'],
+		['in dictGet()', "SELECT dictGet('feed', 'v', id) FROM shop.a"],
+		['in joinGet()', "SELECT joinGet(feed, 'v', id) FROM shop.a"],
+		['in a query of the same name', 'WITH feed AS (SELECT id FROM feed) SELECT id FROM shop.a'],
+		['outside the subquery that declares it', 'SELECT 1 FROM (WITH feed AS (SELECT 1) SELECT 1) AS q, feed'],
+	])('reports a name without a database %s', (_, sql) => {
+		expect(rename(sql, []).bareNames).toEqual(['feed']);
+	});
+
+	test.each([
+		'WITH q AS (SELECT id FROM shop.a) SELECT id FROM q',
+		'WITH q AS (SELECT 1), r AS (SELECT * FROM q) SELECT * FROM r, q',
+		'SELECT id FROM shop.a WHERE x IN (NULL) AND x IN (1) AND x IN tuple(2) AND x IN (true)',
+		'WITH [1] AS list SELECT id FROM shop.a WHERE id IN list',
+		'SELECT id FROM numbers(3) ARRAY JOIN values AS v',
+	])('reports no name without a database in %s', (sql) => {
+		expect(rename(sql, [], ['x']).bareNames).toEqual([]);
+	});
+
 	test('leaves unknown tables as they are', () => {
 		const { sql, references } = rename('SELECT 1 FROM crm.b AS b', ['shop.a']);
 

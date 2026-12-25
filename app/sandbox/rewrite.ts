@@ -6,10 +6,19 @@
  *   FROM|JOIN database.table [AS alias], also in comma lists and subqueries. Without an alias, `AS table` is added,
  *   so that columns qualified by the table name still resolve
  *   [NOT] IN database.table, [NOT] IN (database.table), where a column of the same shape is left alone
+ *   in|notIn|globalIn|nullIn|...(expression, database.table), the same operators written as functions
  *   database.table.column, which becomes table.column
  *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...), dictionary(...), joinGet*('database.table', ...)
  *
- * FROM does not start a table list in IS [NOT] DISTINCT FROM and in ORDER BY ... WITH FILL FROM.
+ * The name given to joinGet may also be an identifier and may lack its database, as ClickHouse keeps it as written.
+ *
+ * JOIN is read as a keyword only after the FROM of its query, so that a column named `join` stays a column.
+ *
+ * A query may start with FROM, before SELECT or without it, so every FROM starts a table list, except in
+ * IS [NOT] DISTINCT FROM, in ORDER BY ... WITH FILL FROM and in extract(), substring(), trim() and overlay().
+ *
+ * Comments are skipped. A name that stands for a table and lacks its database is reported as bare, unless it is a
+ * column, an alias or a common table expression.
  *
  * `composeLocalEngine` takes an engine as `system.tables.engine_full` has it:
  *
@@ -22,6 +31,7 @@
  */
 import {
 	clauseAt,
+	expressionKeywords,
 	findAtTopLevel,
 	findClosingParenthesis,
 	isColumnOptionAt,
@@ -32,10 +42,12 @@ import {
 	qualifiedNameFunctionRegex,
 	replicatedEngineRegex,
 	splitArguments,
+	tableElements,
 	tokenize,
 	type SourceToken,
 	type TokenRange,
 } from '@/app/schema/ChDdl';
+import { blankComments } from '@/app/schema/ChQuoting';
 
 export type QualifiedName = {
 	database: string;
@@ -45,6 +57,7 @@ export type QualifiedName = {
 export type RenameOptions = {
 	renames: ReadonlyMap<string, QualifiedName>;
 	defaultDatabase: string;
+	otherJoinGetDatabases?: readonly string[];
 	columnNames: ReadonlySet<string>;
 };
 
@@ -52,6 +65,21 @@ export type RenamedSql = {
 	sql: string;
 	references: string[];
 	tableFunctions: string[];
+	bareNames: string[];
+};
+
+export type ColumnListElement = {
+	kind: 'column' | 'alias' | 'constraint' | 'index' | 'projection';
+	name: string;
+};
+
+export type ReplacedElement = ColumnListElement & {
+	problem: string;
+};
+
+export type IsolatedColumnList = {
+	sql: string;
+	replaced: ReplacedElement[];
 };
 
 export type DictionaryRewrite = {
@@ -66,7 +94,8 @@ type Edit = {
 };
 
 type QueryScope = {
-	selects: boolean;
+	takesFromOperand: boolean;
+	hasFrom: boolean;
 	inFromList: boolean;
 	expectsTable: boolean;
 };
@@ -89,6 +118,22 @@ const fromListEndWords: ReadonlySet<string> = new Set([
 	'WINDOW',
 	'WITH',
 ]);
+const columnExpectedAfter: ReadonlySet<string> = new Set([
+	'AND',
+	'BY',
+	'HAVING',
+	'NOT',
+	'ON',
+	'OR',
+	'PREWHERE',
+	'QUALIFY',
+	'USING',
+	'WHERE',
+]);
+const fromOperandFunctions: ReadonlySet<string> = new Set(['extract', 'overlay', 'substring', 'trim']);
+const inFunctionRegex =
+	/^(?:in|notIn|nullIn|notNullIn|globalIn|globalNotIn|globalNullIn|globalNotNullIn)(?:IgnoreSet)?$/;
+const literalWords: ReadonlySet<string> = new Set(['FALSE', 'INF', 'NAN', 'NULL', 'TRUE']);
 const storageSettings: ReadonlySet<string> = new Set(['storage_policy', 'disk', 'table_disk']);
 const ssdCacheRegex = /^(COMPLEX_KEY_)?SSD_CACHE$/i;
 const cacheSize = 1000000;
@@ -105,13 +150,15 @@ export function quoteTable({ database, table }: QualifiedName): string {
 	return `${quoteIdentifier(database)}.${quoteIdentifier(table)}`;
 }
 
-export function renameTables(sql: string, { renames, defaultDatabase, columnNames }: RenameOptions): RenamedSql {
-	const tokens: SourceToken[] = tokenize(sql);
+export function renameTables(sql: string, options: RenameOptions): RenamedSql {
+	const { renames, defaultDatabase, otherJoinGetDatabases = [], columnNames } = options;
+	const tokens: SourceToken[] = tokenize(blankComments(sql));
 	const aliases: Set<string> = findAliases(tokens);
 	const references: Set<string> = new Set();
 	const tableFunctions: Set<string> = new Set();
+	const bareNames: Set<string> = new Set();
 	const edits: Edit[] = [];
-	const scopes: QueryScope[] = [{ selects: false, inFromList: false, expectsTable: false }];
+	const scopes: QueryScope[] = [{ takesFromOperand: false, hasFrom: false, inFromList: false, expectsTable: false }];
 
 	const renameTable = (index: number, keepsName: boolean): void => {
 		const table: string = tokens[index + 2].value;
@@ -131,14 +178,56 @@ export function renameTables(sql: string, { renames, defaultDatabase, columnName
 		}
 	};
 
+	const reportBareSet = (index: number): void => {
+		const token: SourceToken | undefined = tokens[index];
+
+		if (!token || !isName(token) || isSymbol(tokens[index + 1], '.') || isSymbol(tokens[index + 1], '(')) {
+			return;
+		}
+
+		const isLiteral: boolean =
+			token.kind === 'word' && (literalWords.has(token.value.toUpperCase()) || /^\p{N}/u.test(token.value));
+		const isKnown: boolean =
+			columnNames.has(token.value) || aliases.has(token.value) || isCommonTableExpression(tokens, index);
+
+		if (!isLiteral && !isKnown) {
+			bareNames.add(token.value);
+		}
+	};
+
 	const renameInOperand = (index: number): void => {
 		const parenthesized: boolean = isSymbol(tokens[index + 1], '(') && isSymbol(tokens[index + 5], ')');
 		const start: number = parenthesized ? index + 2 : index + 1;
+
+		if (isSymbol(tokens[index + 1], '(') && isSymbol(tokens[index + 3], ')')) {
+			reportBareSet(index + 2);
+		} else {
+			reportBareSet(index + 1);
+		}
 
 		if (!isTableName(tokens, start) || isSymbol(tokens[start + 3], '.') || isSymbol(tokens[start + 3], '(')) {
 			return;
 		}
 
+		renameSet(start);
+	};
+
+	const renameInArgument = (index: number): void => {
+		const args: TokenRange[] = splitArguments(tokens, index + 1);
+		const set: TokenRange | undefined = args[1];
+
+		if (args.length !== 2 || !set) {
+			return;
+		}
+
+		if (set.end - set.start === 1) {
+			reportBareSet(set.start);
+		} else if (set.end - set.start === 3 && isTableName(tokens, set.start)) {
+			renameSet(set.start);
+		}
+	};
+
+	const renameSet = (start: number): void => {
 		const qualifier: string = tokens[start].value;
 		const name: string = fullNameAt(tokens, start);
 		const isColumn: boolean =
@@ -161,15 +250,28 @@ export function renameTables(sql: string, { renames, defaultDatabase, columnName
 			return;
 		}
 
+		const isJoinGet: boolean = tokens[index].value.startsWith('joinGet');
 		let name: string;
 
-		if (length === 1 && argument.kind === 'string') {
+		if (length === 1 && (argument.kind === 'string' || isName(argument)) && !argument.value.includes('.')) {
+			bareNames.add(argument.value);
+		}
+
+		if (length === 1 && (argument.kind === 'string' || (isJoinGet && isName(argument)))) {
 			const isQualified: boolean = argument.value.includes('.');
 
 			name = isQualified ? argument.value : `${defaultDatabase}.${argument.value}`;
 
-			if (!isQualified && !renames.has(name)) {
+			if (!isQualified && !isJoinGet && !renames.has(name)) {
 				return;
+			}
+
+			if (!isQualified && isJoinGet && !renames.has(name)) {
+				const other: string | undefined = otherJoinGetDatabases.find((database) =>
+					renames.has(`${database}.${argument.value}`),
+				);
+
+				name = other === undefined ? name : `${other}.${argument.value}`;
 			}
 		} else if (length === 3 && isTableName(tokens, first.start)) {
 			name = fullNameAt(tokens, first.start);
@@ -195,7 +297,12 @@ export function renameTables(sql: string, { renames, defaultDatabase, columnName
 		const scope: QueryScope = scopes[scopes.length - 1];
 
 		if (isSymbol(token, '(')) {
-			scopes.push({ selects: false, inFromList: scope.expectsTable, expectsTable: scope.expectsTable });
+			scopes.push({
+				takesFromOperand: fromOperandFunctions.has(tokens[index - 1]?.value.toLowerCase() ?? ''),
+				hasFrom: scope.expectsTable,
+				inFromList: scope.expectsTable,
+				expectsTable: scope.expectsTable,
+			});
 			scope.expectsTable = false;
 		} else if (isSymbol(token, ')')) {
 			if (scopes.length > 1) {
@@ -208,9 +315,11 @@ export function renameTables(sql: string, { renames, defaultDatabase, columnName
 
 			if (isCall && qualifiedNameFunctionRegex.test(token.value)) {
 				renameFunctionArgument(index);
+			} else if (isCall && inFunctionRegex.test(token.value)) {
+				renameInArgument(index);
 			}
 
-			if (scope.expectsTable && !isWord(token, 'SELECT') && !isWord(token, 'WITH')) {
+			if (scope.expectsTable && !['FROM', 'SELECT', 'WITH'].some((word) => isWord(token, word))) {
 				scope.expectsTable = false;
 
 				if (isCall) {
@@ -218,6 +327,8 @@ export function renameTables(sql: string, { renames, defaultDatabase, columnName
 				} else if (isTableName(tokens, index)) {
 					renameTable(index, true);
 					index += 2;
+				} else if (!isCommonTableExpression(tokens, index)) {
+					bareNames.add(token.value);
 				}
 			} else if (isTableName(tokens, index)) {
 				const isKnownTable: boolean = renames.has(fullNameAt(tokens, index)) && !aliases.has(token.value);
@@ -244,6 +355,7 @@ export function renameTables(sql: string, { renames, defaultDatabase, columnName
 		sql: applyEdits(sql, edits),
 		references: Array.from(references),
 		tableFunctions: Array.from(tableFunctions),
+		bareNames: Array.from(bareNames),
 	};
 }
 
@@ -285,6 +397,61 @@ export function extractColumnList(createCommand: string): string | null {
 	const list: string = applyEdits(createCommand.slice(0, tokens[close]?.start), edits);
 
 	return list.slice(tokens[open].end);
+}
+
+export function isolateColumnList(
+	columnList: string,
+	findProblem: (expression: string, element: ColumnListElement) => string | null,
+): IsolatedColumnList {
+	const list: string = `(${columnList})`;
+	const tokens: SourceToken[] = tokenize(list);
+	const replaced: ReplacedElement[] = [];
+
+	const elements: string[] = splitArguments(tokens, 0).flatMap((range): string[] => {
+		const definition: SourceToken[] = tokens.slice(range.start, range.end);
+		const text = (start: number, end: number): string => list.slice(definition[start].start, definition[end - 1].end);
+		const whole: string = text(0, definition.length);
+		const first: SourceToken = definition[0];
+		const isTableElement: boolean = first.kind === 'word' && tableElements.has(first.value);
+		const keyword: number = isTableElement
+			? 1
+			: findAtTopLevel(
+					definition,
+					1,
+					definition.length,
+					(index) => definition[index].kind === 'word' && expressionKeywords.has(definition[index].value),
+				);
+
+		if (keyword < 0 || keyword === definition.length - 1) {
+			return [whole];
+		}
+
+		const next: number = isTableElement
+			? -1
+			: findAtTopLevel(definition, keyword + 1, definition.length, (index) => isColumnOptionAt(definition, index));
+		const end: number = next < 0 ? definition.length : next;
+		const element: ColumnListElement = isTableElement
+			? { kind: first.value.toLowerCase() as ColumnListElement['kind'], name: definition[1].value }
+			: { kind: isWord(definition[keyword], 'ALIAS') ? 'alias' : 'column', name: first.value };
+		const problem: string | null = findProblem(text(keyword + 1, end), element);
+
+		if (problem === null) {
+			return [whole];
+		}
+
+		replaced.push({ ...element, problem });
+
+		if (isTableElement) {
+			return [];
+		}
+
+		const emptyValue: string = `defaultValueOfTypeName(${quoteString(text(1, keyword))})`;
+		const options: string = list.slice(definition[end - 1].end, definition[definition.length - 1].end);
+
+		return [`${text(0, keyword + 1)} ${emptyValue}${options}`];
+	});
+
+	return { sql: replaced.length > 0 ? elements.join(', ') : columnList, replaced };
 }
 
 export function composeLocalEngine(engineFull: string, addedSettings: Readonly<Record<string, string>>): string {
@@ -380,13 +547,14 @@ function updateScope(scope: QueryScope, tokens: SourceToken[], index: number): v
 	const word: string = tokens[index].value.toUpperCase();
 
 	if (word === 'SELECT') {
-		scope.selects = true;
+		scope.hasFrom = false;
 		scope.inFromList = false;
 		scope.expectsTable = false;
-	} else if (word === 'FROM' && scope.selects && !isFromOperand(tokens, index)) {
+	} else if (word === 'FROM' && !scope.takesFromOperand && !isFromOperand(tokens, index)) {
+		scope.hasFrom = true;
 		scope.inFromList = true;
 		scope.expectsTable = true;
-	} else if (word === 'JOIN') {
+	} else if (word === 'JOIN' && scope.hasFrom && !isColumnPosition(tokens, index)) {
 		const isTableJoin: boolean = !isWord(tokens[index - 1], 'ARRAY') || isWord(tokens[index - 2], 'AS');
 
 		scope.inFromList = isTableJoin;
@@ -395,6 +563,20 @@ function updateScope(scope: QueryScope, tokens: SourceToken[], index: number): v
 		scope.inFromList = false;
 		scope.expectsTable = false;
 	}
+}
+
+function isColumnPosition(tokens: SourceToken[], index: number): boolean {
+	const previous: SourceToken = tokens[index - 1];
+
+	if (previous.kind === 'symbol') {
+		return !isSymbol(previous, ')') && !isSymbol(previous, ']');
+	}
+
+	return (
+		previous.kind === 'word' &&
+		columnExpectedAfter.has(previous.value.toUpperCase()) &&
+		!isSymbol(tokens[index - 2], '.')
+	);
 }
 
 function isFromOperand(tokens: SourceToken[], index: number): boolean {
@@ -421,6 +603,38 @@ function findAliases(tokens: SourceToken[]): Set<string> {
 	});
 
 	return aliases;
+}
+
+function isCommonTableExpression(tokens: SourceToken[], index: number): boolean {
+	const name: string = tokens[index].value;
+
+	return tokens.slice(0, index).some((token, declaration) => {
+		const isDeclaration: boolean =
+			token.value === name &&
+			isWord(tokens[declaration + 1], 'AS') &&
+			isSymbol(tokens[declaration + 2], '(') &&
+			(isWord(tokens[declaration - 1], 'WITH') || isSymbol(tokens[declaration - 1], ','));
+
+		return (
+			isDeclaration &&
+			index > findClosingParenthesis(tokens, declaration + 2) &&
+			index < findScopeEnd(tokens, declaration)
+		);
+	});
+}
+
+function findScopeEnd(tokens: SourceToken[], index: number): number {
+	let depth: number = 0;
+
+	for (let current = index; current < tokens.length; current++) {
+		if (isSymbol(tokens[current], '(')) {
+			depth++;
+		} else if (isSymbol(tokens[current], ')') && --depth < 0) {
+			return current;
+		}
+	}
+
+	return tokens.length;
 }
 
 function isUnaliasedTable(tokens: SourceToken[], name: string): boolean {
