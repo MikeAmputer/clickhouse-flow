@@ -1,19 +1,19 @@
 /**
- * Queries, after ParserSelectQuery.cpp, ParserTablesInSelectQuery.cpp, ParserWithElement.cpp and ParserPipeOperators.cpp
- * in src/Parsers of ClickHouse (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0):
+ * Reads SELECT queries, after ParserSelectQuery.cpp, ParserTablesInSelectQuery.cpp, ParserWithElement.cpp and
+ * ParserPipeOperators.cpp in src/Parsers of ClickHouse (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0).
+ * [x] may be missing, a | b is one of the two:
  *
  *   query          select or (query), separated by UNION | EXCEPT | INTERSECT [ALL | DISTINCT], then |> operator ...
  *   select         [WITH [RECURSIVE] element, ...] [FROM tables] SELECT [ALL | DISTINCT [ON (...)]] [TOP n] list
  *                  [FROM tables] [PREWHERE] [WHERE] [GROUP BY] [WITH ROLLUP | CUBE | TOTALS] [HAVING] [WINDOW]
  *                  [QUALIFY] [ORDER BY | SHUFFLE] [LIMIT ... BY] [LIMIT] [OFFSET] [FETCH] [SETTINGS]
- *                  FROM may come first, and then SELECT may be missing
  *   WITH element   name [(aliases)] [USING KEY (...)] AS [MATERIALIZED] (query)  or  expression AS name
  *   tables         source, then: , source | [LEFT | INNER] ARRAY JOIN list | [GLOBAL | LOCAL] [NATURAL] [ANY ...]
  *                  [INNER | LEFT ...] [OUTER] JOIN [LATERAL] source [ON expression | USING list]
  *   source         [db.]table | 'table' | function(...) | (query) | (tables with a join)
  *                  [[AS] alias] [(aliases)] [FINAL] [SAMPLE a [OFFSET b]] [STREAM]
  *
- * Clauses are accepted in any order.
+ * We accept clauses in any order. A query may start with FROM, and then it may have no SELECT.
  */
 
 import type {

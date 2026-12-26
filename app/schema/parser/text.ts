@@ -1,5 +1,6 @@
 /**
- * Text of quoted tokens. Escapes are read as in parseComplexEscapeSequence of ClickHouse (src/IO/ReadHelpers.cpp):
+ * Removes and adds quotes. `unquote` reads escapes like parseComplexEscapeSequence of ClickHouse
+ * (src/IO/ReadHelpers.cpp):
  *
  *   \b \f \n \r \t \0 \a \v \e     control characters
  *   \xHH                           a byte

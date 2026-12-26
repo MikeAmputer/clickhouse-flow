@@ -1,3 +1,10 @@
+/**
+ * Visits every expression and table in a syntax tree, also in subqueries. Use it to search the tree.
+ *
+ * `commonTables` are the names from WITH that are visible at this place. A table with such a name is not a real table:
+ *
+ *   WITH recent AS (SELECT * FROM shop.orders) SELECT * FROM recent
+ */
 import type {
 	CommonTable,
 	CreateStatement,

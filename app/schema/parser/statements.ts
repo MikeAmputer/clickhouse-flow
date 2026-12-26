@@ -1,14 +1,15 @@
 /**
- * CREATE statements, after ParserCreateQuery.cpp, ParserDictionary.cpp, ParserRefreshStrategy.cpp and
- * ParserViewTargets.cpp in src/Parsers of ClickHouse (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0):
+ * Reads CREATE statements, after ParserCreateQuery.cpp, ParserDictionary.cpp, ParserRefreshStrategy.cpp and
+ * ParserViewTargets.cpp in src/Parsers of ClickHouse (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0).
+ * [x] may be missing, a | b is one of the two:
  *
  *   CREATE | ATTACH | REPLACE [OR REPLACE] [TEMPORARY] TABLE name [(list)] [storage] [AS query | function(...) | table]
  *   CREATE [OR REPLACE] [MATERIALIZED] VIEW name [REFRESH ...] [TO table] [(list)] [storage] AS query
- *   CREATE LIVE | WINDOW VIEW name ..., which older servers have
+ *   CREATE LIVE | WINDOW VIEW name ..., on older servers
  *   CREATE DICTIONARY name (list) PRIMARY KEY a, b SOURCE(...) LIFETIME(...) LAYOUT(...) RANGE(...) SETTINGS(...)
  *
  *   list       name Type [NOT NULL] [DEFAULT | MATERIALIZED | ALIAS expression | EPHEMERAL] [COMMENT 'text']
- *              [CODEC(...)] [STATISTICS(...)] [TTL expression] [PRIMARY KEY] [SETTINGS (...)] [EXPRESSION expression] ...
+ *              [CODEC(...)] [STATISTICS(...)] [TTL expression] [PRIMARY KEY] [SETTINGS (...)] ...
  *              INDEX name expression TYPE type [GRANULARITY n]
  *              CONSTRAINT name CHECK | ASSUME expression
  *              PROJECTION name (query) [WITH SETTINGS (...)] | PROJECTION name INDEX list TYPE type
@@ -17,7 +18,7 @@
  *              [SETTINGS ...] [APPEND [INCREMENTAL]]
  *   source     SOURCE(name(key value key value key (key value) ...)), without commas
  *
- * After the name, clauses are accepted in any order.
+ * After the name, we accept clauses in any order.
  */
 
 import type {

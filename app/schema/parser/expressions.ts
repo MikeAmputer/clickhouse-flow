@@ -1,13 +1,16 @@
 /**
- * Expressions of ClickHouse SQL, after src/Parsers/ExpressionListParsers.cpp and ExpressionElementParsers.cpp
- * (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0). Operators are in operators.ts.
+ * Reads expressions, after src/Parsers/ExpressionListParsers.cpp and ExpressionElementParsers.cpp of ClickHouse
+ * (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0).
  *
- * Forms that are not plain calls:
+ * `parseExpression` reads one operand: a name, a number, a call. Then it continues while the next operator is stronger
+ * than the one before the operand. The operators are in operators.ts.
  *
- *   CAST(x AS Type), TRY_CAST, x::Type              EXTRACT(DAY FROM x), TRIM(BOTH 'a' FROM x)
- *   SUBSTRING(x FROM 1 FOR 2), OVERLAY(...)         EXISTS(SELECT ...), view(SELECT ...)
- *   INTERVAL 1 DAY, INTERVAL '1 HOUR'               CASE x WHEN 1 THEN 2 ELSE 3 END
- *   DATE '2020-01-01', TIMESTAMP '...'              *, t.*, COLUMNS('regexp') APPLY f EXCEPT a REPLACE (1 AS a)
+ * Some operands have their own syntax:
+ *
+ *   CAST(x AS Type), x::Type                        CASE x WHEN 1 THEN 2 ELSE 3 END
+ *   EXTRACT(DAY FROM x), TRIM(BOTH 'a' FROM x)      INTERVAL 1 DAY, INTERVAL '1 HOUR'
+ *   SUBSTRING(x FROM 1 FOR 2), OVERLAY(...)         DATE '2020-01-01', TIMESTAMP '...'
+ *   EXISTS(SELECT ...), view(SELECT ...)            *, t.*, COLUMNS('regexp') APPLY f EXCEPT a REPLACE (1 AS a)
  *   f(parameters)(DISTINCT arguments) FILTER (WHERE x) RESPECT NULLS OVER (PARTITION BY a ORDER BY b ROWS ...)
  */
 

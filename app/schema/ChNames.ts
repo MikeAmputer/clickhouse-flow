@@ -1,14 +1,17 @@
 /**
- * Names of other ClickHouse objects in a parsed definition:
+ * Finds the names in a parsed definition that may belong to other objects. Each name has a kind:
  *
- *   FROM database.table, JOIN database.table, x IN database.table, in(x, database.table)
- *   dictionary('database.dictionary'), where the name may also be an identifier
- *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...)
- *   joinGet*('database.table', ...), where the name may also be an identifier
- *   database.table.column, database.table.*
+ *   table              FROM shop.orders, JOIN shop.orders
+ *   table-function     FROM numbers(10)
+ *   dictionary-table   FROM dictionary('shop.countries')
+ *   set                x IN shop.orders, in(x, shop.orders)
+ *   dictionary         dictGet('shop.countries', ...), dictHas(...), dictIsIn(...)
+ *   join-table         joinGet('shop.prices', ...)
+ *   column             shop.orders.id, shop.orders.*
  *
- * `mayBeColumn` tells that the query declares the first part of a name after IN: such a name may also belong
- * to a column. ClickHouse reads it as a table first.
+ * It only finds names. ChReferences.ts decides which tables they are.
+ *
+ * After IN, a name may also be a column: `x IN o.ids`. `mayBeColumn` is true if the query itself declares `o`.
  */
 import {
 	walkExpressions,

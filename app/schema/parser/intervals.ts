@@ -1,6 +1,6 @@
 /**
- * Units of intervals, after src/Parsers/parseIntervalKind.cpp of ClickHouse
- * (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0). DAY may also be written as DAYS, SQL_TSI_DAY, DD or D.
+ * Units of time and their other names, after src/Parsers/parseIntervalKind.cpp of ClickHouse
+ * (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0). DAY is also DAYS, SQL_TSI_DAY, DD or D.
  */
 
 const abbreviations = {

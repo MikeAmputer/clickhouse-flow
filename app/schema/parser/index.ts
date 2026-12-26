@@ -1,3 +1,13 @@
+/**
+ * The parser of ClickHouse SQL. Other code imports only from this file.
+ *
+ *   1. lexer.ts splits the text into tokens.
+ *   2. statements.ts, queries.ts, expressions.ts and dataTypes.ts read the tokens with a Cursor.
+ *   3. The result is a syntax tree. Its types are in ast.ts, and walk.ts visits its nodes.
+ *
+ * The first pass is strict and stops at unknown syntax. Then a second, tolerant pass skips what it cannot read and
+ * lists it in `unreadable`. The result is null if the second pass fails too.
+ */
 import type { CreateStatement, DataType, Expression, Parsed, Query, Storage } from './ast';
 import { Cursor, fail } from './Cursor';
 import { parseDataType as parseTypeAt } from './dataTypes';

@@ -1,17 +1,27 @@
 /**
- * What the definition of a ClickHouse object says, read once from system.tables:
+ * ChDefinition is what one CREATE statement means for ch-flow. The parser returns a syntax tree, which says how the
+ * statement is written. ChDefinition keeps that tree and adds answers to the questions that features ask:
  *
- *   ENGINE = Distributed('cluster', 'database', 'table'[, sharding_key[, 'policy']])
- *   ENGINE = Dictionary('database.dictionary')
- *   ENGINE = Buffer('database', 'table', num_layers, ...), where an empty table means that the rows are dropped
- *   SOURCE(CLICKHOUSE(DB 'database' TABLE 'table' ...))
- *   SOURCE(CLICKHOUSE(QUERY 'SELECT ...' ...)), and also HOST, PORT, USER, PASSWORD, WHERE, INVALIDATE_QUERY,
- *     UPDATE_FIELD, UPDATE_LAG, SECURE or NAME (a named collection)
- *   LAYOUT(HASHED()), LAYOUT(DIRECT()), LAYOUT(CACHE(SIZE_IN_CELLS n)), ...
- *   LIFETIME(seconds), LIFETIME(MIN seconds MAX seconds), where 0 means that it never reloads
+ *   statement         the syntax tree itself, null if the parser could not read the statement
+ *   names             every name in the statement that may belong to another object. ChReferences.ts resolves them
+ *   storage           engine, keys, TTL and settings of a table
+ *   refresh           when a refreshable materialized view runs, and what it waits for
+ *   distributed       cluster and local table of ENGINE = Distributed('cluster', 'database', 'table', ...)
+ *   bufferTarget      table that ENGINE = Buffer('database', 'table', ...) writes to
+ *   dictionarySource  the dictionary of ENGINE = Dictionary('database.name'), or the TABLE that a dictionary loads
+ *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...)
+ *   projections       projections of a table, as text
+ *   isPartial         true if some part of the statement could not be read
  *
- * Without a database, a TABLE of a source is in the database of the dictionary, while a name in its QUERY is in the
- * default database of the server, whatever DB says.
+ * For example, CREATE TABLE shop.orders (...) ENGINE = Distributed('main', '', 'orders_local') gives
+ * distributed = { cluster: 'main', localTable: 'shop.orders_local' }.
+ *
+ * ClickHouse rules for a missing database or table:
+ *
+ *   Distributed, Buffer, Dictionary     the database of the object itself
+ *   Buffer with an empty table          no target, the rows are dropped
+ *   SOURCE(CLICKHOUSE(TABLE 'name'))    the database of the dictionary, unless DB is given
+ *   SOURCE(CLICKHOUSE(QUERY '...'))     the default database of the server, even if DB is given
  */
 import type { ChTable } from '@/app/db/tables';
 import {

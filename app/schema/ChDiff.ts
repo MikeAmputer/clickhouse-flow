@@ -1,3 +1,12 @@
+/**
+ * Compares the schemas of two databases: base and target. Both become a ChModel, then objects with the same name are
+ * compared, and so are the edges. An inner table has a random name, so it gets the name of its view.
+ *
+ *   added, removed   the object is only in target, or only in base
+ *   changed          the definitions differ
+ *   environment      the definitions differ only in values like hosts or users (see ChCanonical.ts)
+ *   same             no difference that matters
+ */
 import type { ChColumn } from '@/app/db/columns';
 import type { ChTable } from '@/app/db/tables';
 import {

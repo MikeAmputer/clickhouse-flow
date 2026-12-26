@@ -1,3 +1,15 @@
+/**
+ * The whole schema: all tables, views and dictionaries of the configured databases, and the edges between them. An edge
+ * goes where the data goes:
+ *
+ *   data          from a table to the view that reads it, and from a view or a Buffer to the table it writes to
+ *   join          the same, but the table is only looked up: JOIN, IN, dictGet, joinGet
+ *   distributed   between a Distributed table and its local table. It starts at the Distributed table if a view or a
+ *                 Buffer writes there, and at the local table otherwise
+ *
+ * If a view reads one table in both ways, the edge is `data`. If a table is not loaded, there is no edge to it, but an
+ * unresolved reference.
+ */
 import { ChTable } from '@/app/db/tables';
 import { ChColumn } from '@/app/db/columns';
 import type { RefreshStrategy } from './ChRefresh';

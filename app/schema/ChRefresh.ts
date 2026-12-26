@@ -1,3 +1,8 @@
+/**
+ * When a refreshable materialized view runs. Read from its REFRESH clause, and written back as text for the canvas:
+ *
+ *   REFRESH EVERY 1 DAY OFFSET 2 HOUR RANDOMIZE FOR 10 MINUTE DEPENDS ON shop.daily APPEND
+ */
 import type { Interval, IntervalUnit, RefreshDefinition } from './parser';
 
 export type IntervalPart = { value: number; unit: IntervalUnit };

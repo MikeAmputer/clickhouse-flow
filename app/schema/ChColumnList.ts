@@ -1,8 +1,10 @@
 /**
- * Where the columns of a CREATE statement and the fields of their Nested types are in its text:
+ * Finds where each column is in the text of a CREATE statement. MCP uses it to tell which column a word belongs to. For
+ * CREATE TABLE shop.orders (`id` UInt64, `items` Nested(name String)) ... it returns the places of:
  *
- *   CREATE TABLE db.name (`column` Type DEFAULT ..., `nested` Nested(field Type, ...), INDEX name ...) ENGINE = ...
- *   CREATE MATERIALIZED VIEW db.name TO db.target (`column` Type, ...) AS SELECT ...
+ *   id           `id` UInt64
+ *   items        `items` Nested(name String)
+ *   items.name   name String
  */
 import { parseCreate, type DataType, type ListItem } from './parser';
 

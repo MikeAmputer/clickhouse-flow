@@ -1,42 +1,19 @@
 /**
- * Canonical form of ClickHouse definitions, for comparing definitions taken from different databases.
- * Whitespace, comments and identifier quoting never matter. The name of the compared database is replaced
- * wherever ClickHouse stores it:
+ * Brings definitions to one form, so that ChDiff.ts can compare two databases. Spaces, comments and quotes around names
+ * never matter. The name of the compared database becomes {compared_database}, so these two are equal:
  *
- *   database.name of a table, database.table.column
- *   merge('database', 'regexp'), loop('database', 'table'), hasColumnInTable('database', 'table', 'column')
- *   mergeTreeIndex('database', 'table'), mergeTreeProjection('database', 'table', 'projection')
- *   remote|remoteSecure('host', 'database', 'table', ...), remote|remoteSecure('host', 'database.table', ...)
- *   cluster|clusterAllReplicas('cluster', 'database', 'table'), cluster|clusterAllReplicas('cluster', 'database.table')
- *   ENGINE = Distributed('cluster', 'database', 'table', ...)
- *   ENGINE = Buffer('database', 'table', ...), ENGINE = Merge('database', 'regexp')
- *   ENGINE = Dictionary('database.dictionary')
- *   ENGINE = Replicated*MergeTree('/path/with/database/segment', 'replica', ...)
- *   ENGINE = File('format', 'path/with/database/segment')
- *   SOURCE(CLICKHOUSE(DB 'database' ...)), SOURCE(CLICKHOUSE(QUERY 'SELECT ... FROM database.name'))
- *   dictionary('database.dictionary'), dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...),
- *   joinGet*('database.table', ...)
+ *   SELECT a FROM shop_prod.orders        SELECT `a` FROM shop_dev.orders
  *
- * With `maskEnvironment`, values that normally differ between deployments of one schema are masked too:
+ * ClickHouse keeps the database name in many places: names of tables, arguments of functions (dictGet, remote), of
+ * engines (Distributed, Buffer, Merge) and of dictionary sources, paths of ReplicatedMergeTree and File.
  *
- *   DEFINER = user SQL SECURITY ... For a materialized view the whole DEFINER = user SQL SECURITY DEFINER clause is
- *   dropped, since it is that view's default and is not always stored
- *   ENGINE = Distributed('cluster', ...)
- *   ENGINE = Kafka('brokers', 'topic', 'group', ...), SETTINGS kafka_broker_list, kafka_group_name of a table
- *   ENGINE = RabbitMQ SETTINGS rabbitmq_host_port, rabbitmq_address, rabbitmq_username, rabbitmq_password, rabbitmq_vhost
- *   ENGINE = NATS SETTINGS nats_url, nats_server_list, nats_username, nats_password, nats_token,
- *     nats_credential_file, nats_queue_group
- *   ENGINE = PostgreSQL|MySQL('host:port', 'database', 'table', 'user', 'password', ...)
- *   ENGINE = URL('scheme://host:port/path', ...), except the path
- *   ENGINE = S3('scheme://host:port/path'[, NOSIGN | 'key', 'secret'][, 'format'[, 'compression']], ...), only the scheme
- *     and host, the key and the secret, and ENGINE = S3(named_collection, ...), only the name
- *   SOURCE(<type>(HOST ... PORT ... USER ... PASSWORD ...)), and DB for sources other than CLICKHOUSE
+ * Options:
  *
- * With `ignoreReplication`, Replicated* and Shared* MergeTree engines are reduced to their base engine
- * by dropping the prefix together with the leading path and replica arguments.
+ *   maskEnvironment     also hides values that differ between servers: hosts, users, passwords, clusters, DEFINER
+ *   ignoreReplication   ReplicatedMergeTree('/path', 'replica') is the same as MergeTree
  *
- * `withoutDatabaseNames` applies the same rules to text meant for reading: the original SQL is kept as it is,
- * except that qualifiers of the compared database are dropped and its name inside arguments becomes {db}.
+ * `withoutDatabaseNames` is for people, not for comparing: it keeps the original text and only removes the database
+ * name.
  */
 import type { ChTable } from '@/app/db/tables';
 import type { ChDefinition, DictionaryLoading } from './ChDefinition';

@@ -1,5 +1,5 @@
 /**
- * Data types, after src/Parsers/ParserDataType.cpp of ClickHouse
+ * Reads data types, after src/Parsers/ParserDataType.cpp of ClickHouse
  * (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0):
  *
  *   Name, Name(argument, ...)                             the name may be `quoted`

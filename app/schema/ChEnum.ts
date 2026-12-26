@@ -1,11 +1,10 @@
 /**
- * Enum column types, as system.columns reports them (always sized, numbered and sorted by number):
+ * Reads the values of an Enum column. The type may be inside Array, Nullable or LowCardinality:
  *
- *   Enum8('name' = number, ...)
- *   Enum16('name' = number, ...)
+ *   Enum8('new' = 1, 'paid' = 2)
+ *   Array(Nullable(Enum16('new' = 1, 'paid' = 2)))
  *
- * An Enum may be wrapped in Array, Nullable and LowCardinality. A name may contain commas, parentheses
- * and quotes escaped as \' or ''.
+ * For long types it also gives a short label, Enum8(…), and a definition with one value per line.
  */
 
 import { parseDataType, textOf, type DataType, type TypeArgument } from './parser';

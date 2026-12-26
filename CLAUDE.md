@@ -22,6 +22,7 @@ Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — s
 
 ## Architecture
 
+- `docs/adr/` — decisions about the architecture. Start with `0001-schema-model.md`: how the schema model is built and used, and where to look for what.
 - `app/page.tsx` — single client page. Calls server actions, builds a `ChModel`, maps to node props, renders `ChFlowProvider`.
 - `app/actions.ts` — `'use server'` actions: `getAvailableDatabases`, `getDatabaseInfo`, `getComparisonInfo`, `getTableStats`, `getAppSettings`. Together with `app/sandbox/actions.ts`, the only place where the client talks to ClickHouse (via server). Browser never sees connection settings.
 - `app/db/` — ClickHouse client (`createClient`, `executeQuery`) and queries against `system.tables` / `system.columns` (`tables.ts`, `columns.ts`), table stats (`stats.ts`) and error messages that are safe to show (`errors.ts`).
@@ -115,7 +116,17 @@ Every second of `npm test` is paid by each developer and pipeline, so the reposi
 - Processes: never leave dev servers or other long-running processes running after a task. Start them only as tracked background tasks (or the preview tools), never detached with `&`, and confirm the port is free before finishing. `npm run down` only stops Docker containers, not `next dev`.
 - Scope: keep changes limited to what was asked. Don't refactor, reformat, rename, or restyle code unrelated to the task, and don't retrofit existing code to newer conventions, unless asked. Mention such opportunities instead of acting on them. The conventions below apply to code you write or modify.
 - Types: be explicit. Every function (declarations, arrow functions assigned to variables, methods, exported or not) declares parameter types and an explicit return type; inline callbacks passed to `map`/`filter`/etc. may rely on inference. Annotate variables whenever the type isn't plain from the initializer (empty arrays/objects, `null` initial values, results of untyped calls) and model data with named `type`s rather than inline shapes. Never annotate types that are trivially inferable (`const n: number = 0`, `const s: string = 'a'`, `const x: Foo = new Foo()`, default parameters like `flag: boolean = false`) — it's noise and ESLint's `no-inferrable-types` flags the primitive cases. Never use `any` as a shortcut even though the lint rule is off.
-- Comments: write none by default. No `//` comments, and no one-line `/** ... */` comments on fields, types, or functions — names and types should carry the meaning. The only allowed comment is a multi-line block at the top of a file that documents an external syntax or format the file handles (e.g. the grammar of the ClickHouse clause a parser targets). Don't restate what the code does, add `@param`/`@returns` tags, or document obvious behavior.
+- Comments: none inside the code. No `//` comments, and no comments on fields, types or functions: names and types should carry the meaning. The only allowed comment is one `/** ... */` block at the top of a file.
+  - Write it when the file name and the types are not enough: a central type, a ClickHouse syntax or rule, an algorithm. Every file in `app/schema/parser/` has one.
+  - Components need none.
+  - The first sentence says what the file is for. Then only the essentials: a short example, a ClickHouse rule that is easy to miss, the meaning of values. Don't list what the code already shows.
+  - A file that follows the C++ code of ClickHouse names its source and keeps the copyright line.
+  - Update it together with the code, and check its examples by running them.
+- Comments and ADRs are read by an international team: simple English, short sentences, common words, compact. Prefer an example or a small table to a long explanation.
+- ADRs: `docs/adr/NNNN-short-name.md`, one decision per file.
+  - Write one when a decision affects several features or is hard to undo. Not for a bug fix or a normal feature.
+  - Sections: problem, decision, other options and why not, how it works and where to look, consequences.
+  - Keep names of files, requests and types in it up to date with the code.
 - Hints: a tooltip is one sentence without a period at the end. What to do about it goes after a colon, as in `Only the whole table can be copied here: press Esc to deselect the rows`. Text shown in the page itself, such as messages and dialog descriptions, keeps normal punctuation.
 - Adding a new setting: add the type + default + env substitution in `app/config/index.ts`, the env var in `app/config/env.ts`, and, if the client needs it, expose it through `AppSettings` in `app/actions.ts`. `AppSettings` is sent to the browser, so server-only settings and secrets (such as `mcpConfig` and `sandboxConfig`) stay out of it. Env vars are documented in the project wiki, so note user-facing additions in the PR.
 - Server-only code (config, db, ENV) must stay out of client components; reach it through server actions.

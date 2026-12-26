@@ -1,11 +1,13 @@
 /**
- * What a definition reads from other ClickHouse objects.
+ * Turns the names found by ChNames.ts into full names: database.table.
  *
- * ClickHouse adds the database to most names in the definitions that it stores, so a name without one belongs to a
- * common table or a column. It keeps the name given to joinGet, and the query of a dictionary source, as written.
+ * ClickHouse adds the database to most names when it saves a definition. So a name without a database is a column or a
+ * table from WITH, and we skip it. Only these names stay as the user wrote them:
  *
- * A bare name given to joinGet is in the database of the session that runs the query. In materialized views and column
- * defaults, ClickHouse 26.3 and newer reads the default database instead, so that one is tried first for them.
+ *   dictGet('countries', ...)       is in the database of the object itself
+ *   joinGet('prices', ...)          in a View, is in the database of the view. In other objects, we try `default` first
+ *                                   (as ClickHouse 26.3 and newer do), then the database of the object
+ *   the QUERY of a dictionary       is in the database `default`
  */
 import type { ChTable } from '@/app/db/tables';
 import type { NameUse } from './ChNames';

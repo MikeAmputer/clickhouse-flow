@@ -1,18 +1,10 @@
 /**
- * Column types that contain a Nested, as system.columns reports them:
+ * Reads the fields of a Nested column, and writes long types on several lines:
  *
- *   Nested(name Type, `quoted name` Type, ...)  a column created with flatten_nested = 0
- *   Array(Nested(name Type, ...))               a Nested inside a flattened Nested
+ *   Nested(name String, price Float64)   a column created with flatten_nested = 0
+ *   Array(Nested(name String))           a Nested inside another Nested
  *
- * The type of a field may contain commas, parentheses and quoted text (Decimal(10, 2), Enum8('a, b' = 1))
- * or another Nested. Other types with a list of fields or values, which can be long and contain each other:
- *
- *   Enum8('name' = number, ...), Enum16('name' = number, ...)
- *   Tuple(Type, ...), Tuple(name Type, ...)
- *   Variant(Type, ...)
- *   JSON(parameter=number, `path` Type, SKIP `path`, SKIP REGEXP 'text')
- *
- * A name is quoted unless it consists of letters, digits and underscores.
+ * `formatType` also splits Tuple, Enum, Variant and JSON, because they can be long too.
  */
 
 import { parseDataType, textOf, type DataType, type TypeArgument } from './parser';

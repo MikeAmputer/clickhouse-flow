@@ -1,3 +1,10 @@
+/**
+ * Removes replication from an engine:
+ *
+ *   ReplicatedReplacingMergeTree('/path', 'replica', version)   becomes   ReplacingMergeTree(version)
+ *
+ * SharedMergeTree of ClickHouse Cloud works in the same way.
+ */
 import { replaceRange, type Edit } from './edits';
 import type { Expression, FunctionCall } from './parser';
 

@@ -1,3 +1,6 @@
+/**
+ * Small helpers for nodes of the syntax tree: get the text or the name of a node, create a node.
+ */
 import type { Expression, FunctionCall, Identifier, Name, Select, SourceRange, StringLiteral } from './ast';
 
 export function textOf(sql: string, { start, end }: SourceRange): string {

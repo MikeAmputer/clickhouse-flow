@@ -1,16 +1,15 @@
 /**
- * Tokens of ClickHouse SQL. This is a port of src/Parsers/Lexer.cpp of ClickHouse
+ * Splits SQL into tokens, the first step of parsing. This is a port of src/Parsers/Lexer.cpp of ClickHouse
  * (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0):
  *
- *   word        letters, digits, _ and $: keywords, unquoted names, also 1name
- *   quoted      `name`, "name", “name” with \` and `` escapes
- *   string      'text' with \' and '' escapes, ‘text’, x'4142', b'0101', $tag$text$tag$
- *   number      1, 1.5, .5, 1e10, 0xFF, 0b01, 1_000. After a dot only digits: x.1.1 is x . 1 . 1
- *   symbol      operators and brackets
- *   error       anything else, and quotes that are not closed
+ *   word     keywords and names without quotes. `keyword` is the same text in upper case
+ *   quoted   `name`, "name"
+ *   string   'text', x'4142', b'0101', $tag$text$tag$
+ *   number   1, 1.5, .5, 1e10, 0xFF, 1_000. After a dot only digits: x.1.1 is x . 1 . 1
+ *   symbol   operators and brackets
+ *   error    anything else, and quotes that are not closed
  *
- * Whitespace and comments are skipped. Comments are --, //, `# ` and #! up to the end of the line, and nested block
- * comments.
+ * Spaces and comments are skipped. Block comments can be inside each other.
  */
 
 export type TokenKind = 'word' | 'quoted' | 'string' | 'number' | 'symbol' | 'error' | 'end';

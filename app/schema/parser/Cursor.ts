@@ -1,3 +1,16 @@
+/**
+ * The current position in the tokens. All parse functions share one Cursor and move it forward:
+ *
+ *   is...       checks the next tokens and does not move
+ *   take...     moves if the next tokens match, returns false or null if not
+ *   expect...   moves if the next tokens match, fails if not
+ *
+ *   fail()       stops reading, up to the nearest attempt()
+ *   attempt()    tries to read something. After a failure it moves back and returns null
+ *   remember()   saves the result for this position, so that brackets inside brackets are not read again and again
+ *
+ * If `isTolerant` is true, parse functions may skip text. They report it with reportUnreadable().
+ */
 import type { Expression, Name, SourceRange, SubqueryExpression } from './ast';
 import { tokenize, type Token } from './lexer';
 import { unquote } from './text';

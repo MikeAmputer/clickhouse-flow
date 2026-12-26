@@ -1,9 +1,9 @@
 /**
- * Operators of ClickHouse SQL, after src/Parsers/ExpressionListParsers.cpp (Copyright 2016-2026 ClickHouse, Inc., Apache
- * License 2.0), from the weakest to the strongest:
+ * Operators and their priorities, after src/Parsers/ExpressionListParsers.cpp of ClickHouse
+ * (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0). A higher number is stronger: a + b * c is a + (b * c).
  *
  *   ->                          1     || (concat)                 10
- *   ? :                         2, 3  + -                         11
+ *   ? :                         2     + -                         11
  *   OR                          3     * / % MOD DIV               12
  *   AND                         4     AT TIME ZONE, AT LOCAL      13
  *   NOT                         5     - (one operand)             13
