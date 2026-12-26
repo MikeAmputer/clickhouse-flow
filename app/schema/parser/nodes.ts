@@ -1,4 +1,4 @@
-import type { Identifier, Name, SourceRange, StringLiteral } from './ast';
+import type { Expression, FunctionCall, Identifier, Name, Select, SourceRange, StringLiteral } from './ast';
 
 export function textOf(sql: string, { start, end }: SourceRange): string {
 	return sql.slice(start, end);
@@ -15,4 +15,28 @@ export function joinNames(parts: readonly Name[]): Name {
 		start: parts[0].start,
 		end: parts[parts.length - 1].end,
 	};
+}
+
+export function createCall(
+	name: string,
+	nameRange: SourceRange,
+	args: Expression[] | null,
+	range: SourceRange,
+	isOperator: boolean,
+): FunctionCall {
+	return {
+		kind: 'function',
+		name,
+		nameRange,
+		isOperator,
+		parameters: null,
+		arguments: args,
+		filter: null,
+		window: null,
+		...range,
+	};
+}
+
+export function createSelect(): Select {
+	return { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], start: 0, end: 0 };
 }

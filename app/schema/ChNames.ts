@@ -132,8 +132,13 @@ export function findMentionedNames(query: Query): Set<string> {
 		visitExpression: (expression) => {
 			if (expression.kind === 'identifier') {
 				expression.parts.forEach(({ text }, index) => {
+					const next: Name | undefined = expression.parts[index + 1];
+
 					names.add(text);
-					names.add(`${text}.${expression.parts[index + 1]?.text}`);
+
+					if (next) {
+						names.add(`${text}.${next.text}`);
+					}
 				});
 			}
 		},

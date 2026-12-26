@@ -24,6 +24,7 @@ import type {
 	FunctionCall,
 	Identifier,
 	JoinedTables,
+	JoinKind,
 	Name,
 	Pipe,
 	Query,
@@ -50,7 +51,7 @@ import {
 	takeAlias,
 	type AliasMode,
 } from './expressions';
-import { joinNames } from './nodes';
+import { createSelect, joinNames } from './nodes';
 
 const clauseStarts: readonly string[] = [
 	'SELECT',
@@ -137,10 +138,7 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 		const expressions: Expression[] = parseExpressionList(cursor);
 		const range = cursor.rangeFrom(start);
 		const select: Select = {
-			kind: 'select',
-			isRecursive: false,
-			with: [],
-			tables: [],
+			...createSelect(),
 			clauses: [{ keyword: 'SELECT', expressions, ...range }],
 			...range,
 		};
@@ -186,24 +184,20 @@ export function parseTableName(cursor: Cursor): TableName {
 			};
 }
 
-export function parseProjectionQuery(cursor: Cursor): Select {
-	return parseSelect(cursor);
-}
-
 function parseQueryElement(cursor: Cursor): Select | Query {
 	return parseSubquery(cursor)?.query ?? parseSelect(cursor);
 }
 
-function parseSelect(cursor: Cursor): Select {
+export function parseSelect(cursor: Cursor): Select {
 	const start: number = cursor.position;
-	const select: Select = { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], start: 0, end: 0 };
+	const select: Select = createSelect();
 
 	if (cursor.takeKeyword('WITH')) {
 		select.isRecursive = cursor.takeKeyword('RECURSIVE');
 		select.with = parseWithElements(cursor);
 	}
 
-	if (!cursor.isKeyword('SELECT') && !cursor.isKeyword('FROM')) {
+	if (!cursor.isAnyKeyword(['SELECT', 'FROM'])) {
 		fail();
 	}
 
@@ -222,7 +216,7 @@ function isQueryPartEnd(cursor: Cursor): boolean {
 	return (
 		isGroupEnd(cursor) ||
 		cursor.isSymbol('|>') ||
-		clauseStarts.some((keyword) => cursor.isKeyword(keyword)) ||
+		cursor.isAnyKeyword(clauseStarts) ||
 		(cursor.isKeyword('COMMENT') && cursor.peek(1).kind === 'string' && cursor.peek(2).kind === 'end')
 	);
 }
@@ -246,7 +240,7 @@ function parseWithElements(cursor: Cursor): (CommonTable | Expression)[] {
 
 						return expression.alias ? expression : fail();
 					},
-					() => cursor.isKeyword('SELECT') || cursor.isKeyword('FROM'),
+					() => cursor.isAnyKeyword(['SELECT', 'FROM']),
 				),
 		);
 	} while (cursor.takeSymbol(','));
@@ -273,15 +267,11 @@ function parseCommonTable(cursor: Cursor): CommonTable {
 }
 
 function skipNames(cursor: Cursor): boolean {
-	if (!cursor.takeSymbol('(')) {
+	if (!cursor.isSymbol('(')) {
 		return false;
 	}
 
-	do {
-		cursor.expectName();
-	} while (cursor.takeSymbol(','));
-
-	cursor.expectSymbol(')');
+	cursor.parenthesized(() => cursor.list(() => cursor.expectName()));
 
 	return true;
 }
@@ -416,32 +406,22 @@ function parseSelectList(cursor: Cursor, isBoundary: () => boolean): Expression[
 }
 
 function parseGroupBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
-	const isGrouped: boolean = groupingKeywords.some((keyword) => cursor.isKeyword(keyword));
-
-	if (isGrouped) {
-		cursor.takeAnyKeyword(groupingKeywords);
-		cursor.expectSymbol('(');
-
-		const items: Expression[] = parseExpressionList(cursor, 'explicit');
-
-		cursor.expectSymbol(')');
-
-		return items;
+	if (cursor.takeAnyKeyword(groupingKeywords)) {
+		return cursor.parenthesized(() => parseExpressionList(cursor, 'explicit'));
 	}
 
 	return cursor.takeKeyword('ALL') ? [] : parseExpressionList(cursor, 'explicit', isBoundary);
 }
 
 function parseWindows(cursor: Cursor): Expression[] {
-	const expressions: Expression[] = [];
-
-	do {
+	const windows: Expression[][] = cursor.list(() => {
 		cursor.expectName();
 		cursor.expectKeyword('AS');
-		expressions.push(...parseWindow(cursor).expressions);
-	} while (cursor.takeSymbol(','));
 
-	return expressions;
+		return parseWindow(cursor).expressions;
+	});
+
+	return windows.flat();
 }
 
 function parseOrderBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
@@ -492,9 +472,9 @@ function parseLimit(cursor: Cursor, isBoundary: () => boolean): Expression[] {
 }
 
 function parseLimitRange(cursor: Cursor): Expression[] {
-	const isCount: boolean = limitFollowers.some((keyword) => cursor.isKeyword(keyword, 1));
+	const isCount: boolean = cursor.isAnyKeyword(limitFollowers, 1);
 
-	if (isCount || (!cursor.isKeyword('AFTER') && !cursor.isKeyword('UNTIL'))) {
+	if (isCount || !cursor.isAnyKeyword(['AFTER', 'UNTIL'])) {
 		return [];
 	}
 
@@ -596,7 +576,7 @@ function isTablesPartEnd(cursor: Cursor): boolean {
 	return cursor.isSymbol(',') || startsNextTable(cursor) || isQueryPartEnd(cursor);
 }
 
-function parseSourceOrSkip(cursor: Cursor, join: 'first' | 'comma' | 'join', aliasMode: AliasMode): TableElement {
+function parseSourceOrSkip(cursor: Cursor, join: JoinKind, aliasMode: AliasMode): TableElement {
 	const parse = (): TableElement => {
 		const start: number = cursor.position;
 		const source: TableSource = parseSource(cursor, aliasMode);
@@ -750,11 +730,7 @@ function parseTableFunctionOrName(cursor: Cursor): FunctionCall | TableName | nu
 function parseJoinedTables(cursor: Cursor): JoinedTables {
 	const start: number = cursor.position;
 
-	cursor.expectSymbol('(');
-
-	const tables: TableElement[] = parseTables(cursor, 'explicit');
-
-	cursor.expectSymbol(')');
+	const tables: TableElement[] = cursor.parenthesized(() => parseTables(cursor, 'explicit'));
 
 	return tables.length > 1 ? { kind: 'tables', tables, ...cursor.rangeFrom(start) } : fail();
 }
@@ -765,10 +741,7 @@ function parsePipe(cursor: Cursor): Pipe {
 
 	if (cursor.takeAnyKeyword(setOperators)) {
 		cursor.takeAnyKeyword(['ALL', 'DISTINCT']);
-
-		do {
-			pipe.queries.push(parseQueryElement(cursor));
-		} while (cursor.takeSymbol(','));
+		pipe.queries = cursor.list(() => parseQueryElement(cursor));
 	} else if (cursor.takeKeyword('AS')) {
 		cursor.expectName();
 	} else if (cursor.takeKeyword('DISTINCT')) {
@@ -797,7 +770,7 @@ function parsePipeClause(cursor: Cursor, pipe: Pipe): void {
 		return;
 	}
 
-	const select: Select = { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], start: 0, end: 0 };
+	const select: Select = createSelect();
 
 	if (!parseClause(cursor, select)) {
 		fail();

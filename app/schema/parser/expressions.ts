@@ -35,7 +35,8 @@ import type {
 import { Cursor, fail } from './Cursor';
 import type { Token } from './lexer';
 import { parseDataType } from './dataTypes';
-import { readName, textOf } from './nodes';
+import { findIntervalUnit } from './intervals';
+import { createCall, readName, textOf } from './nodes';
 import { parseQuery, parseValuesOrExplain } from './queries';
 
 export type AliasMode = 'none' | 'explicit' | 'any';
@@ -145,7 +146,7 @@ const argumentKeywords: ReadonlyMap<string, readonly string[]> = new Map([
 	['viewifpermitted', ['ELSE']],
 ]);
 const trimSides: readonly string[] = ['BOTH', 'LEADING', 'TRAILING'];
-const queryStarts: readonly string[] = ['SELECT', 'WITH', 'FROM'];
+export const queryStarts: readonly string[] = ['SELECT', 'WITH', 'FROM'];
 const queryFunctions: ReadonlySet<string> = new Set(['exists', 'view', 'viewifpermitted', 'eval', 'obfuscate']);
 const subqueryStarts: ReadonlySet<string> = new Set([...queryStarts, 'EXPLAIN', 'VALUES']);
 const intervalTextRegex = /[a-z]/i;
@@ -160,13 +161,6 @@ const restrictedAliases: ReadonlySet<string> = new Set(
 const joinKeywords: ReadonlySet<string> = new Set(
 	'NATURAL ANY ALL ASOF SEMI ANTI ONLY INNER LEFT RIGHT FULL CROSS PASTE JOIN'.split(' '),
 );
-
-export const intervalUnits: ReadonlySet<string> = new Set([
-	...'NANOSECOND MICROSECOND MILLISECOND SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR'
-		.split(' ')
-		.flatMap((unit) => [unit, `${unit}S`, `SQL_TSI_${unit}`]),
-	...'NS MS SS S MI N HH H DD D WK WW MM M QQ Q YYYY YY'.split(' '),
-]);
 
 export function parseExpression(cursor: Cursor, aliasMode: AliasMode = 'none', minPriority: number = 0): Expression {
 	const start: number = cursor.position;
@@ -191,13 +185,7 @@ export function parseExpressionList(
 }
 
 export function parseList(cursor: Cursor, parseItem: () => Expression, isBoundary: Boundary): Expression[] {
-	const items: Expression[] = [];
-
-	do {
-		items.push(parseItemOrSkip(cursor, parseItem, isBoundary));
-	} while (cursor.takeSymbol(','));
-
-	return items;
+	return cursor.list(() => parseItemOrSkip(cursor, parseItem, isBoundary));
 }
 
 export function parseItemOrSkip(cursor: Cursor, parseItem: () => Expression, isBoundary: Boundary): Expression {
@@ -273,17 +261,13 @@ export function parseCompoundIdentifier(cursor: Cursor): Identifier {
 }
 
 export function parseSettings(cursor: Cursor): Setting[] {
-	const settings: Setting[] = [];
-
-	do {
+	return cursor.list(() => {
 		const start: number = cursor.position;
 		const name: string = readName(parseCompoundIdentifier(cursor));
 		const value: Expression | null = cursor.takeSymbol('=') ? parseExpression(cursor, 'none', negatePriority) : null;
 
-		settings.push({ name, value, ...cursor.rangeFrom(start) });
-	} while (cursor.takeSymbol(','));
-
-	return settings;
+		return { name, value, ...cursor.rangeFrom(start) };
+	});
 }
 
 export function parseFunction(cursor: Cursor): FunctionCall {
@@ -309,11 +293,7 @@ export function parseSubquery(cursor: Cursor): SubqueryExpression | null {
 			fail();
 		}
 
-		cursor.advance();
-
-		const query: Query = parseValuesOrExplain(cursor) ?? parseQuery(cursor);
-
-		cursor.expectSymbol(')');
+		const query: Query = cursor.parenthesized(() => parseValuesOrExplain(cursor) ?? parseQuery(cursor));
 
 		return { kind: 'subquery', query, ...cursor.rangeFrom(start) };
 	});
@@ -371,10 +351,7 @@ function groupByStart(list: readonly Operator[]): Map<string, Operator[]> {
 }
 
 function startsJoin(cursor: Cursor, offset: number): boolean {
-	const isArrayJoin: boolean =
-		cursor.isKeyword('LEFT ARRAY JOIN', offset) ||
-		cursor.isKeyword('INNER ARRAY JOIN', offset) ||
-		cursor.isKeyword('ARRAY JOIN', offset);
+	const isArrayJoin: boolean = cursor.isAnyKeyword(['LEFT ARRAY JOIN', 'INNER ARRAY JOIN', 'ARRAY JOIN'], offset);
 
 	return !isArrayJoin && joinKeywords.has(cursor.peek(offset).keyword);
 }
@@ -499,8 +476,7 @@ function parseMember(cursor: Cursor, left: Expression, start: number, nameRange:
 
 function parseQuantified(cursor: Cursor, operator: string, priority: number): Expression | null {
 	const canStart: boolean = priority === 9 || operator.endsWith('istinctFrom');
-	const isQuantifier: boolean =
-		canStart && ['ANY', 'SOME', 'ALL'].some((word) => cursor.isKeyword(word)) && cursor.isSymbol('(', 1);
+	const isQuantifier: boolean = canStart && cursor.isAnyKeyword(['ANY', 'SOME', 'ALL']) && cursor.isSymbol('(', 1);
 
 	if (!isQuantifier || operator.toLowerCase().endsWith('in')) {
 		return null;
@@ -517,13 +493,7 @@ function parseQuantified(cursor: Cursor, operator: string, priority: number): Ex
 			return subquery ?? fail();
 		}
 
-		cursor.advance();
-
-		const array: Expression = parseExpression(cursor);
-
-		cursor.expectSymbol(')');
-
-		return array;
+		return cursor.parenthesized(() => parseExpression(cursor));
 	});
 }
 
@@ -704,11 +674,11 @@ function parseBraces(cursor: Cursor, start: number): Expression {
 		cursor.advance(2);
 		parseDataType(cursor);
 	} else if (!cursor.isSymbol('}')) {
-		do {
+		cursor.list(() => {
 			parseExpression(cursor);
 			cursor.expectSymbol(':');
 			parseExpression(cursor);
-		} while (cursor.takeSymbol(','));
+		});
 	}
 
 	cursor.expectSymbol('}');
@@ -763,9 +733,9 @@ function parseInterval(cursor: Cursor, start: number, nameRange: SourceRange): E
 	const amount: Expression = hasUnitInText ? parseStringLiteral(cursor) : parseExpression(cursor, 'explicit');
 
 	if (!hasUnitInText) {
-		takeIntervalUnit(cursor);
+		expectIntervalUnit(cursor);
 
-		if (cursor.isKeyword('TO') && intervalUnits.has(cursor.peek(1).keyword)) {
+		if (cursor.isKeyword('TO') && findIntervalUnit(cursor.peek(1).keyword)) {
 			cursor.advance(2);
 		}
 	}
@@ -773,8 +743,8 @@ function parseInterval(cursor: Cursor, start: number, nameRange: SourceRange): E
 	return createCall('interval', nameRange, [amount], cursor.rangeFrom(start), true);
 }
 
-function takeIntervalUnit(cursor: Cursor): void {
-	if (!intervalUnits.has(cursor.current.keyword)) {
+function expectIntervalUnit(cursor: Cursor): void {
+	if (!findIntervalUnit(cursor.current.keyword)) {
 		fail();
 	}
 
@@ -809,9 +779,8 @@ function parseMatcher(cursor: Cursor, source: Expression | null, start: number):
 	let columns: Expression[] = [];
 
 	if (!cursor.takeSymbol('*')) {
-		cursor.advance(2);
-		columns = parseExpressionList(cursor);
-		cursor.expectSymbol(')');
+		cursor.advance();
+		columns = cursor.parenthesized(() => parseExpressionList(cursor));
 	}
 
 	const transformers: Expression[] = [];
@@ -830,7 +799,7 @@ function parseMatcher(cursor: Cursor, source: Expression | null, start: number):
 function parseTransformer(cursor: Cursor): Expression[] {
 	const keyword: string = cursor.expectAnyKeyword(['APPLY', 'EXCEPT', 'REPLACE']);
 
-	if (keyword === 'EXCEPT' && (cursor.isKeyword('SELECT') || cursor.isKeyword('ALL') || cursor.isKeyword('DISTINCT'))) {
+	if (keyword === 'EXCEPT' && cursor.isAnyKeyword(['SELECT', 'ALL', 'DISTINCT'])) {
 		fail();
 	}
 
@@ -840,15 +809,9 @@ function parseTransformer(cursor: Cursor): Expression[] {
 
 	const aliasMode: AliasMode = keyword === 'REPLACE' ? 'explicit' : 'none';
 
-	if (!cursor.takeSymbol('(')) {
-		return [parseExpression(cursor, aliasMode)];
-	}
-
-	const items: Expression[] = parseExpressionList(cursor, aliasMode);
-
-	cursor.expectSymbol(')');
-
-	return items;
+	return cursor.isSymbol('(')
+		? cursor.parenthesized(() => parseExpressionList(cursor, aliasMode))
+		: [parseExpression(cursor, aliasMode)];
 }
 
 function parseCall(cursor: Cursor, identifier: Identifier, start: number): Expression {
@@ -941,8 +904,7 @@ function parseCast(cursor: Cursor, name: string, nameRange: SourceRange, start: 
 
 function parseArguments(cursor: Cursor, name: string): Expression[] {
 	const canBeQuery: boolean =
-		queryStarts.some((word) => cursor.isKeyword(word)) ||
-		(cursor.isSymbol('(') && queryFunctions.has(name.toLowerCase()));
+		cursor.isAnyKeyword(queryStarts) || (cursor.isSymbol('(') && queryFunctions.has(name.toLowerCase()));
 	const query: Expression | null = canBeQuery ? cursor.attempt(() => parseQueryArgument(cursor)) : null;
 
 	if (query) {
@@ -961,7 +923,7 @@ function parseArguments(cursor: Cursor, name: string): Expression[] {
 	}
 
 	const isQualified: boolean =
-		(cursor.isKeyword('DISTINCT') || cursor.isKeyword('ALL')) && !cursor.isSymbol(',', 1) && !cursor.isSymbol(')', 1);
+		cursor.isAnyKeyword(['DISTINCT', 'ALL']) && !cursor.isSymbol(',', 1) && !cursor.isSymbol(')', 1);
 
 	if (isQualified) {
 		cursor.advance();
@@ -972,7 +934,7 @@ function parseArguments(cursor: Cursor, name: string): Expression[] {
 			parseItemOrSkip(
 				cursor,
 				() => parseArgument(cursor),
-				() => separators.some((word) => cursor.isKeyword(word)),
+				() => cursor.isAnyKeyword(separators),
 			),
 		);
 
@@ -1014,22 +976,21 @@ function parseArgument(cursor: Cursor): Expression {
 }
 
 function parseFilter(cursor: Cursor): Expression {
-	cursor.advance(2);
-	cursor.expectKeyword('WHERE');
+	cursor.advance();
 
-	const condition: Expression = parseExpression(cursor);
+	return cursor.parenthesized(() => {
+		cursor.expectKeyword('WHERE');
 
-	cursor.expectSymbol(')');
-
-	return condition;
+		return parseExpression(cursor);
+	});
 }
 
 export function parseWindow(cursor: Cursor): WindowDefinition {
 	const start: number = cursor.position;
 	const expressions: Expression[] = [];
 	const isClause = (): boolean =>
-		cursor.isKeyword('PARTITION BY') || cursor.isKeyword('ORDER BY') || cursor.isSymbol(')') || isFrame();
-	const isFrame = (): boolean => ['ROWS', 'RANGE', 'GROUPS'].some((word) => cursor.isKeyword(word));
+		cursor.isAnyKeyword(['PARTITION BY', 'ORDER BY']) || cursor.isSymbol(')') || isFrame();
+	const isFrame = (): boolean => cursor.isAnyKeyword(['ROWS', 'RANGE', 'GROUPS']);
 
 	cursor.expectSymbol('(');
 
@@ -1124,24 +1085,4 @@ function createLiteral(cursor: Cursor, start: number): Expression {
 	const range: SourceRange = cursor.rangeFrom(start);
 
 	return { kind: 'literal', text: textOf(cursor.sql, range), ...range };
-}
-
-function createCall(
-	name: string,
-	nameRange: SourceRange,
-	args: Expression[],
-	range: SourceRange,
-	isOperator: boolean,
-): FunctionCall {
-	return {
-		kind: 'function',
-		name,
-		nameRange,
-		isOperator,
-		parameters: null,
-		arguments: args,
-		filter: null,
-		window: null,
-		...range,
-	};
 }

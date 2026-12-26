@@ -611,7 +611,7 @@ function describeCopy({ table, definition }: TableEntry): string {
 
 function planDictionary(entry: TableEntry, context: PlanContext): void {
 	const { table, fullName, definition } = entry;
-	const { database, connectionSettings } = context.target;
+	const { connectionSettings } = context.target;
 	const { username, password, tls } = connectionSettings;
 
 	if (tls && !password) {
@@ -663,7 +663,7 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 	}
 }
 
-function findDictionarySourceCopy({ table, definition }: TableEntry, context: PlanContext): DictionarySource {
+function findDictionarySourceCopy({ definition }: TableEntry, context: PlanContext): DictionarySource {
 	const { loading, dictionarySource: sourceTable }: ChDefinition = definition;
 	const type: string | null = loading?.sourceType ?? null;
 	const parameters: SourceParameter[] = loading?.parameters ?? [];

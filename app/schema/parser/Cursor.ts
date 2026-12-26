@@ -76,6 +76,10 @@ export class Cursor {
 		return splitPhrase(phrase).every((word, index) => this.peek(offset + index).keyword === word);
 	}
 
+	isAnyKeyword(candidates: readonly string[], offset: number = 0): boolean {
+		return candidates.some((phrase) => this.isKeyword(phrase, offset));
+	}
+
 	takeKeyword(phrase: string): boolean {
 		const isTaken: boolean = this.isKeyword(phrase);
 
@@ -137,6 +141,26 @@ export class Cursor {
 
 	expectString(): string {
 		return this.takeString() ?? fail();
+	}
+
+	parenthesized<T>(parse: () => T): T {
+		this.expectSymbol('(');
+
+		const content: T = parse();
+
+		this.expectSymbol(')');
+
+		return content;
+	}
+
+	list<T>(parseItem: () => T): T[] {
+		const items: T[] = [];
+
+		do {
+			items.push(parseItem());
+		} while (this.takeSymbol(','));
+
+		return items;
 	}
 
 	rangeFrom(position: number): SourceRange {

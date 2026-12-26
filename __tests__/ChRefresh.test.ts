@@ -1,5 +1,6 @@
 import { readDefinition } from '../app/schema/ChDefinition';
-import { formatRefreshStrategy, intervalUnits, type RefreshStrategy } from '../app/schema/ChRefresh';
+import { formatRefreshStrategy, type RefreshStrategy } from '../app/schema/ChRefresh';
+import { intervalUnits } from '../app/schema/parser';
 
 const parse = (sql: string): RefreshStrategy | null => {
 	const createCommand: string = sql.startsWith('CREATE') ? sql : `CREATE MATERIALIZED VIEW db.mv ${sql}`;
@@ -39,6 +40,16 @@ describe('refresh strategy of a definition', () => {
 			{ value: 1, unit: 'MINUTE' },
 			{ value: 30, unit: 'SECOND' },
 		]);
+	});
+
+	test.each([
+		['5 S', 'SECOND'],
+		['5 MS', 'MILLISECOND'],
+		['5 MI', 'MINUTE'],
+		['5 M', 'MONTH'],
+		['5 SQL_TSI_DAY', 'DAY'],
+	])('reads the abbreviated interval %s', (interval, unit) => {
+		expect(parse(`REFRESH EVERY ${interval}`)?.schedule?.interval).toEqual([{ value: 5, unit }]);
 	});
 
 	test.each(intervalUnits)('accepts %s in singular and plural form', (unit) => {

@@ -6,8 +6,9 @@ import { parseQuery } from './queries';
 import { parseCreateStatement, parseStorage } from './statements';
 
 export * from './ast';
-export { walkExpressions, walkQuery, walkStatement, type CommonTableNames, type JoinKind, type Visitor } from './walk';
+export { walkExpressions, walkQuery, walkStatement, type CommonTableNames, type Visitor } from './walk';
 export { tokenize, type Token } from './lexer';
+export { intervalUnits, type IntervalUnit } from './intervals';
 export { readName, textOf } from './nodes';
 export { quoteIdentifier, quoteString, unquote } from './text';
 

@@ -51,15 +51,17 @@ import type {
 import { Cursor, fail } from './Cursor';
 import { parseDataType } from './dataTypes';
 import {
-	intervalUnits,
 	parseCompoundIdentifier,
 	parseExpression,
 	parseExpressionList,
 	parseFunction,
 	parseSettings,
+	queryStarts,
 	readFragments,
 } from './expressions';
-import { parseProjectionQuery, parseQuery, parseTableName } from './queries';
+import { findIntervalUnit, type IntervalUnit } from './intervals';
+import { createCall } from './nodes';
+import { parseQuery, parseSelect, parseTableName } from './queries';
 
 const storageKeywords = [
 	'PARTITION BY',
@@ -81,6 +83,7 @@ const modifierKeywords = [
 	'SETTINGS',
 	'EXPRESSION',
 ] as const;
+const modifierStarts: readonly string[] = [...modifierKeywords, 'NULL', 'NOT NULL'];
 const attributeFlags: readonly string[] = ['HIERARCHICAL', 'BIDIRECTIONAL', 'INJECTIVE', 'IS_OBJECT_ID'];
 const itemKeywords: readonly string[] = ['INDEX', 'CONSTRAINT', 'PROJECTION', 'PRIMARY KEY', 'FOREIGN KEY', 'CODEC'];
 const innerTargetKeywords: readonly string[] = [
@@ -182,7 +185,7 @@ function skipUnknownWords(cursor: Cursor): void {
 }
 
 function createDictionary(): DictionaryDefinition {
-	return { primaryKey: null, source: null, layout: null, lifetime: null, range: null, settings: null };
+	return { primaryKey: null, source: null, layout: null, lifetime: null };
 }
 
 function parseStatementPart(cursor: Cursor, statement: CreateStatement): boolean {
@@ -263,10 +266,7 @@ function parseStatementStorage(cursor: Cursor, statement: CreateStatement): bool
 }
 
 function parseStatementSource(cursor: Cursor, statement: CreateStatement): boolean {
-	const isQuery: boolean =
-		cursor.isSymbol('(') || ['SELECT', 'WITH', 'FROM'].some((keyword) => cursor.isKeyword(keyword));
-
-	if (isQuery) {
+	if (cursor.isSymbol('(') || cursor.isAnyKeyword(queryStarts)) {
 		statement.query = parseQuery(cursor);
 	} else if (cursor.isName() && cursor.isSymbol('(', 1)) {
 		statement.asFunction = parseFunction(cursor);
@@ -347,17 +347,7 @@ function parseEngine(cursor: Cursor): FunctionCall {
 	const { text }: Name = cursor.expectName();
 	const nameRange: SourceRange = cursor.rangeFrom(start);
 
-	return {
-		kind: 'function',
-		name: text,
-		nameRange,
-		isOperator: false,
-		parameters: null,
-		arguments: null,
-		filter: null,
-		window: null,
-		...nameRange,
-	};
+	return createCall(text, nameRange, null, nameRange, false);
 }
 
 function parseStoragePart(cursor: Cursor, storage: Storage): boolean {
@@ -393,35 +383,22 @@ function parseStoragePart(cursor: Cursor, storage: Storage): boolean {
 
 function parseStorageBody(cursor: Cursor, keyword: StorageKeyword): Expression[] {
 	if (keyword === 'TTL') {
-		return parseTtlList(cursor);
+		return cursor.list(() => parseTtl(cursor)).flat();
 	}
 
 	if (keyword !== 'ORDER BY') {
 		return [parseExpression(cursor)];
 	}
 
-	const key: Expression | null = cursor.attempt(() => {
-		const expression: Expression = parseSortingKey(cursor);
-
-		return expression;
-	});
+	const key: Expression | null = cursor.attempt(() => parseSortingKey(cursor));
 
 	if (key) {
 		return [key];
 	}
 
 	cursor.takeKeyword('TUPLE');
-	cursor.expectSymbol('(');
 
-	const keys: Expression[] = [];
-
-	do {
-		keys.push(parseSortingKey(cursor));
-	} while (cursor.takeSymbol(','));
-
-	cursor.expectSymbol(')');
-
-	return keys;
+	return cursor.parenthesized(() => cursor.list(() => parseSortingKey(cursor)));
 }
 
 function parseSortingKey(cursor: Cursor): Expression {
@@ -432,27 +409,23 @@ function parseSortingKey(cursor: Cursor): Expression {
 	return expression;
 }
 
-function parseTtlList(cursor: Cursor): Expression[] {
-	const expressions: Expression[] = [];
+function parseTtl(cursor: Cursor): Expression[] {
+	const expressions: Expression[] = [parseExpression(cursor)];
 
-	do {
+	if (cursor.takeAnyKeyword(['TO DISK', 'TO VOLUME'])) {
+		cursor.takeKeyword('IF EXISTS');
+		cursor.expectString();
+	} else if (cursor.takeKeyword('RECOMPRESS')) {
+		expressions.push(parseFunction(cursor));
+	} else if (cursor.takeKeyword('GROUP BY')) {
+		expressions.push(...parseGroupedTtl(cursor));
+	} else {
+		cursor.takeKeyword('DELETE');
+	}
+
+	if (cursor.takeKeyword('WHERE')) {
 		expressions.push(parseExpression(cursor));
-
-		if (cursor.takeAnyKeyword(['TO DISK', 'TO VOLUME'])) {
-			cursor.takeKeyword('IF EXISTS');
-			cursor.expectString();
-		} else if (cursor.takeKeyword('RECOMPRESS')) {
-			expressions.push(parseFunction(cursor));
-		} else if (cursor.takeKeyword('GROUP BY')) {
-			expressions.push(...parseGroupedTtl(cursor));
-		} else {
-			cursor.takeKeyword('DELETE');
-		}
-
-		if (cursor.takeKeyword('WHERE')) {
-			expressions.push(parseExpression(cursor));
-		}
-	} while (cursor.takeSymbol(','));
+	}
 
 	return expressions;
 }
@@ -501,7 +474,7 @@ function parseListItem(cursor: Cursor): ListItem {
 			return isItemEnd() ? item : fail();
 		});
 	const item: ListItem | null =
-		(itemKeywords.some((keyword) => cursor.isKeyword(keyword)) ? complete(() => parseSpecialItem(cursor)) : null) ??
+		(cursor.isAnyKeyword(itemKeywords) ? complete(() => parseSpecialItem(cursor)) : null) ??
 		complete(() => parseColumn(cursor)) ??
 		complete(() => parseColumnAlias(cursor));
 
@@ -579,11 +552,8 @@ function parseSpecialItem(cursor: Cursor): ListItem {
 
 	if (cursor.takeKeyword('CODEC')) {
 		parseCompoundIdentifier(cursor);
-		cursor.expectSymbol('(');
 
-		const codecs: Expression[] = parseExpressionList(cursor);
-
-		cursor.expectSymbol(')');
+		const codecs: Expression[] = cursor.parenthesized(() => parseExpressionList(cursor));
 
 		return define('index', null, codecs);
 	}
@@ -627,7 +597,7 @@ function parseProjection(cursor: Cursor, start: number): ListItem {
 	cursor.expectSymbol('(');
 
 	const queryStart: number = cursor.position;
-	const query: Select = parseProjectionQuery(cursor);
+	const query: Select = parseSelect(cursor);
 	const body: SourceRange = cursor.rangeFrom(queryStart);
 
 	cursor.expectSymbol(')');
@@ -651,9 +621,7 @@ function skipProjectionSettings(cursor: Cursor): boolean {
 		return false;
 	}
 
-	cursor.expectSymbol('(');
-	parseSettings(cursor);
-	cursor.expectSymbol(')');
+	cursor.parenthesized(() => parseSettings(cursor));
 
 	return true;
 }
@@ -662,8 +630,7 @@ function parseColumn(cursor: Cursor): ColumnDefinition {
 	const start: number = cursor.position;
 	const name: Name = cursor.expectName();
 	const startsModifier: boolean =
-		[...defaultKeywords, ...modifierKeywords, 'NULL', 'NOT NULL'].some((keyword) => cursor.isKeyword(keyword)) &&
-		!cursor.isKeyword('EXPRESSION');
+		cursor.isAnyKeyword([...defaultKeywords, ...modifierStarts]) && !cursor.isKeyword('EXPRESSION');
 	const type: DataType | null = startsModifier ? null : parseDataType(cursor);
 	const modifiers: ColumnModifier[] = [];
 	let defaultValue: ColumnDefault | null = null;
@@ -702,9 +669,7 @@ function parseDefaultValue(cursor: Cursor, keyword: ColumnDefault['kind']): Expr
 		return parseExpression(cursor);
 	}
 
-	return [...modifierKeywords, 'NULL', 'NOT NULL'].some((modifier) => cursor.isKeyword(modifier))
-		? null
-		: cursor.attempt(() => parseExpression(cursor));
+	return cursor.isAnyKeyword(modifierStarts) ? null : cursor.attempt(() => parseExpression(cursor));
 }
 
 function parseModifier(cursor: Cursor): ColumnModifier | null {
@@ -744,20 +709,14 @@ function parseModifier(cursor: Cursor): ColumnModifier | null {
 		case 'EXPRESSION':
 			return create(keyword, [parseExpression(cursor)]);
 		case 'SETTINGS':
-			cursor.expectSymbol('(');
-			parseSettings(cursor);
-			cursor.expectSymbol(')');
+			cursor.parenthesized(() => parseSettings(cursor));
 
 			return create(keyword, []);
-		default: {
-			cursor.expectSymbol('(');
-
-			const expressions: Expression[] = parseExpressionList(cursor);
-
-			cursor.expectSymbol(')');
-
-			return create(keyword, expressions);
-		}
+		default:
+			return create(
+				keyword,
+				cursor.parenthesized(() => parseExpressionList(cursor)),
+			);
 	}
 }
 
@@ -766,8 +725,12 @@ function parseRefresh(cursor: Cursor, start: number): RefreshDefinition {
 	const period: Interval[] = schedule ? parseIntervals(cursor) : [];
 	const offset: Interval[] = cursor.takeKeyword('OFFSET') ? parseIntervals(cursor) : [];
 	const randomize: Interval[] = cursor.takeKeyword('RANDOMIZE FOR') ? parseIntervals(cursor) : [];
-	const dependencies: TableName[] = cursor.takeKeyword('DEPENDS ON') ? parseTableNames(cursor) : [];
-	const settings = cursor.takeKeyword('SETTINGS') ? parseSettings(cursor) : [];
+	const dependencies: TableName[] = cursor.takeKeyword('DEPENDS ON') ? cursor.list(() => parseTableName(cursor)) : [];
+
+	if (cursor.takeKeyword('SETTINGS')) {
+		parseSettings(cursor);
+	}
+
 	const append: RefreshDefinition['append'] = cursor.takeKeyword('APPEND INCREMENTAL')
 		? 'append incremental'
 		: cursor.takeKeyword('APPEND')
@@ -775,29 +738,21 @@ function parseRefresh(cursor: Cursor, start: number): RefreshDefinition {
 			: null;
 
 	return schedule || dependencies.length > 0
-		? { schedule, period, offset, randomize, dependencies, settings, append, ...cursor.rangeFrom(start) }
+		? { schedule, period, offset, randomize, dependencies, append, ...cursor.rangeFrom(start) }
 		: fail();
 }
 
 function parseIntervals(cursor: Cursor): Interval[] {
 	const intervals: Interval[] = [];
+	const findUnit = (): IntervalUnit | null =>
+		cursor.current.kind === 'number' ? findIntervalUnit(cursor.peek(1).keyword) : null;
 
-	while (cursor.current.kind === 'number' && intervalUnits.has(cursor.peek(1).keyword)) {
-		intervals.push({ amount: cursor.current.text, unit: cursor.peek(1).keyword });
+	for (let unit = findUnit(); unit; unit = findUnit()) {
+		intervals.push({ amount: cursor.current.text, unit });
 		cursor.advance(2);
 	}
 
 	return intervals.length > 0 || cursor.isTolerant ? intervals : fail();
-}
-
-function parseTableNames(cursor: Cursor): TableName[] {
-	const names: TableName[] = [];
-
-	do {
-		names.push(parseTableName(cursor));
-	} while (cursor.takeSymbol(','));
-
-	return names;
 }
 
 function parseDictionaryPart(cursor: Cursor, dictionary: DictionaryDefinition): boolean {
@@ -819,42 +774,25 @@ function parseDictionaryPart(cursor: Cursor, dictionary: DictionaryDefinition): 
 		return false;
 	}
 
-	cursor.expectSymbol('(');
-
-	const contentStart: number = cursor.position;
-	const call: KeyValueCall | null = keyword === 'SOURCE' || keyword === 'LAYOUT' ? parseKeyValueCall(cursor) : null;
-	const bounds: { minimum: string | null; maximum: string | null } =
-		keyword === 'LIFETIME' ? parseLifetime(cursor) : { minimum: null, maximum: null };
-
-	if (keyword === 'SETTINGS') {
-		parseSettings(cursor);
-	} else if (keyword === 'RANGE') {
-		parseKeyValues(cursor);
-	}
-
-	if (cursor.position === contentStart) {
+	if (cursor.isSymbol(')', 1)) {
 		fail();
 	}
 
-	cursor.expectSymbol(')');
-
-	const range: SourceRange = cursor.rangeFrom(start);
-
 	switch (keyword) {
 		case 'SOURCE':
-			dictionary.source = call;
+			dictionary.source = cursor.parenthesized(() => parseKeyValueCall(cursor));
 			break;
 		case 'LAYOUT':
-			dictionary.layout = call;
+			dictionary.layout = cursor.parenthesized(() => parseKeyValueCall(cursor));
 			break;
 		case 'LIFETIME':
-			dictionary.lifetime = { ...bounds, ...range };
+			dictionary.lifetime = { ...cursor.parenthesized(() => parseLifetime(cursor)), ...cursor.rangeFrom(start) };
 			break;
 		case 'RANGE':
-			dictionary.range = range;
+			cursor.parenthesized(() => parseKeyValues(cursor));
 			break;
 		case 'SETTINGS':
-			dictionary.settings = range;
+			cursor.parenthesized(() => parseSettings(cursor));
 			break;
 	}
 
@@ -862,18 +800,9 @@ function parseDictionaryPart(cursor: Cursor, dictionary: DictionaryDefinition): 
 }
 
 function parseKeyColumns(cursor: Cursor): Name[] {
-	const isParenthesized: boolean = cursor.takeSymbol('(');
-	const columns: Name[] = [];
+	const parse = (): Name[] => cursor.list(() => cursor.expectName());
 
-	do {
-		columns.push(cursor.expectName());
-	} while (cursor.takeSymbol(','));
-
-	if (isParenthesized) {
-		cursor.expectSymbol(')');
-	}
-
-	return columns;
+	return cursor.isSymbol('(') ? cursor.parenthesized(parse) : parse();
 }
 
 function parseLifetime(cursor: Cursor): { minimum: string | null; maximum: string | null } {
@@ -899,13 +828,7 @@ function parseKeyValueCall(cursor: Cursor): KeyValueCall {
 	const start: number = cursor.position;
 	const { text }: Name = cursor.expectName();
 
-	if (!cursor.takeSymbol('(')) {
-		return { name: text, arguments: null, ...cursor.rangeFrom(start) };
-	}
-
-	const values: KeyValueList = parseKeyValues(cursor);
-
-	cursor.expectSymbol(')');
+	const values: KeyValueList | null = cursor.isSymbol('(') ? cursor.parenthesized(() => parseKeyValues(cursor)) : null;
 
 	return { name: text, arguments: values, ...cursor.rangeFrom(start) };
 }
@@ -917,23 +840,16 @@ function parseKeyValues(cursor: Cursor): KeyValueList {
 	while (cursor.isName()) {
 		const pairStart: number = cursor.position;
 		const { text }: Name = cursor.expectName();
-		const keyRange: SourceRange = cursor.rangeFrom(pairStart);
 		const value: KeyValue['value'] = parseKeyValue(cursor);
 
-		pairs.push({ key: text.toLowerCase(), keyRange, value, ...cursor.rangeFrom(pairStart) });
+		pairs.push({ key: text.toLowerCase(), value, ...cursor.rangeFrom(pairStart) });
 	}
 
 	return { kind: 'pairs', pairs, ...cursor.rangeFrom(start) };
 }
 
 function parseKeyValue(cursor: Cursor): KeyValue['value'] {
-	if (!cursor.takeSymbol('(')) {
-		return parseExpression(cursor, 'none', 14);
-	}
-
-	const values: KeyValueList = parseKeyValues(cursor);
-
-	cursor.expectSymbol(')');
-
-	return values;
+	return cursor.isSymbol('(')
+		? cursor.parenthesized(() => parseKeyValues(cursor))
+		: parseExpression(cursor, 'none', 14);
 }

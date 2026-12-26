@@ -1,20 +1,4 @@
-import type { Interval, RefreshDefinition } from './parser';
-
-export const intervalUnits = [
-	'NANOSECOND',
-	'MICROSECOND',
-	'MILLISECOND',
-	'SECOND',
-	'MINUTE',
-	'HOUR',
-	'DAY',
-	'WEEK',
-	'MONTH',
-	'QUARTER',
-	'YEAR',
-] as const;
-
-export type IntervalUnit = (typeof intervalUnits)[number];
+import type { Interval, IntervalUnit, RefreshDefinition } from './parser';
 
 export type IntervalPart = { value: number; unit: IntervalUnit };
 
@@ -29,8 +13,6 @@ export type RefreshStrategy = {
 	dependsOn: string[];
 	mode: RefreshMode;
 };
-
-const unitPrefixRegex = /^SQL_TSI_/;
 
 export function readRefreshStrategy(refresh: RefreshDefinition, defaultDatabase: string): RefreshStrategy {
 	const { schedule, offset, randomize, dependencies, append }: RefreshDefinition = refresh;
@@ -70,10 +52,7 @@ export function formatRefreshStrategy(strategy: RefreshStrategy): string {
 }
 
 function readInterval(interval: Interval[]): RefreshInterval | null {
-	const parts: RefreshInterval = interval.map(({ amount, unit }) => ({
-		value: Number(amount),
-		unit: unit.replace(unitPrefixRegex, '').replace(/S$/, '') as IntervalUnit,
-	}));
+	const parts: RefreshInterval = interval.map(({ amount, unit }) => ({ value: Number(amount), unit }));
 
 	return parts.length > 0 ? parts : null;
 }

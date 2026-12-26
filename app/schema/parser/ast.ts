@@ -1,3 +1,5 @@
+import type { IntervalUnit } from './intervals';
+
 export type SourceRange = {
 	start: number;
 	end: number;
@@ -122,8 +124,10 @@ export type JoinedTables = SourceRange & {
 	tables: TableElement[];
 };
 
+export type JoinKind = 'first' | 'comma' | 'join';
+
 export type TableElement =
-	| (TableSource & { kind: 'source'; join: 'first' | 'comma' | 'join'; conditions: Expression[] })
+	| (TableSource & { kind: 'source'; join: JoinKind; conditions: Expression[] })
 	| (SourceRange & { kind: 'array-join'; expressions: Expression[] });
 
 export type CommonTable = SourceRange & {
@@ -241,7 +245,7 @@ export type Storage = SourceRange & {
 
 export type Interval = {
 	amount: string;
-	unit: string;
+	unit: IntervalUnit;
 };
 
 export type RefreshDefinition = SourceRange & {
@@ -250,13 +254,11 @@ export type RefreshDefinition = SourceRange & {
 	offset: Interval[];
 	randomize: Interval[];
 	dependencies: TableName[];
-	settings: Setting[];
 	append: 'append' | 'append incremental' | null;
 };
 
 export type KeyValue = SourceRange & {
 	key: string;
-	keyRange: SourceRange;
 	value: Expression | KeyValueList;
 };
 
@@ -275,8 +277,6 @@ export type DictionaryDefinition = {
 	source: KeyValueCall | null;
 	layout: KeyValueCall | null;
 	lifetime: (SourceRange & { minimum: string | null; maximum: string | null }) | null;
-	range: SourceRange | null;
-	settings: SourceRange | null;
 };
 
 export type StatementKind = 'table' | 'view' | 'materialized-view' | 'dictionary';

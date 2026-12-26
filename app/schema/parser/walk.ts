@@ -2,6 +2,7 @@ import type {
 	CommonTable,
 	CreateStatement,
 	Expression,
+	JoinKind,
 	ListItem,
 	Pipe,
 	Query,
@@ -11,8 +12,6 @@ import type {
 } from './ast';
 
 export type CommonTableNames = ReadonlySet<string>;
-
-export type JoinKind = 'first' | 'comma' | 'join';
 
 export type Visitor = {
 	visitExpression?: (expression: Expression, commonTables: CommonTableNames) => void;
