@@ -1,6 +1,7 @@
-import { arrangeLayers, findReturningLinks, type LayeredLineage, type LayerLink } from './layerOrder';
+import type { TableEdge } from '@/app/schema/ChModel';
+import { arrangeLayers, findReturningLinks, type LayeredLineage, type LayerLink, type Link } from './layerOrder';
 import { placeLayers } from './layerPositions';
-import type { NodePosition, Transition } from './search';
+import type { NodePosition } from './search';
 
 export type NodeSize = {
 	width: number;
@@ -28,17 +29,6 @@ export type EdgeRoute = {
 	returning: boolean;
 };
 
-export type TransitionHandles = {
-	source: string;
-	target: string;
-	ends: EdgeEnds;
-};
-
-type ReducedTransitions = {
-	transitions: Transition[];
-	joinTransitions: Transition[];
-};
-
 type HandleEnd = {
 	index: number;
 	role: 'source' | 'target';
@@ -59,16 +49,19 @@ const satelliteGap = 40;
 
 const forwardRoute: EdgeRoute = { sourceSide: 'right', targetSide: 'left', returning: false };
 
+export function toLinks(edges: readonly TableEdge[]): LayerLink[] {
+	return edges.map(({ source, target, type }) => ({ source, target, isJoin: type === 'join' }));
+}
+
 export function layoutTables(
 	sizes: Map<string, NodeSize>,
-	transitions: Transition[],
-	joinTransitions: Transition[],
+	edges: readonly TableEdge[],
 	anchors: Map<string, string> = new Map(),
 ): Map<string, NodeBox> {
 	const satellites: Map<string, string> = usableAnchors(new Set(sizes.keys()), anchors);
 
 	if (satellites.size === 0) {
-		return layoutLineages(sizes, transitions, joinTransitions);
+		return layoutLineages(sizes, toLinks(edges));
 	}
 
 	const stacked: Map<string, string[]> = new Map();
@@ -93,8 +86,7 @@ export function layoutTables(
 			}),
 	);
 
-	const reduced: ReducedTransitions = reduceTransitions(transitions, joinTransitions, satellites);
-	const compound: Map<string, NodeBox> = layoutLineages(compoundSizes, reduced.transitions, reduced.joinTransitions);
+	const compound: Map<string, NodeBox> = layoutLineages(compoundSizes, reduceLinks(toLinks(edges), satellites));
 	const placed: Map<string, NodeBox> = new Map();
 
 	compound.forEach((box, table) => {
@@ -124,51 +116,31 @@ export function usableAnchors(tables: Set<string>, anchors: Map<string, string>)
 	return new Map(candidates.filter(([, anchor]) => !satellites.has(anchor)));
 }
 
-function reduceTransitions(
-	transitions: Transition[],
-	joinTransitions: Transition[],
-	satellites: Map<string, string>,
-): ReducedTransitions {
-	const joinKeys: Set<string> = new Set(joinTransitions.map((transition) => JSON.stringify(transition)));
-	const representative = (table: string): string => satellites.get(table) ?? table;
-	const reduced: Map<string, { pair: Transition; isJoin: boolean }> = new Map();
+function reduceLinks(links: LayerLink[], satellites: Map<string, string>): LayerLink[] {
+	const reduced: Map<string, LayerLink> = new Map();
 
-	transitions.forEach((transition) => {
-		const pair: Transition = [representative(transition[0]), representative(transition[1])];
+	links.forEach((link) => {
+		const source: string = satellites.get(link.source) ?? link.source;
+		const target: string = satellites.get(link.target) ?? link.target;
 
-		if (pair[0] === pair[1]) {
+		if (source === target) {
 			return;
 		}
 
-		const key: string = JSON.stringify(pair);
-		const isJoin: boolean = joinKeys.has(JSON.stringify(transition)) && (reduced.get(key)?.isJoin ?? true);
+		const key: string = keyOf({ source, target });
 
-		reduced.set(key, { pair, isJoin });
+		reduced.set(key, { source, target, isJoin: link.isJoin && (reduced.get(key)?.isJoin ?? true) });
 	});
 
-	const entries = Array.from(reduced.values());
-
-	return {
-		transitions: entries.map((entry) => entry.pair),
-		joinTransitions: entries.filter((entry) => entry.isJoin).map((entry) => entry.pair),
-	};
+	return Array.from(reduced.values());
 }
 
-function layoutLineages(
-	sizes: Map<string, NodeSize>,
-	transitions: Transition[],
-	joinTransitions: Transition[],
-): Map<string, NodeBox> {
-	const joinKeys: Set<string> = new Set(joinTransitions.map((transition) => JSON.stringify(transition)));
+function keyOf({ source, target }: Link): string {
+	return JSON.stringify([source, target]);
+}
 
-	const links: LayerLink[] = transitions
-		.filter(([source, target]) => source !== target)
-		.map((transition) => ({
-			source: transition[0],
-			target: transition[1],
-			isJoin: joinKeys.has(JSON.stringify(transition)),
-		}));
-
+function layoutLineages(sizes: Map<string, NodeSize>, allLinks: LayerLink[]): Map<string, NodeBox> {
+	const links: LayerLink[] = allLinks.filter(({ source, target }) => source !== target);
 	const groups: string[][] = groupLineages(Array.from(sizes.keys()), links);
 	const heights: Map<string, number> = new Map(Array.from(sizes, ([table, size]) => [table, size.height]));
 
@@ -278,28 +250,17 @@ function toBoxes(placements: Placement[], sizes: Map<string, NodeSize>): Map<str
 	);
 }
 
-export function findReturningTransitions(tables: string[], transitions: Transition[]): Transition[] {
-	const links: LayerLink[] = transitions.map(([source, target]) => ({ source, target, isJoin: false }));
-
-	return findReturningLinks(tables, links).map((link): Transition => [link.source, link.target]);
-}
-
-export function routeTransitions(
-	tables: string[],
-	transitions: Transition[],
-	anchors: Map<string, string>,
-): EdgeRoute[] {
+export function routeEdges(tables: string[], edges: readonly TableEdge[], anchors: Map<string, string>): EdgeRoute[] {
 	const satellites: Map<string, string> = usableAnchors(new Set(tables), anchors);
 	const representative = (table: string): string => satellites.get(table) ?? table;
-	const reduced: ReducedTransitions = reduceTransitions(transitions, [], satellites);
 	const returning: Set<string> = new Set(
-		findReturningTransitions(
+		findReturningLinks(
 			tables.filter((table) => !satellites.has(table)),
-			reduced.transitions,
-		).map((transition) => JSON.stringify(transition)),
+			reduceLinks(toLinks(edges), satellites),
+		).map(keyOf),
 	);
 
-	return transitions.map(([source, target]): EdgeRoute => {
+	return edges.map(({ source, target }): EdgeRoute => {
 		if (satellites.get(target) === source) {
 			return { sourceSide: 'bottom', targetSide: 'top', returning: false };
 		}
@@ -308,7 +269,7 @@ export function routeTransitions(
 			return { sourceSide: 'top', targetSide: 'bottom', returning: false };
 		}
 
-		if (!returning.has(JSON.stringify([representative(source), representative(target)]))) {
+		if (!returning.has(keyOf({ source: representative(source), target: representative(target) }))) {
 			return forwardRoute;
 		}
 
@@ -318,9 +279,9 @@ export function routeTransitions(
 
 export function assignHandles(
 	boxes: Map<string, NodeBox>,
-	transitions: Transition[],
+	links: readonly Link[],
 	routes: EdgeRoute[] = [],
-): TransitionHandles[] {
+): EdgeEnds[] {
 	const routeOf = (index: number): EdgeRoute => routes[index] ?? forwardRoute;
 
 	const coordinateOf = (id: string, side: HandleSide): number => {
@@ -329,8 +290,8 @@ export function assignHandles(
 		return side === 'left' || side === 'right' ? box.y + box.height / 2 : box.x + box.width / 2;
 	};
 
-	const ends: HandleEnd[] = transitions
-		.flatMap(([source, target], index): HandleEnd[] => {
+	const ends: HandleEnd[] = links
+		.flatMap(({ source, target }, index): HandleEnd[] => {
 			const route: EdgeRoute = routeOf(index);
 
 			return [
@@ -357,12 +318,8 @@ export function assignHandles(
 		total: counts.get(`${node}\0${side}`) as number,
 	});
 
-	return transitions.map(([source, target], index) => ({
-		source,
-		target,
-		ends: {
-			source: endOf(index, 'source', source, routeOf(index).sourceSide),
-			target: endOf(index, 'target', target, routeOf(index).targetSide),
-		},
+	return links.map(({ source, target }, index) => ({
+		source: endOf(index, 'source', source, routeOf(index).sourceSide),
+		target: endOf(index, 'target', target, routeOf(index).targetSide),
 	}));
 }

@@ -22,7 +22,7 @@ import { formatSql } from '@/app/schema/ChFormat';
 import { listNestedFields, type NestedField } from '@/app/schema/ChNested';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
-import { getEdges, walk, type Edge, type EdgeType, type Walk } from './lineage';
+import { getEdges, walk, type Edge, type LineageEdgeType, type Walk } from './lineage';
 import { findCycles } from '@/app/utils/cycles';
 import { describeRefreshError, describeStats, type RefreshError } from './stats';
 
@@ -43,7 +43,7 @@ type DescribedReference = {
 
 type Neighbor = {
 	table: string;
-	type: EdgeType;
+	type: LineageEdgeType;
 };
 
 type LineageTable = {

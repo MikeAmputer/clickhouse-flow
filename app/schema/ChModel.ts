@@ -8,13 +8,13 @@ import { findLookups, findReads, serverDefaultDatabase, type TableRead } from '.
 export class ChModel {
 	private tables: Map<string, TableEntry>;
 	private transitions: TableTransition[];
-	private distributedTransitions: [source: string, target: string][];
+	private distributedEdges: TableEdge[];
 	private unresolvedReferences: Map<string, UnresolvedReference>;
 
 	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed: boolean = true) {
 		this.tables = new Map();
 		this.transitions = [];
-		this.distributedTransitions = [];
+		this.distributedEdges = [];
 		this.unresolvedReferences = new Map();
 
 		tables.forEach((table) => {
@@ -94,7 +94,7 @@ export class ChModel {
 		});
 
 		if (linkDistributed) {
-			this.distributedTransitions = this.composeDistributedTransitions();
+			this.distributedEdges = this.composeDistributedEdges();
 		}
 	}
 
@@ -102,19 +102,15 @@ export class ChModel {
 		return Array.from(this.tables.values()).map(mapper);
 	}
 
-	public getTransitions(): [source: string, target: string][] {
+	public getEdges(): TableEdge[] {
 		return [
-			...this.transitions.map((t): [source: string, target: string] => [t.source, t.target]),
-			...this.distributedTransitions,
+			...this.transitions.map(({ source, target, isJoin }): TableEdge => ({
+				source,
+				target,
+				type: isJoin ? 'join' : 'data',
+			})),
+			...this.distributedEdges,
 		];
-	}
-
-	public getDistributedTransitions(): [source: string, target: string][] {
-		return this.distributedTransitions;
-	}
-
-	public getJoinTransitions(): [source: string, target: string][] {
-		return this.transitions.filter((t) => t.isJoin).map((t) => [t.source, t.target]);
 	}
 
 	public getUnresolvedReferences(): UnresolvedReference[] {
@@ -135,30 +131,40 @@ export class ChModel {
 		this.unresolvedReferences.set(key, reference);
 	}
 
-	private composeDistributedTransitions(): [source: string, target: string][] {
+	private composeDistributedEdges(): TableEdge[] {
 		const written: Set<string> = new Set(
 			this.transitions
 				.filter((t) => writingEngines.has(this.tables.get(t.source)?.table.engine ?? ''))
 				.map((t) => t.target),
 		);
 
-		return Array.from(this.tables.values()).flatMap(({ fullName, definition }): [source: string, target: string][] => {
+		return Array.from(this.tables.values()).flatMap(({ fullName, definition }): TableEdge[] => {
 			const localName: string | undefined = definition.distributed?.localTable;
 
 			if (!localName || localName === fullName || !this.tables.has(localName)) {
 				return [];
 			}
 
-			return [written.has(fullName) ? [fullName, localName] : [localName, fullName]];
+			return written.has(fullName)
+				? [{ source: fullName, target: localName, type: 'distributed' }]
+				: [{ source: localName, target: fullName, type: 'distributed' }];
 		});
 	}
 }
+
+export type EdgeType = 'data' | 'join' | 'distributed';
+
+export type TableEdge = {
+	source: string;
+	target: string;
+	type: EdgeType;
+};
 
 export type UnresolvedReference = {
 	table: string;
 	reference: string;
 	direction: 'reads' | 'writes';
-	type: 'data' | 'join' | 'distributed' | 'refresh';
+	type: EdgeType | 'refresh';
 };
 
 type TableEntryBase = {

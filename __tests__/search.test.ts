@@ -1,4 +1,5 @@
 import { findMatches, sortByLineage, type NodePosition } from '@/app/utils/search';
+import type { Link } from '../app/utils/layerOrder';
 import type { ChColumnProps } from '@/app/components/ChColumn';
 import type { ChTableProps } from '@/app/components/ChTable';
 
@@ -128,18 +129,18 @@ describe('sortByLineage', () => {
 		['upper', { x: 800, y: 0 }],
 	]);
 
-	const transitions: [source: string, target: string][] = [
-		['source', 'view'],
-		['view', 'target'],
-		['source', 'branch'],
+	const links: Link[] = [
+		{ source: 'source', target: 'view' },
+		{ source: 'view', target: 'target' },
+		{ source: 'source', target: 'branch' },
 	];
 
 	test('visits a lineage left to right despite vertical offsets', () => {
-		expect(sortByLineage(['target', 'view', 'source'], positions, transitions)).toEqual(['source', 'view', 'target']);
+		expect(sortByLineage(['target', 'view', 'source'], positions, links)).toEqual(['source', 'view', 'target']);
 	});
 
 	test('finishes a lineage before moving to a table lying between its branches', () => {
-		expect(sortByLineage(['standalone', 'target', 'branch', 'source'], positions, transitions)).toEqual([
+		expect(sortByLineage(['standalone', 'target', 'branch', 'source'], positions, links)).toEqual([
 			'source',
 			'target',
 			'branch',
@@ -148,11 +149,11 @@ describe('sortByLineage', () => {
 	});
 
 	test('orders lineages from top to bottom regardless of horizontal position', () => {
-		expect(sortByLineage(['source', 'upper'], positions, transitions)).toEqual(['upper', 'source']);
+		expect(sortByLineage(['source', 'upper'], positions, links)).toEqual(['upper', 'source']);
 	});
 
 	test('keeps tables in one lineage when the tables linking them do not match', () => {
-		expect(sortByLineage(['standalone', 'target', 'branch'], positions, transitions)).toEqual([
+		expect(sortByLineage(['standalone', 'target', 'branch'], positions, links)).toEqual([
 			'target',
 			'branch',
 			'standalone',
@@ -169,9 +170,9 @@ describe('sortByLineage', () => {
 
 		expect(
 			sortByLineage(['events', 'output', 'view', 'users'], merging, [
-				['users', 'view'],
-				['events', 'view'],
-				['view', 'output'],
+				{ source: 'users', target: 'view' },
+				{ source: 'events', target: 'view' },
+				{ source: 'view', target: 'output' },
 			]),
 		).toEqual(['users', 'view', 'output', 'events']);
 	});
@@ -184,8 +185,8 @@ describe('sortByLineage', () => {
 
 		expect(
 			sortByLineage(['lower', 'higher'], looped, [
-				['lower', 'higher'],
-				['higher', 'lower'],
+				{ source: 'lower', target: 'higher' },
+				{ source: 'higher', target: 'lower' },
 			]),
 		).toEqual(['higher', 'lower']);
 	});
@@ -200,8 +201,8 @@ describe('sortByLineage', () => {
 
 		expect(
 			sortByLineage(['b2', 'a2', 'b1', 'a1'], overlapping, [
-				['a1', 'a2'],
-				['b1', 'b2'],
+				{ source: 'a1', target: 'a2' },
+				{ source: 'b1', target: 'b2' },
 			]),
 		).toEqual(['a1', 'a2', 'b1', 'b2']);
 	});

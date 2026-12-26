@@ -16,7 +16,12 @@ import ChDiffPanel, { DiffPanelContext, type ComparedNames } from './ChDiffPanel
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
 import type { DistributedEdgeStyle, StylingConfig } from '../config';
 import { diffColors } from '../ui/diffColors';
-import type { ComparisonStatus, ComparisonSummary as ComparisonSummaryData, EdgeStatus } from '../utils/comparison';
+import type {
+	ComparisonStatus,
+	ComparisonSummary as ComparisonSummaryData,
+	EdgeStatus,
+	FlowEdge,
+} from '../utils/comparison';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import ComparisonSummary from './ComparisonSummary';
@@ -25,7 +30,8 @@ import { findMatches, sortByLineage, type NodePosition, type SearchMatches } fro
 import {
 	assignHandles,
 	layoutTables,
-	routeTransitions,
+	routeEdges,
+	type EdgeEnds,
 	type EdgeRoute,
 	type NodeBox,
 	type NodeSize,
@@ -86,10 +92,7 @@ const statsNodeSize: BoxSize = { width: 260, height: 140 };
 
 export type ChFlowProps = {
 	tableNodes: ChTableNodeProps[];
-	transitions: [source: string, target: string][];
-	joinTransitions: [source: string, target: string][];
-	distributedTransitions: [source: string, target: string][];
-	edgeStatuses?: ReadonlyMap<string, EdgeStatus>;
+	tableEdges: FlowEdge[];
 	comparedNames?: ComparedNames;
 	summary?: ComparisonSummaryData;
 	sandboxSelection?: SandboxSelection | null;
@@ -124,10 +127,7 @@ function composeNodes(tableNodes: ChTableNodeProps[]): CustomNodeType[] {
 
 const ChFlow: React.FC<ChFlowProviderProps> = ({
 	tableNodes,
-	transitions,
-	joinTransitions,
-	distributedTransitions,
-	edgeStatuses,
+	tableEdges,
 	comparedNames,
 	summary,
 	summarySlot,
@@ -143,36 +143,31 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 		() =>
 			findSatelliteAnchors(
 				tableNodes.map((node) => ({ id: node.table.fullName, engine: node.table.engine })),
-				distributedTransitions,
+				tableEdges,
 			),
-		[tableNodes, distributedTransitions],
+		[tableNodes, tableEdges],
 	);
 
 	const routes = useMemo<EdgeRoute[]>(
 		() =>
-			routeTransitions(
+			routeEdges(
 				tableNodes.map((node) => node.table.fullName),
-				transitions,
+				tableEdges,
 				anchors,
 			),
-		[tableNodes, transitions, anchors],
+		[tableNodes, tableEdges, anchors],
 	);
 
 	const [initialNodes] = useState<CustomNodeType[]>(() => composeNodes(tableNodes));
 
 	const calculateEdges = (boxes: Map<string, NodeBox>): Edge[] => {
 		const styling: StylingConfig | undefined = appSettings?.stylingConfig;
-		const dashedKeys: Set<string> = new Set(
-			styling?.joinEdgeStyle === 'DASHED' ? joinTransitions.map((transition) => JSON.stringify(transition)) : [],
-		);
-		const distributedKeys: Set<string> = new Set(
-			distributedTransitions.map((transition) => JSON.stringify(transition)),
-		);
+		const ends: EdgeEnds[] = assignHandles(boxes, tableEdges, routes);
 
-		return assignHandles(boxes, transitions, routes).map(({ source, target, ends }, index) => {
-			const key: string = JSON.stringify([source, target]);
-			const isDistributed: boolean = distributedKeys.has(key);
-			const color: string = edgeColors[edgeStatuses?.get(key) ?? 'same'];
+		return tableEdges.map(({ source, target, type, status }, index) => {
+			const isDashed: boolean = type === 'join' && styling?.joinEdgeStyle === 'DASHED';
+			const isDistributed: boolean = type === 'distributed';
+			const color: string = edgeColors[status ?? 'same'];
 
 			return {
 				id: `edge-${index}`,
@@ -181,11 +176,11 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 				sourceHandle: handleId(source, 'source'),
 				target,
 				targetHandle: handleId(target, 'target'),
-				data: ends,
+				data: ends[index],
 				animated: false,
 				style: {
 					stroke: color,
-					strokeDasharray: dashedKeys.has(key) ? '6 4' : undefined,
+					strokeDasharray: isDashed ? '6 4' : undefined,
 					...(isDistributed && styling ? distributedStrokes[styling.distributedEdgeStyle] : {}),
 				},
 				markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
@@ -225,7 +220,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 					}),
 				);
 
-				const boxes = layoutTables(sizes, transitions, joinTransitions, anchors);
+				const boxes = layoutTables(sizes, tableEdges, anchors);
 
 				boxes.forEach(({ x, y }, name) => {
 					reactFlowInstance.updateNode(name, { position: { x, y } });
@@ -358,9 +353,9 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			sortByLineage(
 				matches?.tables ?? [],
 				new Map(nodes.map((node): [string, NodePosition] => [node.id, node.position])),
-				transitions,
+				tableEdges,
 			),
-		[matches, nodes, transitions],
+		[matches, nodes, tableEdges],
 	);
 
 	const activeTable: string | null = matchIds[activeMatchIndex] ?? null;
@@ -402,7 +397,7 @@ const ChFlow: React.FC<ChFlowProviderProps> = ({
 			reactFlowInstance.getNodes().map((node): [string, NodePosition] => [node.id, node.position]),
 		);
 
-		const ids = sortByLineage(nextMatches?.tables ?? [], positions, transitions);
+		const ids = sortByLineage(nextMatches?.tables ?? [], positions, tableEdges);
 
 		setActiveMatchIndex(0);
 

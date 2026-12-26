@@ -41,9 +41,7 @@ export default function Home() {
 
 	const [flowProps, setFlowProps] = useState<ChFlowProps>({
 		tableNodes: [],
-		transitions: [],
-		joinTransitions: [],
-		distributedTransitions: [],
+		tableEdges: [],
 		appSettings: null,
 		dbConfigName: null,
 	});
@@ -81,9 +79,7 @@ export default function Home() {
 
 				setFlowProps({
 					tableNodes: [],
-					transitions: [],
-					joinTransitions: [],
-					distributedTransitions: [],
+					tableEdges: [],
 					appSettings: aps,
 					dbConfigName: null,
 				});
@@ -127,9 +123,7 @@ export default function Home() {
 			ok: true,
 			flowProps: {
 				tableNodes,
-				transitions: model.getTransitions(),
-				joinTransitions: model.getJoinTransitions(),
-				distributedTransitions: model.getDistributedTransitions(),
+				tableEdges: model.getEdges(),
 				sandboxSelection: settings.sandboxEnabled
 					? selectSandboxObjects(new ChModel(dbInfo.tables, dbInfo.columns, true))
 					: null,

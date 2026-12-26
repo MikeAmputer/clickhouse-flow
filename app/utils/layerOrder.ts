@@ -1,6 +1,9 @@
-export type LayerLink = {
+export type Link = {
 	source: string;
 	target: string;
+};
+
+export type LayerLink = Link & {
 	isJoin: boolean;
 };
 

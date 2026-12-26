@@ -289,14 +289,10 @@ describe('edges', () => {
 	test('carry their status', () => {
 		const flow = build(schema('prod', 'SELECT * FROM prod.events'), schema('dev', 'SELECT * FROM dev.clicks'));
 
-		expect(flow.transitions).toEqual([
-			['clicks', 'v'],
-			['events', 'v'],
+		expect(flow.tableEdges).toEqual([
+			{ source: 'clicks', target: 'v', type: 'data', status: 'added' },
+			{ source: 'events', target: 'v', type: 'data', status: 'removed' },
 		]);
-		expect(Object.fromEntries(flow.edgeStatuses)).toEqual({
-			'["clicks","v"]': 'added',
-			'["events","v"]': 'removed',
-		});
 	});
 
 	test('keep their join kind', () => {
@@ -305,7 +301,10 @@ describe('edges', () => {
 			schema('dev', 'SELECT * FROM dev.events JOIN dev.users USING id'),
 		);
 
-		expect(flow.joinTransitions).toEqual([['users', 'v']]);
+		expect(flow.tableEdges).toEqual([
+			{ source: 'events', target: 'v', type: 'data', status: 'same' },
+			{ source: 'users', target: 'v', type: 'join', status: 'same' },
+		]);
 	});
 
 	test('keep their distributed kind', () => {
@@ -318,6 +317,8 @@ describe('edges', () => {
 				}),
 			]);
 
-		expect(build(distributed('prod'), distributed('dev')).distributedTransitions).toEqual([['events_local', 'events']]);
+		expect(build(distributed('prod'), distributed('dev')).tableEdges).toEqual([
+			{ source: 'events_local', target: 'events', type: 'distributed', status: 'same' },
+		]);
 	});
 });

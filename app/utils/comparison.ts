@@ -10,7 +10,7 @@ import {
 	type SchemaDiffResult,
 	type SchemaSide,
 } from '@/app/schema/ChDiff';
-import type { TableEntry } from '@/app/schema/ChModel';
+import type { TableEdge, TableEntry } from '@/app/schema/ChModel';
 import type { ChTableProps, ChTableDefinitions, ChTableDiffProps } from '@/app/components/ChTable';
 import type { ChColumnProps } from '@/app/components/ChColumn';
 import type { ChTableNodeProps } from '@/app/components/ChTableNode';
@@ -19,9 +19,11 @@ import { toColumnProps, toRetypedColumnProps, withStatus } from './columnProps';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
 import { toTableProps } from './tableProps';
 
-type Transition = [source: string, target: string];
-
 export type EdgeStatus = EdgeDiff['status'];
+
+export type FlowEdge = TableEdge & {
+	status?: EdgeStatus;
+};
 
 export type ComparisonStatus = Exclude<ObjectDiff['status'], 'same'>;
 
@@ -29,10 +31,7 @@ export type ComparisonSummary = Record<ComparisonStatus, number>;
 
 export type ComparisonFlow = {
 	tableNodes: ChTableNodeProps[];
-	transitions: Transition[];
-	joinTransitions: Transition[];
-	distributedTransitions: Transition[];
-	edgeStatuses: Map<string, EdgeStatus>;
+	tableEdges: FlowEdge[];
 	summary: ComparisonSummary;
 };
 
@@ -75,8 +74,6 @@ export function buildComparisonFlow(
 	}
 
 	const { objects, edges, normalization } = result.diff;
-	const toTransitions = (selected: EdgeDiff[]): Transition[] => selected.map((edge) => [edge.from, edge.to]);
-	const kindOf = (edge: EdgeDiff): EdgeDiff['base'] => edge.target ?? edge.base;
 
 	return {
 		ok: true,
@@ -84,10 +81,12 @@ export function buildComparisonFlow(
 			tableNodes: objects.map((object) => ({
 				table: toComparedTableProps(object, normalization, stylingConfig),
 			})),
-			transitions: toTransitions(edges),
-			joinTransitions: toTransitions(edges.filter((edge) => kindOf(edge) === 'join')),
-			distributedTransitions: toTransitions(edges.filter((edge) => kindOf(edge) === 'distributed')),
-			edgeStatuses: new Map(edges.map((edge) => [JSON.stringify([edge.from, edge.to]), edge.status])),
+			tableEdges: edges.map((edge) => ({
+				source: edge.from,
+				target: edge.to,
+				type: edge.status === 'removed' ? edge.base : edge.target,
+				status: edge.status,
+			})),
 			summary: summarize(objects),
 		},
 	};

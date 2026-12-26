@@ -7,7 +7,7 @@ import {
 	type CanonicalDefinition,
 	type Normalization,
 } from './ChCanonical';
-import { ChModel, type TableEntry } from './ChModel';
+import { ChModel, type EdgeType, type TableEntry } from './ChModel';
 import { hasFields } from './ChNested';
 
 export type SchemaSide = {
@@ -56,12 +56,10 @@ export type ObjectDiff =
 			changes: ObjectChange[];
 	  };
 
-export type EdgeKind = 'data' | 'join' | 'distributed';
-
 export type EdgeDiff =
-	| { from: string; to: string; status: 'added'; base: null; target: EdgeKind }
-	| { from: string; to: string; status: 'removed'; base: EdgeKind; target: null }
-	| { from: string; to: string; status: 'same' | 'changed'; base: EdgeKind; target: EdgeKind };
+	| { from: string; to: string; status: 'added'; base: null; target: EdgeType }
+	| { from: string; to: string; status: 'removed'; base: EdgeType; target: null }
+	| { from: string; to: string; status: 'same' | 'changed'; base: EdgeType; target: EdgeType };
 
 export type SchemaDiff = {
 	objects: ObjectDiff[];
@@ -83,7 +81,7 @@ type PreparedSide = {
 type PreparedEdge = {
 	from: string;
 	to: string;
-	kind: EdgeKind;
+	type: EdgeType;
 };
 
 const temporaryInnerTableRegex = /^\.tmp\.inner(?:_id)?\./;
@@ -165,39 +163,30 @@ function prepareSide(side: SchemaSide, singleDatabase: boolean, options: DiffOpt
 }
 
 function collectEdges(model: ChModel, keysByFullName: Map<string, string>): Map<string, PreparedEdge> {
-	const toSet = (transitions: [source: string, target: string][]): Set<string> =>
-		new Set(transitions.map((transition) => JSON.stringify(transition)));
+	return new Map(
+		model.getEdges().map(({ source, target, type }): [string, PreparedEdge] => {
+			const from = keysByFullName.get(source) as string;
+			const to = keysByFullName.get(target) as string;
 
-	const joins: Set<string> = toSet(model.getJoinTransitions());
-	const distributed: Set<string> = toSet(model.getDistributedTransitions());
-	const result: Map<string, PreparedEdge> = new Map();
-
-	model.getTransitions().forEach((transition) => {
-		const transitionKey: string = JSON.stringify(transition);
-		const from = keysByFullName.get(transition[0]) as string;
-		const to = keysByFullName.get(transition[1]) as string;
-		const kind: EdgeKind = distributed.has(transitionKey) ? 'distributed' : joins.has(transitionKey) ? 'join' : 'data';
-
-		result.set(JSON.stringify([from, to]), { from, to, kind });
-	});
-
-	return result;
+			return [JSON.stringify([from, to]), { from, to, type }];
+		}),
+	);
 }
 
 function diffEdge(base: PreparedEdge | null, target: PreparedEdge | null): EdgeDiff {
 	if (!base) {
-		const { from, to, kind } = target as PreparedEdge;
+		const { from, to, type } = target as PreparedEdge;
 
-		return { from, to, status: 'added', base: null, target: kind };
+		return { from, to, status: 'added', base: null, target: type };
 	}
 
 	const { from, to } = base;
 
 	if (!target) {
-		return { from, to, status: 'removed', base: base.kind, target: null };
+		return { from, to, status: 'removed', base: base.type, target: null };
 	}
 
-	return { from, to, status: base.kind === target.kind ? 'same' : 'changed', base: base.kind, target: target.kind };
+	return { from, to, status: base.type === target.type ? 'same' : 'changed', base: base.type, target: target.type };
 }
 
 function diffObject(key: string, baseSide: PreparedSide, targetSide: PreparedSide): ObjectDiff {

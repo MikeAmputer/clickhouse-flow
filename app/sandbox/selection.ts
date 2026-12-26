@@ -1,14 +1,11 @@
 import { ChModel, type TableEntry } from '@/app/schema/ChModel';
-import { groupLineages } from '@/app/utils/tableLayout';
+import type { LayerLink } from '@/app/utils/layerOrder';
+import { groupLineages, toLinks } from '@/app/utils/tableLayout';
 
 export type SandboxRole =
 	'table' | 'buffer' | 'stand-in' | 'dictionary' | 'view' | 'materialized-view' | 'refreshable-view';
 
-export type SandboxLink = {
-	source: string;
-	target: string;
-	isJoin: boolean;
-};
+export type SandboxLink = LayerLink;
 
 export type SandboxSelection = {
 	roles: ReadonlyMap<string, SandboxRole>;
@@ -25,20 +22,14 @@ export function selectSandboxObjects(model: ChModel): SandboxSelection {
 	const entries: Map<string, TableEntry> = new Map(
 		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
 	);
-	const joins: Set<string> = new Set(model.getJoinTransitions().map((transition) => JSON.stringify(transition)));
-	const transitions: SandboxLink[] = model.getTransitions().map(([source, target]) => ({
-		source,
-		target,
-		isJoin: joins.has(JSON.stringify([source, target])),
-	}));
-
+	const tableLinks: SandboxLink[] = toLinks(model.getEdges());
 	const redirects: Map<string, string> = findRedirects(entries);
 	const remoteDictionaries: Set<string> = new Set(
 		Array.from(entries)
 			.filter(([, entry]) => isDictionary(entry) && entry.definition.loading?.isRemote)
 			.map(([name]) => name),
 	);
-	const links: SandboxLink[] = transitions
+	const links: SandboxLink[] = tableLinks
 		.map((link) => ({
 			source: redirects.get(link.source) ?? link.source,
 			target: redirects.get(link.target) ?? link.target,
@@ -48,7 +39,7 @@ export function selectSandboxObjects(model: ChModel): SandboxSelection {
 	const roles: Map<string, SandboxRole> = new Map();
 	const lineages: Map<string, readonly string[]> = new Map();
 
-	groupLineages(Array.from(entries.keys()), transitions).forEach((group) => {
+	groupLineages(Array.from(entries.keys()), tableLinks).forEach((group) => {
 		group.forEach((name) => {
 			const role: SandboxRole | null = redirects.has(name)
 				? null

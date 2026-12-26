@@ -1,4 +1,4 @@
-import { ChModel } from '../app/schema/ChModel';
+import { ChModel, type EdgeType } from '../app/schema/ChModel';
 import type { ChTable } from '../app/db/tables';
 import type { ChColumn } from '../app/db/columns';
 
@@ -42,8 +42,14 @@ const makeColumn = (database: string, table: string, name: string, position: num
 	defaultExpression: '',
 });
 
+const pairsOf = (model: ChModel, type?: EdgeType): [source: string, target: string][] =>
+	model
+		.getEdges()
+		.filter((edge) => type === undefined || edge.type === type)
+		.map(({ source, target }) => [source, target]);
+
 const transitionsOf = (tables: ChTable[], respectJoins: boolean = false): [source: string, target: string][] =>
-	new ChModel(tables, [], respectJoins).getTransitions();
+	pairsOf(new ChModel(tables, [], respectJoins));
 
 describe('ChModel entries', () => {
 	test('keys tables by database-qualified name', () => {
@@ -266,18 +272,18 @@ describe('ChModel JOIN handling', () => {
 	});
 
 	test('respectJoins defaults to off for the model constructor argument', () => {
-		expect(new ChModel([left, right, view], [], false).getTransitions()).toHaveLength(1);
+		expect(pairsOf(new ChModel([left, right, view], [], false))).toHaveLength(1);
 	});
 
 	test('only edges added by respectJoins are join transitions', () => {
-		expect(new ChModel([left, right, view], [], true).getJoinTransitions()).toEqual([['d.right', 'd.mv']]);
-		expect(new ChModel([left, right, view], [], false).getJoinTransitions()).toEqual([]);
+		expect(pairsOf(new ChModel([left, right, view], [], true), 'join')).toEqual([['d.right', 'd.mv']]);
+		expect(pairsOf(new ChModel([left, right, view], [], false), 'join')).toEqual([]);
 	});
 
 	test('comma-joined tables are join transitions', () => {
 		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left, d.right');
 
-		expect(new ChModel([left, right, v], [], true).getJoinTransitions()).toEqual([['d.right', 'd.mv']]);
+		expect(pairsOf(new ChModel([left, right, v], [], true), 'join')).toEqual([['d.right', 'd.mv']]);
 	});
 
 	test('a table in both FROM and JOIN is not a join transition', () => {
@@ -287,7 +293,7 @@ describe('ChModel JOIN handling', () => {
 			'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left JOIN d.right ON 1 UNION ALL SELECT * FROM d.right',
 		);
 
-		expect(new ChModel([left, right, v], [], true).getJoinTransitions()).toEqual([]);
+		expect(pairsOf(new ChModel([left, right, v], [], true), 'join')).toEqual([]);
 	});
 
 	test('all JOIN flavours are matched', () => {
@@ -716,7 +722,7 @@ describe('ChModel comma joins after other FROM items', () => {
 			true,
 		);
 
-		expect(model.getJoinTransitions()).toEqual([['d.users', 'd.mv']]);
+		expect(pairsOf(model, 'join')).toEqual([['d.users', 'd.mv']]);
 	});
 
 	test('and are left out when joins are not respected', () => {
@@ -758,7 +764,7 @@ describe('ChModel dictionary() table function', () => {
 			true,
 		);
 
-		expect(model.getJoinTransitions()).toEqual([['d.dict', 'd.mv']]);
+		expect(pairsOf(model, 'join')).toEqual([['d.dict', 'd.mv']]);
 	});
 
 	test('dictionary() after a comma is a join transition', () => {
@@ -768,7 +774,7 @@ describe('ChModel dictionary() table function', () => {
 			true,
 		);
 
-		expect(model.getJoinTransitions()).toEqual([['d.dict', 'd.mv']]);
+		expect(pairsOf(model, 'join')).toEqual([['d.dict', 'd.mv']]);
 	});
 
 	test('the text inside a string literal is not a call', () => {
@@ -803,11 +809,11 @@ describe('ChModel dictionary source queries', () => {
 			true,
 		);
 
-		expect(model.getTransitions()).toEqual([
+		expect(pairsOf(model)).toEqual([
 			['d.events', 'd.dict'],
 			['d.users', 'd.dict'],
 		]);
-		expect(model.getJoinTransitions()).toEqual([['d.users', 'd.dict']]);
+		expect(pairsOf(model, 'join')).toEqual([['d.users', 'd.dict']]);
 	});
 
 	test('joined tables are left out when joins are not respected', () => {
@@ -829,7 +835,7 @@ describe('ChModel dictionary source queries', () => {
 	test('reports a bare name that the default database does not have', () => {
 		const model = new ChModel([events, dictionary('SELECT id FROM events')], [], true);
 
-		expect(model.getTransitions()).toEqual([]);
+		expect(pairsOf(model)).toEqual([]);
 		expect(model.getUnresolvedReferences().map(({ reference }) => reference)).toEqual(['default.events']);
 	});
 
@@ -882,7 +888,7 @@ describe('ChModel references by joinGet and in()', () => {
 	test.each(["'d.j'", "'j'", 'j', '`j`', 'd.j', '`d`.`j`'])('joinGet(%s) in a view is a join', (name) => {
 		const model = new ChModel([source, own, view(`joinGet(${name}, 'v', id)`)], [], true);
 
-		expect(model.getJoinTransitions()).toEqual([['d.j', 'd.v']]);
+		expect(pairsOf(model, 'join')).toEqual([['d.j', 'd.v']]);
 	});
 
 	test.each(['joinGetOrNull', 'joinGet'])('%s reads the table of another database that it names', (name) => {
@@ -910,7 +916,7 @@ describe('ChModel references by joinGet and in()', () => {
 		(name) => {
 			const model = new ChModel([source, own, view(`${name}(toString(id, 'a,b'), d.j)`)], [], true);
 
-			expect(model.getJoinTransitions()).toEqual([['d.j', 'd.v']]);
+			expect(pairsOf(model, 'join')).toEqual([['d.j', 'd.v']]);
 		},
 	);
 
@@ -925,7 +931,7 @@ describe('ChModel references by joinGet and in()', () => {
 	])('in() with %s reads no table', (_, expression) => {
 		const model = new ChModel([source, own, view(expression)], [], true);
 
-		expect(model.getTransitions()).toEqual([['d.src', 'd.v']]);
+		expect(pairsOf(model)).toEqual([['d.src', 'd.v']]);
 		expect(model.getUnresolvedReferences()).toEqual([]);
 	});
 });
@@ -982,7 +988,7 @@ describe('ChModel dictionary references', () => {
 			);
 			const model = new ChModel([source, dict, view], [], true);
 
-			expect(model.getJoinTransitions()).toEqual([['d.dict', 'd.mv']]);
+			expect(pairsOf(model, 'join')).toEqual([['d.dict', 'd.mv']]);
 			expect(transitionsOf([source, dict, view], false)).toEqual([['d.src', 'd.mv']]);
 		},
 	);
@@ -1004,7 +1010,7 @@ describe('ChModel IN table', () => {
 		(condition) => {
 			const view = makeView('d', 'v', `CREATE VIEW d.v AS SELECT * FROM d.src WHERE id ${condition}`);
 
-			expect(new ChModel([source, set, view], [], true).getJoinTransitions()).toEqual([['d.ids', 'd.v']]);
+			expect(pairsOf(new ChModel([source, set, view], [], true), 'join')).toEqual([['d.ids', 'd.v']]);
 			expect(transitionsOf([source, set, view], false)).toEqual([['d.src', 'd.v']]);
 		},
 	);
@@ -1012,7 +1018,7 @@ describe('ChModel IN table', () => {
 	test('does not treat a list of columns as a table', () => {
 		const view = makeView('d', 'v', 'CREATE VIEW d.v AS SELECT * FROM d.src WHERE id IN (d.ids, d.src)');
 
-		expect(new ChModel([source, set, view], [], true).getJoinTransitions()).toEqual([]);
+		expect(pairsOf(new ChModel([source, set, view], [], true), 'join')).toEqual([]);
 	});
 });
 
@@ -1069,17 +1075,17 @@ describe('ChModel Distributed links', () => {
 	test('places the local table first when no view writes into the Distributed table', () => {
 		const model = new ChModel([local, distributed], [], false);
 
-		expect(model.getDistributedTransitions()).toEqual([['d.local', 'd.dist']]);
-		expect(model.getTransitions()).toEqual([['d.local', 'd.dist']]);
-		expect(model.getJoinTransitions()).toEqual([]);
+		expect(pairsOf(model, 'distributed')).toEqual([['d.local', 'd.dist']]);
+		expect(pairsOf(model)).toEqual([['d.local', 'd.dist']]);
+		expect(pairsOf(model, 'join')).toEqual([]);
 	});
 
 	test('places the Distributed table first when a materialized view writes into it', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv TO d.dist AS SELECT 1');
 		const model = new ChModel([local, distributed, view], [], false);
 
-		expect(model.getDistributedTransitions()).toEqual([['d.dist', 'd.local']]);
-		expect(model.getTransitions()).toEqual([
+		expect(pairsOf(model, 'distributed')).toEqual([['d.dist', 'd.local']]);
+		expect(pairsOf(model)).toEqual([
 			['d.mv', 'd.dist'],
 			['d.dist', 'd.local'],
 		]);
@@ -1088,12 +1094,12 @@ describe('ChModel Distributed links', () => {
 	test('uses the database of the Distributed table when the engine names none', () => {
 		const table = makeTable('d', 'dist', { engine: 'Distributed', engineFull: "Distributed('c', '', 'local')" });
 
-		expect(new ChModel([local, table], [], false).getDistributedTransitions()).toEqual([['d.local', 'd.dist']]);
+		expect(pairsOf(new ChModel([local, table], [], false), 'distributed')).toEqual([['d.local', 'd.dist']]);
 	});
 
 	test('skips the link when the local table is unknown or links are turned off', () => {
-		expect(new ChModel([distributed], [], false).getTransitions()).toEqual([]);
-		expect(new ChModel([local, distributed], [], false, false).getTransitions()).toEqual([]);
+		expect(pairsOf(new ChModel([distributed], [], false))).toEqual([]);
+		expect(pairsOf(new ChModel([local, distributed], [], false, false))).toEqual([]);
 	});
 });
 
@@ -1113,8 +1119,8 @@ describe('ChModel Buffer links', () => {
 	])('lead to the table that it writes into when the engine %s', (_, engineFull) => {
 		const model = new ChModel([target, buffer(engineFull)], [], false);
 
-		expect(model.getTransitions()).toEqual([['d.buffer', 'd.target']]);
-		expect(model.getJoinTransitions()).toEqual([]);
+		expect(pairsOf(model)).toEqual([['d.buffer', 'd.target']]);
+		expect(pairsOf(model, 'join')).toEqual([]);
 	});
 
 	test.each([
@@ -1123,14 +1129,14 @@ describe('ChModel Buffer links', () => {
 	])('are left out when it %s', (_, engineFull) => {
 		const model = new ChModel([target, buffer(engineFull)], [], false);
 
-		expect(model.getTransitions()).toEqual([]);
+		expect(pairsOf(model)).toEqual([]);
 		expect(model.getUnresolvedReferences()).toEqual([]);
 	});
 
 	test('go through a Distributed table to its local table', () => {
 		const model = new ChModel([local, distributed, buffer(`Buffer('d', 'dist', ${limits})`)], [], false);
 
-		expect(model.getTransitions()).toEqual([
+		expect(pairsOf(model)).toEqual([
 			['d.buffer', 'd.dist'],
 			['d.dist', 'd.local'],
 		]);

@@ -1,14 +1,16 @@
 import { findSatelliteAnchors, type SatelliteCandidate } from '../app/utils/satellites';
-import type { Transition } from '../app/utils/search';
+import type { TableEdge } from '../app/schema/ChModel';
 
 const table = (id: string, engine: string): SatelliteCandidate => ({ id, engine });
 
+const distributed = (source: string, target: string): TableEdge => ({ source, target, type: 'distributed' });
+
 describe('findSatelliteAnchors', () => {
 	test.each([
-		['the local table is first', [['local', 'dist']] as Transition[]],
-		['the Distributed table is first', [['dist', 'local']] as Transition[]],
-	])('anchors a Distributed table to its local table when %s', (_, distributed) => {
-		expect(findSatelliteAnchors([table('local', 'MergeTree'), table('dist', 'Distributed')], distributed)).toEqual(
+		['the local table is first', distributed('local', 'dist')],
+		['the Distributed table is first', distributed('dist', 'local')],
+	])('anchors a Distributed table to its local table when %s', (_, edge) => {
+		expect(findSatelliteAnchors([table('local', 'MergeTree'), table('dist', 'Distributed')], [edge])).toEqual(
 			new Map([['dist', 'local']]),
 		);
 	});
@@ -17,10 +19,7 @@ describe('findSatelliteAnchors', () => {
 		expect(
 			findSatelliteAnchors(
 				[table('local', 'MergeTree'), table('by_user', 'Distributed'), table('by_rand', 'Distributed')],
-				[
-					['local', 'by_user'],
-					['local', 'by_rand'],
-				],
+				[distributed('local', 'by_user'), distributed('local', 'by_rand')],
 			),
 		).toEqual(
 			new Map([
@@ -28,6 +27,13 @@ describe('findSatelliteAnchors', () => {
 				['by_rand', 'local'],
 			]),
 		);
+	});
+
+	test('does not take a table that only feeds a Distributed table for its local table', () => {
+		const tables = [table('buffer', 'Buffer'), table('local', 'MergeTree'), table('dist', 'Distributed')];
+		const edges: TableEdge[] = [{ source: 'buffer', target: 'dist', type: 'data' }, distributed('dist', 'local')];
+
+		expect(findSatelliteAnchors(tables, edges)).toEqual(new Map([['dist', 'local']]));
 	});
 
 	test('leaves a Distributed table without a local table where it is', () => {
@@ -38,10 +44,7 @@ describe('findSatelliteAnchors', () => {
 		expect(
 			findSatelliteAnchors(
 				[table('source', 'MergeTree'), table('dict', 'Dictionary')],
-				[
-					['source', 'dict'],
-					['dict', 'source'],
-				],
+				[distributed('source', 'dict'), distributed('dict', 'source')],
 			),
 		).toEqual(new Map());
 	});

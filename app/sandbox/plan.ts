@@ -351,7 +351,7 @@ function findUsage(name: string, { links, roles }: SandboxSelection): StandInUsa
 
 function describeRedirect(name: string, local: TableEntry, model: ChModel, context: PlanContext): void {
 	const { plan, selection } = context;
-	const isTriggered: boolean = model.getTransitions().some(([source, view]) => {
+	const isTriggered: boolean = model.getEdges().some(({ source, target: view }) => {
 		const target: string | null = source === name ? findViewTarget(selection, view) : null;
 
 		return (
@@ -731,9 +731,9 @@ function findShardColumns(entry: TableEntry, distributed: readonly string[], con
 	}
 
 	const names: ReadonlySet<string>[] = context.model
-		.getTransitions()
-		.filter(([source]) => distributed.includes(source))
-		.flatMap(([, reader]) => context.mentionedNames.get(reader) ?? []);
+		.getEdges()
+		.filter(({ source }) => distributed.includes(source))
+		.flatMap(({ target }) => context.mentionedNames.get(target) ?? []);
 
 	return pickVirtualColumns(findVirtualColumnTypes('Distributed'), entry, names);
 }
