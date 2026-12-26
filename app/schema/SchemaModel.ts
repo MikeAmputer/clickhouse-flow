@@ -50,7 +50,7 @@ export class SchemaModel {
 			entry.columns.sort((a, b) => a.position - b.position);
 			const declaredTransitions: TableTransition[] = [
 				...composeStatementTransitions(entry, respectJoins),
-				...composeReferenceTransitions(entry, respectJoins, (name) => this.tables.has(name)),
+				...composeReferenceTransitions(entry, respectJoins, this.tables),
 			];
 			const tableTransitions = [...declaredTransitions, ...composeInnerTableTransitions(entry.table, key)];
 
@@ -257,7 +257,7 @@ function composeReadTransitions(reads: TableRead[], fullName: string, respectJoi
 function composeReferenceTransitions(
 	{ fullName, table, definition }: TableEntry,
 	respectJoins: boolean,
-	exists: (name: string) => boolean,
+	tables: ReadonlyMap<string, TableEntry>,
 ): TableTransition[] {
 	const { names, bufferTarget, dictionarySource, loading }: ObjectDefinition = definition;
 	const mayBeRemote: boolean = loading?.isRemote ?? false;
@@ -270,7 +270,12 @@ function composeReferenceTransitions(
 	}
 
 	if (loading?.query) {
-		const reads: TableRead[] = findReads(loading.names, table.database, serverDefaultDatabase);
+		const reads: TableRead[] = findReads(
+			loading.names,
+			table.database,
+			serverDefaultDatabase,
+			(name, column) => tables.get(name)?.columns.some((known) => known.name === column) ?? false,
+		);
 
 		result.push(
 			...composeReadTransitions(reads, fullName, respectJoins).map((transition) => ({ ...transition, mayBeRemote })),
@@ -279,7 +284,11 @@ function composeReferenceTransitions(
 
 	if (respectJoins) {
 		findLookups(names, table).forEach((candidates) => {
-			result.push({ source: candidates.find(exists) ?? candidates[0], target: fullName, isJoin: true });
+			result.push({
+				source: candidates.find((name) => tables.has(name)) ?? candidates[0],
+				target: fullName,
+				isJoin: true,
+			});
 		});
 	}
 

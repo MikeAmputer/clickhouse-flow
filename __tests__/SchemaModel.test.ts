@@ -1248,6 +1248,47 @@ describe('SchemaModel unresolved references', () => {
 		]);
 	});
 
+	describe('a name without a database after IN in the query of a dictionary', () => {
+		const readMissing = (query: string, tables: ChTable[] = [makeTable('db', 'src')]): string[] =>
+			new SchemaModel(
+				[...tables, dictionary(`QUERY '${query}'`)],
+				[makeColumn('db', 'src', 'id', 1), makeColumn('db', 'src', 'ids', 2)],
+				true,
+			)
+				.getUnresolvedReferences()
+				.map(({ reference }) => reference);
+
+		test.each(['id IN gone', 'id NOT IN (gone)', 'in(id, gone)'])('is a missing table: %s', (condition) => {
+			expect(readMissing(`SELECT id FROM db.src WHERE ${condition}`)).toEqual(['default.gone']);
+		});
+
+		test.each([
+			['a column', 'SELECT id FROM db.src WHERE 1 IN ids'],
+			['a column in in()', 'SELECT id FROM db.src WHERE in(1, ids)'],
+			['a column of a joined table', 'SELECT 1 AS id FROM default.other JOIN db.src USING id WHERE 1 IN ids'],
+			['a column of a subquery', 'SELECT id FROM (SELECT id, ids FROM db.src) WHERE 1 IN ids'],
+			['an alias', 'WITH [1] AS list SELECT id FROM db.src WHERE id IN list'],
+			['a common table', 'WITH list AS (SELECT 1) SELECT id FROM db.src WHERE id IN list'],
+		])('is %s', (_, query) => {
+			expect(readMissing(query, [makeTable('db', 'src'), makeTable('default', 'other')])).toEqual([]);
+		});
+
+		test('is reported when the columns of the table in FROM are not known', () => {
+			expect(readMissing('SELECT id FROM db.lost WHERE id IN gone')).toEqual(['db.lost', 'default.gone']);
+		});
+
+		test('keeps its link when the table exists', () => {
+			const tables: ChTable[] = [makeTable('db', 'src'), makeTable('default', 'allowed')];
+
+			expect(transitionsOf([...tables, dictionary("QUERY 'SELECT id FROM db.src WHERE id IN allowed'")], true)).toEqual(
+				[
+					['db.src', 'db.dict'],
+					['default.allowed', 'db.dict'],
+				],
+			);
+		});
+	});
+
 	test('a missing table after FROM is reported even if an alias has the name of its database', () => {
 		expect(referencesOf([view('CREATE VIEW db.v AS SELECT count() AS other FROM other.gone')])).toEqual([
 			{ table: 'db.v', reference: 'other.gone', direction: 'reads', type: 'data' },
