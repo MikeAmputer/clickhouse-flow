@@ -275,6 +275,7 @@ export type RefreshDefinition = SourceRange & {
 export type KeyValue = SourceRange & {
 	key: string;
 	value: Expression | KeyValueList;
+	valueText: string;
 };
 
 export type KeyValueList = SourceRange & {

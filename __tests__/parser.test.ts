@@ -326,6 +326,21 @@ describe('CREATE statements', () => {
 		]);
 	});
 
+	it('reads a value of a dictionary source in the same way with any quotes', () => {
+		const { dictionary } = readCreate(
+			"CREATE DICTIONARY d.x (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE `my-table` DB 'my-db' USER me " +
+				'PORT tcpPort() SECURE 1))',
+		);
+
+		expect(dictionary!.source!.arguments!.pairs.map(({ valueText }) => valueText)).toEqual([
+			'my-table',
+			'my-db',
+			'me',
+			'tcpPort()',
+			'1',
+		]);
+	});
+
 	it('reads what a table is created from', () => {
 		expect(nameOf(readCreate('CREATE TABLE a AS d.b ENGINE = Memory').asTable!)).toBe('d.b');
 		expect(print(readCreate('CREATE TABLE a (`x` UInt8) AS numbers(1)').asFunction!)).toBe('numbers(1)');

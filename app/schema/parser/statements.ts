@@ -17,7 +17,8 @@
  *              After ENGINE = TimeSeries: SAMPLES | TAGS | METRICS | ... table, or SAMPLES INNER ENGINE = name ...
  *   REFRESH    AFTER | EVERY interval [OFFSET interval] [RANDOMIZE FOR interval] [DEPENDS ON table, ...]
  *              [SETTINGS ...] [APPEND [INCREMENTAL]]
- *   source     SOURCE(name(key value key value key (key value) ...)), without commas
+ *   source     SOURCE(name(key value key value key (key value) ...)), without commas. A name means the same as a string:
+ *              `valueText` is my-table for TABLE `my-table` and for TABLE 'my-table'
  *
  * After the name, we accept clauses in any order.
  */
@@ -62,7 +63,7 @@ import {
 	readFragments,
 } from './expressions';
 import { findIntervalUnit, type IntervalUnit } from './intervals';
-import { createCall } from './nodes';
+import { createCall, readName, textOf } from './nodes';
 import { parseQuery, parseSelect, parseTableName } from './queries';
 
 const storageKeywords = [
@@ -847,7 +848,12 @@ function parseKeyValues(cursor: Cursor): KeyValueList {
 		const { text }: Name = cursor.expectName();
 		const value: KeyValue['value'] = parseKeyValue(cursor);
 
-		pairs.push({ key: text.toLowerCase(), value, ...cursor.rangeFrom(pairStart) });
+		pairs.push({
+			key: text.toLowerCase(),
+			value,
+			valueText: value.kind === 'string' || value.kind === 'identifier' ? readName(value) : textOf(cursor.sql, value),
+			...cursor.rangeFrom(pairStart),
+		});
 	}
 
 	return { kind: 'pairs', pairs, ...cursor.rangeFrom(start) };

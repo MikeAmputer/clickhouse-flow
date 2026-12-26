@@ -192,13 +192,7 @@ function readLoading(
 }
 
 function readParameter(pair: KeyValue, createCommand: string): SourceParameter {
-	const { key, value }: KeyValue = pair;
-
-	return {
-		name: key.toUpperCase(),
-		value: value.kind === 'string' ? value.value : textOf(createCommand, value),
-		text: textOf(createCommand, pair),
-	};
+	return { name: pair.key.toUpperCase(), value: pair.valueText, text: textOf(createCommand, pair) };
 }
 
 function readProjection(item: ListItem, createCommand: string): Projection[] {

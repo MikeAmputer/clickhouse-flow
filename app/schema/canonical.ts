@@ -25,7 +25,6 @@ import {
 	parseExpressions,
 	quoteIdentifier,
 	quoteString,
-	textOf,
 	tokenize,
 	unquote,
 	type CreateStatement,
@@ -125,7 +124,7 @@ export function canonicalizeDefinition(
 
 	const { columns, storage, dictionary, query, comment } = statement;
 	const context: Context = { options, placeholders: canonicalPlaceholders };
-	const nameEdits: Edit[] = findNameEdits(definition, statement, sql, context);
+	const nameEdits: Edit[] = findNameEdits(definition, statement, context);
 	const edits: Edit[] = [
 		...nameEdits,
 		...(options.maskEnvironment ? findMasks(statement) : []),
@@ -196,19 +195,11 @@ export function withoutDatabaseNames({ table, definition }: DefinedTable, option
 	const sql: string = table.createCommand;
 
 	return definition.statement
-		? applyEdits(
-				sql,
-				findNameEdits(definition, definition.statement, sql, { options, placeholders: readablePlaceholders }),
-			)
+		? applyEdits(sql, findNameEdits(definition, definition.statement, { options, placeholders: readablePlaceholders }))
 		: sql;
 }
 
-function findNameEdits(
-	{ names, loading }: ObjectDefinition,
-	statement: CreateStatement,
-	sql: string,
-	context: Context,
-): Edit[] {
+function findNameEdits({ names, loading }: ObjectDefinition, statement: CreateStatement, context: Context): Edit[] {
 	const { name, target, asTable, refresh, timeSeriesTargets, dictionary } = statement;
 	const tables: (TableName | null)[] = [
 		name,
@@ -223,7 +214,7 @@ function findNameEdits(
 		...editNames(names, context),
 		...findEngines(statement).flatMap((engine) => editEnginePath(engine, context)),
 		...(loading?.sourceType === 'CLICKHOUSE' && dictionary?.source?.arguments
-			? editSource(dictionary.source.arguments, loading, sql, context)
+			? editSource(dictionary.source.arguments, loading, context)
 			: []),
 	];
 }
@@ -327,14 +318,11 @@ function editPath(argument: Expression | undefined, { options, placeholders }: C
 function editSource(
 	{ pairs }: KeyValueList,
 	{ queryText, names }: DictionaryLoading,
-	sql: string,
 	{ options, placeholders }: Context,
 ): Edit[] {
-	return pairs.flatMap(({ key, value }): Edit[] => {
+	return pairs.flatMap(({ key, value, valueText }): Edit[] => {
 		if (key === 'db') {
-			const name: string = value.kind === 'string' ? value.value : textOf(sql, value);
-
-			return options.databases.has(name) ? [replaceRange(value, quoteString(placeholders.database))] : [];
+			return options.databases.has(valueText) ? [replaceRange(value, quoteString(placeholders.database))] : [];
 		}
 
 		if (key !== 'query' || queryText === null) {
