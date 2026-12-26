@@ -22,7 +22,7 @@ import type { ObjectDefinition } from '@/app/schema/definition';
 import type { NameUse } from '@/app/schema/names';
 import { resolveArgument } from '@/app/schema/references';
 import { findBaseEngine, removeReplicaArguments } from '@/app/schema/replication';
-import { applyEdits, replaceRange, type Edit } from '@/app/schema/edits';
+import { applyEdits, findFirstFrom, replaceRange, type Edit } from '@/app/schema/edits';
 import type { TableArgument } from '@/app/schema/tableArguments';
 import {
 	quoteIdentifier,
@@ -84,6 +84,8 @@ export type DictionaryRewrite = {
 	source: string;
 };
 
+type RenameRange = (range: SourceRange) => RenamedSql;
+
 type FindProblem = (renamed: RenamedSql, element: ColumnListElement) => string | null;
 
 type Renaming = {
@@ -107,21 +109,35 @@ export function renameTables(
 	options: RenameOptions,
 	otherEdits: readonly Edit[] = [],
 ): RenamedSql {
+	return createRenamer({ sql, names }, options, otherEdits)(range);
+}
+
+function createRenamer(
+	{ sql, names }: Omit<NamedSql, 'range'>,
+	options: RenameOptions,
+	otherEdits: readonly Edit[] = [],
+): RenameRange {
 	const readTables: Set<string> = new Set(
 		names.flatMap((use) => (use.kind === 'table' && use.node.database ? [nameOf(use.node)] : [])),
 	);
-	const renamings: Renaming[] = names
-		.filter(({ node }) => node.start >= range.start && node.end <= range.end)
-		.map((use) => renameUse(use, readTables, options));
-	const collect = (find: (renaming: Renaming) => string | undefined): string[] => [
-		...new Set(renamings.flatMap((renaming) => find(renaming) ?? [])),
-	];
+	const sortedNames: NameUse[] = [...names].sort((left, right) => left.node.start - right.node.start);
+	const nodes: SourceRange[] = sortedNames.map(({ node }) => node);
 
-	return {
-		sql: applyEdits(sql, [...otherEdits, ...renamings.flatMap(({ edits }) => edits)], range),
-		references: collect(({ reference }) => reference),
-		tableFunctions: collect(({ tableFunction }) => tableFunction),
-		bareNames: collect(({ bareName }) => bareName),
+	return (range) => {
+		const renamings: Renaming[] = sortedNames
+			.slice(findFirstFrom(nodes, range.start), findFirstFrom(nodes, range.end))
+			.filter(({ node }) => node.end <= range.end)
+			.map((use) => renameUse(use, readTables, options));
+		const collect = (find: (renaming: Renaming) => string | undefined): string[] => [
+			...new Set(renamings.flatMap((renaming) => find(renaming) ?? [])),
+		];
+
+		return {
+			sql: applyEdits(sql, [...otherEdits, ...renamings.flatMap(({ edits }) => edits)], range),
+			references: collect(({ reference }) => reference),
+			tableFunctions: collect(({ tableFunction }) => tableFunction),
+			bareNames: collect(({ bareName }) => bareName),
+		};
 	};
 }
 
@@ -138,7 +154,7 @@ export function composeColumnList(
 	}
 
 	const replaced: ReplacedElement[] = [];
-	const rename = (range: SourceRange): RenamedSql => renameTables({ sql: createCommand, names, range }, options);
+	const rename: RenameRange = createRenamer({ sql: createCommand, names }, options);
 	const parts: RenamedSql[] = items.flatMap((item): RenamedSql[] => {
 		if (item.kind === 'column') {
 			return composeColumn(createCommand, item, rename, (renamed, element) => {
@@ -184,7 +200,7 @@ export function composeLocalEngine(
 	}
 
 	const clauses = storage.clauses.filter(({ keyword }) => keyword !== 'TTL');
-	const parts: RenamedSql[] = clauses.map((range) => renameTables({ sql: createCommand, names, range }, options));
+	const parts: RenamedSql[] = clauses.map(createRenamer({ sql: createCommand, names }, options));
 	const settings: Map<string, string> = new Map(
 		(storage.settings?.settings ?? [])
 			.filter(({ name }) => !storageSettings.has(name))
@@ -231,7 +247,7 @@ export function rewriteDictionary(
 function composeColumn(
 	sql: string,
 	column: ColumnDefinition,
-	rename: (range: SourceRange) => RenamedSql,
+	rename: RenameRange,
 	findProblem: FindProblem,
 ): RenamedSql[] {
 	const { name, type, default: defaultValue, modifiers } = column;
