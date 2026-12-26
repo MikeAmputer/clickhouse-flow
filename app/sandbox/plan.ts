@@ -1,36 +1,50 @@
 import type { ChConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
 import type { ChModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/ChModel';
-import type { ChDefinition, DictionaryLifetime, SourceParameter } from '@/app/schema/ChDefinition';
+import type { ChDefinition, SourceParameter } from '@/app/schema/ChDefinition';
 import { findMentionedNames } from '@/app/schema/ChNames';
 import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
 import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/ChReferences';
-import { findBaseEngine } from '@/app/schema/ChReplication';
 import {
 	composeColumnList,
 	composeLocalEngine,
 	quoteTable,
 	renameTables,
 	rewriteDictionary,
-	storageSettings,
-	type ColumnListElement,
 	type LocalEngine,
 	type NamedSql,
 	type QualifiedName,
 	type RenamedColumnList,
 	type RenamedSql,
 	type RenameOptions,
-	type ReplacedElement,
 } from './rewrite';
 import { composeSandboxName, type SandboxKind } from './names';
 import {
-	findDownstream,
-	findViewTarget,
-	isQueueEngine,
-	isViewRole,
-	type SandboxRole,
-	type SandboxSelection,
-} from './selection';
+	describeBareNames,
+	describeBuffer,
+	describeCopy,
+	describeDictionary,
+	describeMissingTarget,
+	describeReplacedElements,
+	describeReplacedForDeletes,
+	describeSandboxNames,
+	describeStandIn,
+	describeVirtualColumns,
+	nameElement,
+	notRealBehavior,
+	shardNumberHint,
+	type DictionarySource,
+	type SourceLocation,
+	type StandInUsage,
+} from './descriptions';
+import {
+	findVirtualColumnTypes,
+	pickVirtualColumns,
+	shardNumberColumn,
+	tableNameColumns,
+	type VirtualColumn,
+} from './virtualColumns';
+import { findDownstream, findViewTarget, isViewRole, type SandboxRole, type SandboxSelection } from './selection';
 
 export type SandboxTarget = {
 	id: string;
@@ -76,23 +90,6 @@ type StepDraft = Omit<SandboxStep, 'name' | 'statement'> & {
 	statement: (name: string) => string;
 };
 
-type VirtualColumn = {
-	name: string;
-	definition: string;
-};
-
-type SourceLocation = {
-	parameters: string[];
-	requires: string[];
-};
-
-type DictionarySource = (SourceLocation & { kind: 'copy'; origin: string }) | { kind: 'stand-in'; reason: string };
-
-type StandInUsage = {
-	isRead: boolean;
-	isWritten: boolean;
-};
-
 const rowIdSettings: Readonly<Record<string, string>> = {
 	enable_block_number_column: '1',
 	enable_block_offset_column: '1',
@@ -101,70 +98,6 @@ const rowIdSettings: Readonly<Record<string, string>> = {
 const projectionDeleteSettings: Readonly<Record<string, string>> = {
 	lightweight_mutation_projection_mode: "'rebuild'",
 };
-
-export const shardNumberColumn = '_shard_num';
-
-const tableNameColumns: Readonly<Record<string, string>> = {
-	_table: 'LowCardinality(String)',
-	_database: 'LowCardinality(String)',
-};
-
-const fileVirtualColumns: Readonly<Record<string, string>> = {
-	_path: 'LowCardinality(String)',
-	_file: 'LowCardinality(String)',
-	_size: 'Nullable(UInt64)',
-	_time: 'Nullable(DateTime)',
-	_etag: 'LowCardinality(String)',
-	_tags: 'Map(String, String)',
-	_row_number: 'Nullable(Int64)',
-};
-
-const engineVirtualColumns: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-	Kafka: {
-		_topic: 'LowCardinality(String)',
-		_key: 'String',
-		_offset: 'UInt64',
-		_partition: 'UInt64',
-		_timestamp: 'Nullable(DateTime)',
-		_timestamp_ms: 'Nullable(DateTime64(3))',
-		'_headers.name': 'Array(String)',
-		'_headers.value': 'Array(String)',
-		_raw_message: 'String',
-		_error: 'String',
-	},
-	RabbitMQ: {
-		_exchange_name: 'String',
-		_channel_id: 'String',
-		_delivery_tag: 'UInt64',
-		_redelivered: 'UInt8',
-		_message_id: 'String',
-		_timestamp: 'UInt64',
-		_raw_message: 'Nullable(String)',
-		_error: 'Nullable(String)',
-	},
-	NATS: {
-		_subject: 'String',
-		_raw_message: 'Nullable(String)',
-		_error: 'Nullable(String)',
-	},
-	FileLog: {
-		_filename: 'LowCardinality(String)',
-		_offset: 'UInt64',
-		_raw_record: 'Nullable(String)',
-		_error: 'Nullable(String)',
-	},
-	URL: {
-		...fileVirtualColumns,
-		_headers: 'Map(LowCardinality(String), LowCardinality(String))',
-	},
-	Distributed: {
-		[shardNumberColumn]: 'UInt32',
-	},
-	Merge: tableNameColumns,
-};
-
-const fileEngineRegex =
-	/^(?:File|S3|GCS|OSS|COSN|AzureBlobStorage|HDFS|Hive|Hudi|\w+Queue|(?:Iceberg|DeltaLake|Paimon)\w*)$/;
 
 const enginesWithOwnBehaviour: ReadonlySet<string> = new Set(['Null', 'Set', 'Join']);
 const logEngineRegex = /^(?:Log|TinyLog|StripeLog)$/;
@@ -205,16 +138,11 @@ const constantSystemTables: ReadonlySet<string> = new Set([
 	'system.zeros_mt',
 ]);
 
-const memoryLimits: readonly string[] = ['max_rows_to_keep', 'max_bytes_to_keep'];
-
 const unreadableProblem = 'ch-flow cannot read a part of its definition, so it is not created here.';
 
 const instantBufferLimits = '1, 0, 0, 0, 0, 0, 0';
 
 const systemDatabaseRegex = /^(?:system|information_schema)\./i;
-
-const notRealBehavior = 'Not the real behavior.';
-const shardNumberHint = `${shardNumberColumn} is 0 here unless you fill it. In production it is also 0 in materialized views that run on inserts, while other views read the real number of the shard.`;
 
 export function planSandbox(
 	model: ChModel,
@@ -372,7 +300,7 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	}
 
 	if (role === 'stand-in') {
-		addWarning(context, fullName, describeStandIn(entry, findUsage(fullName, context.selection), context));
+		addWarning(context, fullName, describeStandIn(entry, findUsage(fullName, context.selection), context.renames));
 
 		if (virtualColumns.length > 0) {
 			addWarning(context, fullName, describeVirtualColumns(table, virtualColumns));
@@ -412,55 +340,6 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	}
 }
 
-function nameElement({ kind, name }: ColumnListElement): string {
-	return kind === 'column' || kind === 'alias'
-		? `The expression of column ${name}`
-		: `The ${kind} ${name} of this table`;
-}
-
-function describeReplacedElements(replaced: readonly ReplacedElement[]): string {
-	const emptyValue: string = 'the empty value of its type, such as 0 or an empty string';
-	const leftOut: string = 'Such an index or projection is left out here.';
-	const effects: Record<ColumnListElement['kind'], string> = {
-		column: `Here such a column gets ${emptyValue}, unless you set it.`,
-		alias: `Here such an ALIAS column always has ${emptyValue}.`,
-		constraint: 'Such a constraint is left out here, so rows that it would reject are accepted.',
-		index: leftOut,
-		projection: leftOut,
-	};
-
-	return [
-		notRealBehavior,
-		...replaced.map(({ problem }) => problem),
-		...new Set(replaced.map(({ kind }) => effects[kind])),
-	].join(' ');
-}
-
-function describeVirtualColumns({ engine }: TableEntry['table'], columns: readonly VirtualColumn[]): string {
-	if (engine === 'Distributed') {
-		return shardNumberHint;
-	}
-
-	const names: string = new Intl.ListFormat('en').format(columns.map((column) => column.name));
-	const defaults: string =
-		columns.length === 1
-			? 'it has a default value, such as 0 or an empty string, unless you set it'
-			: 'they have default values, such as 0 or an empty string, unless you set them';
-
-	return `In production ${engine} fills ${names} itself. Here ${defaults}.`;
-}
-
-function describeSandboxNames({ engine }: TableEntry['table'], columns: readonly string[]): string {
-	return [
-		`Views that read ${columns.join(' or ')} from it get names from the sandbox, not the real ones.`,
-		engine === 'Merge'
-			? 'This server reserves these column names, so ch-flow cannot add columns for you to fill. To allow it, set allow_reserved_column_names to 1 in clickhouseSettings of sandboxConfig.'
-			: '',
-	]
-		.filter(Boolean)
-		.join(' ');
-}
-
 function findUsage(name: string, { links, roles }: SandboxSelection): StandInUsage {
 	return {
 		isRead: links.some((link) => link.source === name && roles.has(link.target)),
@@ -468,59 +347,6 @@ function findUsage(name: string, { links, roles }: SandboxSelection): StandInUsa
 			(link) => link.target === name && (isViewRole(roles.get(link.source)) || roles.get(link.source) === 'buffer'),
 		),
 	};
-}
-
-function describeStandIn(
-	{ table, definition }: TableEntry,
-	{ isRead, isWritten }: StandInUsage,
-	{ renames }: PlanContext,
-): string {
-	const { engine } = table;
-	const real: string = `${notRealBehavior} In production this ${engine} table`;
-
-	if (engine === 'Distributed') {
-		const local: string = definition.distributed?.localTable ?? 'its local table';
-
-		return `${real} spreads rows over the shards of a cluster, into ${local}, which ch-flow has not loaded. Here it is a MergeTree table that keeps all rows in one place.`;
-	}
-
-	if (engine === 'Dictionary') {
-		const dictionary: string | null = definition.dictionarySource;
-
-		return `${real} shows the rows of ${dictionary ? `the dictionary ${dictionary}` : 'a dictionary'}, which ch-flow has not loaded. Here it is a MergeTree table that you fill.`;
-	}
-
-	if (engine === 'Buffer') {
-		const target: string | null = definition.bufferTarget;
-		const reason: string =
-			target !== null && renames.has(target) ? 'from where they come back to it' : 'which ch-flow has not loaded';
-
-		return `${real} keeps rows in memory and ${target ? `writes them into ${target} later, ${reason}` : 'drops them later'}. Here it is a MergeTree table that keeps them.`;
-	}
-
-	const isQueue: boolean = isQueueEngine(engine);
-
-	if (isRead && isWritten) {
-		return isQueue
-			? `${real} sends the rows written to it as messages, and reads messages. Here it is a MergeTree table: views read the rows written or put here instead of the messages.`
-			: `${real} reads and writes its rows outside the sandbox. Here it is a MergeTree table: views read the rows written or put here.`;
-	}
-
-	if (isWritten) {
-		return isQueue
-			? `${real} sends the rows written to it as messages. Here they stay in a MergeTree table, so you can see what would be sent.`
-			: `${real} writes the rows it receives outside the sandbox. Here they stay in a MergeTree table, so you can see what would be written.`;
-	}
-
-	return isQueue
-		? `${real} reads messages, and reading it here would take them away from other readers. Here it is a MergeTree table that you fill, and views read your rows instead of the messages.`
-		: `${real} reads its rows from outside the sandbox. Here it is a MergeTree table that you fill, and views read your rows instead.`;
-}
-
-function describeBuffer({ definition }: TableEntry): string {
-	const target: string | null = definition.bufferTarget;
-
-	return `${notRealBehavior} In production this Buffer table keeps rows in memory and writes them into ${target} later. Here it passes them on at once, so ${target} and the views that read it get them right away. The rows shown here are those of ${target}.`;
 }
 
 function describeRedirect(name: string, local: TableEntry, model: ChModel, context: PlanContext): void {
@@ -574,39 +400,6 @@ function composeDictionaryEngine({ database, table }: QualifiedName): LocalEngin
 
 function withoutNames(sql: string): RenamedSql {
 	return { sql, references: [], tableFunctions: [], bareNames: [] };
-}
-
-function describeReplacedForDeletes({ table: { engine }, definition }: TableEntry): string {
-	const isLimited: boolean = (definition.storage?.settings?.settings ?? []).some(
-		({ name, value }) =>
-			memoryLimits.includes(name) && value !== null && !(value.kind === 'literal' && Number(value.text) === 0),
-	);
-	const limit: string = isLimited
-		? ' The real table keeps only its newest rows, while this one keeps all of them.'
-		: '';
-
-	return `${notRealBehavior} In production this is a ${engine} table, whose rows cannot be deleted one by one. Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.${limit}`;
-}
-
-function describeCopy({ table, definition }: TableEntry): string {
-	const { statement, storage }: ChDefinition = definition;
-	const expires: boolean =
-		(storage?.clauses ?? []).some(({ keyword }) => keyword === 'TTL') ||
-		(statement?.columns?.items ?? []).some(
-			(item) => item.kind === 'column' && item.modifiers.some(({ keyword }) => keyword === 'TTL'),
-		);
-	const hasStorage: boolean = (storage?.settings?.settings ?? []).some(({ name }) => storageSettings.has(name));
-
-	return [
-		table.engine === 'Dictionary'
-			? `It has no rows of its own: it shows the rows of the dictionary ${definition.dictionarySource}.`
-			: '',
-		findBaseEngine(table.engine) !== null ? 'The copy is not replicated.' : '',
-		expires ? 'Its TTL is removed, so ClickHouse does not delete or move rows while you test.' : '',
-		hasStorage ? 'It is stored on the default disk, not with its storage policy.' : '',
-	]
-		.filter(Boolean)
-		.join(' ');
 }
 
 function planDictionary(entry: TableEntry, context: PlanContext): void {
@@ -731,12 +524,6 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 	};
 }
 
-function describeBareNames({ bareNames }: RenamedSql): string | null {
-	return bareNames.length > 0
-		? `Its query reads ${bareNames.join(', ')} without naming the database, so ch-flow cannot tell which object that is.`
-		: null;
-}
-
 function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocation {
 	const source: string = addStep(context, {
 		object: entry.fullName,
@@ -750,47 +537,6 @@ function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocati
 		parameters: [`DB ${quoteString(context.target.database)}`, `TABLE ${quoteString(source)}`],
 		requires: [source],
 	};
-}
-
-function describeDictionary({ definition }: TableEntry, source: DictionarySource): string {
-	const loading: string =
-		source.kind === 'copy'
-			? `ClickHouse cannot insert into a dictionary: it loads its rows from ${source.origin}. Put rows there, and this shows what the dictionary holds.`
-			: `${notRealBehavior} ${source.reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`;
-
-	return `${loading} ${describeDictionaryUpdates(definition)}`;
-}
-
-function describeDictionaryUpdates({ loading }: ChDefinition): string {
-	const layout: string = loading?.layout ?? '';
-
-	if (layout.endsWith('DIRECT')) {
-		return 'It looks every key up in its source when asked, so it always has the latest rows, as in production.';
-	}
-
-	const lifetime: DictionaryLifetime | null = loading?.lifetime ?? null;
-	const updateField: SourceParameter | undefined = loading?.parameters.find(
-		(parameter) => parameter.name === 'UPDATE_FIELD',
-	);
-
-	return [
-		`In the sandbox it reloads right after every change, while in production it ${describeLifetime(lifetime)}.`,
-		updateField ? `There it loads only the rows whose ${updateField.value} changed, here all of them.` : '',
-		layout.endsWith('CACHE') ? 'It keeps only the keys that were looked up, so only those are shown.' : '',
-		layout.endsWith('SSD_CACHE') ? 'Its SSD_CACHE layout is replaced by CACHE, which keeps them in memory.' : '',
-	]
-		.filter(Boolean)
-		.join(' ');
-}
-
-function describeLifetime(lifetime: DictionaryLifetime | null): string {
-	if (!lifetime || lifetime.max === 0) {
-		return 'loads its rows once and does not reload them';
-	}
-
-	return lifetime.min === lifetime.max
-		? `reloads every ${lifetime.max} s`
-		: `reloads every ${lifetime.min}–${lifetime.max} s`;
 }
 
 function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): void {
@@ -877,20 +623,6 @@ function warnAboutReplacingRefreshes(view: string, context: PlanContext): void {
 					),
 				);
 		});
-}
-
-function describeMissingTarget(view: string, targetName: string | null, model: ChModel): string {
-	if (targetName !== null) {
-		return `It writes to ${targetName}, which is not part of the sandbox, so it is not created here.`;
-	}
-
-	const unloaded: string | undefined = model
-		.getUnresolvedReferences()
-		.find((reference) => reference.table === view && reference.direction === 'writes')?.reference;
-
-	return unloaded
-		? `It writes to ${unloaded}, which ch-flow has not loaded, so it is not created here.`
-		: 'ch-flow cannot tell which table it writes to, so it is not created here.';
 }
 
 function findIsolationProblem(
@@ -987,10 +719,8 @@ function composeColumns(columns: readonly ChColumn[]): string {
 
 function findVirtualColumns(entry: TableEntry, context: PlanContext): VirtualColumn[] {
 	const { engine } = entry.table;
-	const types: Readonly<Record<string, string>> =
-		engineVirtualColumns[engine] ?? (fileEngineRegex.test(engine) ? fileVirtualColumns : {});
 
-	return pickVirtualColumns(types, entry, findReaderNames(entry, context)).filter(
+	return pickVirtualColumns(findVirtualColumnTypes(engine), entry, findReaderNames(entry, context)).filter(
 		({ name }) => !(context.target.reservesTableNameColumns && name in tableNameColumns),
 	);
 }
@@ -1005,7 +735,7 @@ function findShardColumns(entry: TableEntry, distributed: readonly string[], con
 		.filter(([source]) => distributed.includes(source))
 		.flatMap(([, reader]) => context.mentionedNames.get(reader) ?? []);
 
-	return pickVirtualColumns(engineVirtualColumns.Distributed, entry, names);
+	return pickVirtualColumns(findVirtualColumnTypes('Distributed'), entry, names);
 }
 
 function findDistributedTables({ fullName }: TableEntry, { selection }: PlanContext): string[] {
@@ -1018,21 +748,6 @@ function findReaderNames({ fullName }: TableEntry, { selection, mentionedNames }
 	return selection.links
 		.filter((link) => link.source === fullName)
 		.flatMap((link) => mentionedNames.get(link.target) ?? []);
-}
-
-function pickVirtualColumns(
-	types: Readonly<Record<string, string>>,
-	entry: TableEntry,
-	mentionedNames: readonly ReadonlySet<string>[],
-): VirtualColumn[] {
-	const declared: Set<string> = new Set(entry.columns.map((column) => column.name));
-
-	return Object.entries(types)
-		.filter(([name]) => !declared.has(name) && mentionedNames.some((names) => names.has(name)))
-		.map(([name, type]) => ({
-			name,
-			definition: `${quoteIdentifier(name)} ${type} MATERIALIZED defaultValueOfTypeName(${quoteString(type)})`,
-		}));
 }
 
 function composeRefresh({ refresh }: RefreshableMaterializedViewEntry): string {

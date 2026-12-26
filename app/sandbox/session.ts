@@ -22,14 +22,8 @@ import {
 	type SandboxKind,
 	type SandboxName,
 } from './names';
-import {
-	findLoopingViews,
-	shardNumberColumn,
-	type SandboxPlan,
-	type SandboxStep,
-	type SandboxTarget,
-	type TriggerLink,
-} from './plan';
+import { findLoopingViews, type SandboxPlan, type SandboxStep, type SandboxTarget, type TriggerLink } from './plan';
+import { shardNumberColumn } from './virtualColumns';
 
 export type SandboxObject = {
 	name: string;
