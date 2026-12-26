@@ -1,4 +1,4 @@
-import { ChModel } from '../app/schema/ChModel';
+import { SchemaModel } from '../app/schema/SchemaModel';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 import { findLoopingViews, planSandbox, type SandboxPlan, type SandboxTarget } from '../app/sandbox/plan';
@@ -66,7 +66,7 @@ const plan = (objects: ChTable[], start: string, overrides: Partial<SandboxTarge
 		defaultKind: '',
 		defaultExpression: '',
 	}));
-	const model = new ChModel(objects, columns, true);
+	const model = new SchemaModel(objects, columns, true);
 	const selection = selectSandboxObjects(model);
 
 	return planSandbox(model, selection, selection.lineages.get(`d.${start}`) as string[], { ...target, ...overrides });

@@ -1,7 +1,7 @@
 import type { ChColumn } from '@/app/db/columns';
-import { formatSql } from '@/app/schema/ChFormat';
-import type { ColumnDiff, EdgeDiff, ObjectChange, ObjectDiff, SchemaDiff } from '@/app/schema/ChDiff';
-import type { EdgeType } from '@/app/schema/ChModel';
+import { formatSql } from '@/app/schema/format';
+import type { ColumnDiff, EdgeDiff, ObjectChange, ObjectDiff, SchemaDiff } from '@/app/schema/diff';
+import type { EdgeType } from '@/app/schema/SchemaModel';
 
 type DifferingStatus = 'added' | 'removed' | 'changed' | 'environment_only';
 

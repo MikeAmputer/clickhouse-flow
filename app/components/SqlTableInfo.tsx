@@ -1,7 +1,7 @@
 import React from 'react';
 import { TableCell, TableRow } from '@mui/material';
 import { styled } from '@mui/material/styles';
-import { HighlightedText } from './ChSearch';
+import { HighlightedText } from './SearchPanel';
 
 const backgroundColor = '#ebebeb';
 

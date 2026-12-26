@@ -6,8 +6,8 @@ import {
 	type RenamedSql,
 	type RenameOptions,
 } from '../app/sandbox/rewrite';
-import { readDefinition, type ChDefinition } from '../app/schema/ChDefinition';
-import { findMentionedNames, findQueryNames } from '../app/schema/ChNames';
+import { readDefinition, type ObjectDefinition } from '../app/schema/definition';
+import { findMentionedNames, findQueryNames } from '../app/schema/names';
 import { parseSelectQuery, quoteIdentifier, quoteString, type CreateStatement } from '../app/schema/parser';
 
 const optionsFor = (names: string[], columns: string[] = []): RenameOptions => ({
@@ -16,7 +16,7 @@ const optionsFor = (names: string[], columns: string[] = []): RenameOptions => (
 	columnNames: new Set(columns),
 });
 
-const define = (createCommand: string): ChDefinition => readDefinition({ database: 'shop', createCommand });
+const define = (createCommand: string): ObjectDefinition => readDefinition({ database: 'shop', createCommand });
 
 const rename = (sql: string, names: string[], columns: string[] = []): RenamedSql =>
 	renameTables({ sql, names: findQueryNames(parseSelectQuery(sql)!.value) }, optionsFor(names, columns));

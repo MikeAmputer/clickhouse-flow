@@ -7,7 +7,7 @@ import os from 'os';
 import path from 'path';
 import tls from 'tls';
 import { createClient as createChClient } from '@clickhouse/client';
-import { createClient, type ChConnectionSettings, type ChTlsSettings } from '../app/db';
+import { createClient, type ConnectionSettings, type TlsSettings } from '../app/db';
 
 jest.mock('@clickhouse/client', () => ({ ClickHouseClient: jest.fn(), createClient: jest.fn() }));
 
@@ -16,7 +16,7 @@ const cert: Buffer = Buffer.from('cert');
 const key: Buffer = Buffer.from('key');
 
 const directory: string = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-flow-tls-'));
-const tlsSettings: ChTlsSettings = {
+const tlsSettings: TlsSettings = {
 	certPath: path.join(directory, 'client.crt'),
 	keyPath: path.join(directory, 'client.key'),
 };
@@ -57,7 +57,7 @@ describe('createClient', () => {
 	});
 
 	test.each(['', undefined])('logs in as usual without tls settings when the password is %p', (password) => {
-		createClient({ url, username: 'flow', password } as ChConnectionSettings);
+		createClient({ url, username: 'flow', password } as ConnectionSettings);
 
 		expect(passedOptions()).toEqual({ url, database: 'system', username: 'flow', password });
 		expect(createSecureContext).not.toHaveBeenCalled();
@@ -81,7 +81,7 @@ describe('createClient', () => {
 	test.each(['', undefined])('logs in with the certificate when the password is %p', (password) => {
 		jest.spyOn(tls, 'getCACertificates').mockReturnValue(['first root', 'second root']);
 
-		createClient({ url, username: 'flow', password, tls: tlsSettings } as ChConnectionSettings);
+		createClient({ url, username: 'flow', password, tls: tlsSettings } as ConnectionSettings);
 
 		expect(passedOptions()).toEqual({
 			url,
@@ -93,7 +93,7 @@ describe('createClient', () => {
 	});
 
 	test.each(['certPath', 'keyPath'] as const)('reports a %s that cannot be read', (field) => {
-		const settings: ChTlsSettings = { ...tlsSettings, [field]: path.join(directory, 'missing') };
+		const settings: TlsSettings = { ...tlsSettings, [field]: path.join(directory, 'missing') };
 
 		expect(() => createClient({ url, username: 'flow', password: '', tls: settings })).toThrow(
 			expect.objectContaining({ code: 'CHF_TLS_FILE_UNREADABLE' }),

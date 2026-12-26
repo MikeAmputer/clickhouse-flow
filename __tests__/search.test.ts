@@ -1,9 +1,9 @@
 import { findMatches, sortByLineage, type NodePosition } from '@/app/utils/search';
 import type { Link } from '../app/utils/layerOrder';
-import type { ChColumnProps } from '@/app/components/ChColumn';
-import type { ChTableProps } from '@/app/components/ChTable';
+import type { ColumnProps } from '@/app/components/ColumnRow';
+import type { TableProps } from '@/app/components/TableCard';
 
-function makeTable(fullName: string, presentationName: string, columnNames: string[]): ChTableProps {
+function makeTable(fullName: string, presentationName: string, columnNames: string[]): TableProps {
 	return {
 		fullName,
 		presentationName,
@@ -30,7 +30,7 @@ function makeTable(fullName: string, presentationName: string, columnNames: stri
 	};
 }
 
-const tables: ChTableProps[] = [
+const tables: TableProps[] = [
 	makeTable('shop.orders', 'orders', ['id', 'customer_id', 'Total']),
 	makeTable('shop.customers', 'customers', ['id', 'email']),
 	makeTable('analytics.daily_orders_mv', 'analytics.daily_orders_mv', ['day', 'orders_count']),
@@ -85,14 +85,14 @@ describe('findMatches', () => {
 
 	test('matches the values of an Enum column and not the rest of its type', () => {
 		const [orders] = tables;
-		const status: ChColumnProps = {
+		const status: ColumnProps = {
 			...orders.columns[0],
 			position: 4,
 			name: 'state',
 			type: "Enum8('new' = 1, 'paid' = 2)",
 			enumValues: ["'new'", "'paid'"],
 		};
-		const table: ChTableProps = { ...orders, columns: [...orders.columns, status] };
+		const table: TableProps = { ...orders, columns: [...orders.columns, status] };
 
 		expect(findMatches([table], 'PAID')?.columns.get('shop.orders')).toEqual(new Set([4]));
 		expect(findMatches([table], 'enum8')?.columns.size).toBe(0);
@@ -100,7 +100,7 @@ describe('findMatches', () => {
 
 	test('matches the fields of a Nested column', () => {
 		const [orders] = tables;
-		const items: ChColumnProps = {
+		const items: ColumnProps = {
 			...orders.columns[0],
 			position: 4,
 			name: 'items',

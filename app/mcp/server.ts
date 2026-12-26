@@ -4,23 +4,17 @@ import { version } from '@/package.json';
 import { getDatabaseConfigs, type DatabaseConfig } from '@/app/config';
 import { createClient, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
-import {
-	loadAllTableStats,
-	loadServerTime,
-	loadTableStats,
-	type AllTableStats,
-	type ChTableStats,
-} from '@/app/db/stats';
+import { loadAllTableStats, loadServerTime, loadTableStats, type AllTableStats, type TableStats } from '@/app/db/stats';
 import { getTables, type ChTable } from '@/app/db/tables';
 import { getColumns, type ChColumn } from '@/app/db/columns';
 import { loadRemoteClusters } from '@/app/db/clusters';
-import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
-import { findColumnSpans, type ColumnSpan } from '@/app/schema/ChColumnList';
-import { parseEnumType } from '@/app/schema/ChEnum';
-import { isPartlyRead } from '@/app/schema/ChDefinition';
-import { formatSql } from '@/app/schema/ChFormat';
-import { listNestedFields, type NestedField } from '@/app/schema/ChNested';
-import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
+import { SchemaModel, type TableEntry, type UnresolvedReference } from '@/app/schema/SchemaModel';
+import { findColumnSpans, type ColumnSpan } from '@/app/schema/columnList';
+import { parseEnumType } from '@/app/schema/enumType';
+import { isPartlyRead } from '@/app/schema/definition';
+import { formatSql } from '@/app/schema/format';
+import { listNestedFields, type NestedField } from '@/app/schema/nestedType';
+import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/diff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type LineageEdgeType, type Walk } from './lineage';
 import { findCycles } from '@/app/utils/cycles';
@@ -212,7 +206,7 @@ async function readSide(client: ClickHouseClient, databases: string[]): Promise<
 }
 
 function toSchema({ databases, tables, columns }: SchemaSide): Schema {
-	const model = new ChModel(tables, columns, true, true);
+	const model = new SchemaModel(tables, columns, true, true);
 
 	return {
 		databases,
@@ -689,10 +683,10 @@ async function describeListedStats(
 	client: ClickHouseClient,
 	schema: Schema,
 	entry: TableEntry,
-	stats: Map<string, ChTableStats>,
+	stats: Map<string, TableStats>,
 ): Promise<Partial<ListedTable>> {
 	const storage: TableEntry | null = findStorage(schema, entry);
-	const size: ChTableStats | undefined = stats.get(sizeSource(schema, entry));
+	const size: TableStats | undefined = stats.get(sizeSource(schema, entry));
 	const refresh = stats.get(entry.fullName)?.refresh;
 
 	return {
@@ -712,7 +706,7 @@ async function describeListedStats(
 function sortBySize(
 	schema: Schema,
 	entries: TableEntry[],
-	stats: Map<string, ChTableStats>,
+	stats: Map<string, TableStats>,
 	sortBy: SortBy,
 ): TableEntry[] {
 	if (sortBy === 'name') {
@@ -720,7 +714,7 @@ function sortBySize(
 	}
 
 	const valueOf = (entry: TableEntry): number => {
-		const size: ChTableStats | undefined = stats.get(sizeSource(schema, entry));
+		const size: TableStats | undefined = stats.get(sizeSource(schema, entry));
 
 		return (sortBy === 'rows' ? size?.rows : size?.bytesOnDisk) ?? -1;
 	};
@@ -771,7 +765,7 @@ async function describeStorage(
 		return null;
 	}
 
-	const stats: ChTableStats | null = await loadTableStats(client, databases, storage.fullName);
+	const stats: TableStats | null = await loadTableStats(client, databases, storage.fullName);
 
 	if (!stats) {
 		return null;
@@ -787,7 +781,7 @@ async function getStats(connectionName: string, name: string): Promise<object> {
 		const schema: Schema = await readSchema(client, databases);
 		const entry: TableEntry = resolveTable(schema, name);
 		const refreshErrors: unknown[] = [];
-		const stats: ChTableStats | null = await loadTableStats(client, databases, entry.fullName, (error) => {
+		const stats: TableStats | null = await loadTableStats(client, databases, entry.fullName, (error) => {
 			console.error('MCP: failed to read system.view_refreshes:', error);
 			refreshErrors.push(error);
 		});

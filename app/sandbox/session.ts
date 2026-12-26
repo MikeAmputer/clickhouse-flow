@@ -3,7 +3,7 @@ import { Readable } from 'stream';
 import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
-import { readEngineSettings } from '@/app/schema/ChDefinition';
+import { readEngineSettings } from '@/app/schema/definition';
 import { quoteIdentifier } from '@/app/schema/parser';
 import { quoteTable, type QualifiedName } from './rewrite';
 import { composeTransferText, splitTransferText, transferFormat, type TransferLines } from './transfer';

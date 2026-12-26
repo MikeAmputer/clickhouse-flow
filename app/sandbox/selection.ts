@@ -1,4 +1,4 @@
-import { ChModel, type TableEntry } from '@/app/schema/ChModel';
+import { SchemaModel, type TableEntry } from '@/app/schema/SchemaModel';
 import type { LayerLink } from '@/app/utils/layerOrder';
 import { groupLineages, toLinks } from '@/app/utils/tableLayout';
 
@@ -18,7 +18,7 @@ const storingEngineRegex = /MergeTree$|^(?:Memory|Log|TinyLog|StripeLog|Null|Set
 const queueEngineRegex = /^(?:Kafka|RabbitMQ|NATS|FileLog|\w*Queue)$/;
 const viewRoles: ReadonlySet<SandboxRole> = new Set(['view', 'materialized-view', 'refreshable-view']);
 
-export function selectSandboxObjects(model: ChModel): SandboxSelection {
+export function selectSandboxObjects(model: SchemaModel): SandboxSelection {
 	const entries: Map<string, TableEntry> = new Map(
 		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
 	);

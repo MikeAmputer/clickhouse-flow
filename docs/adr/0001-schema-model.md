@@ -7,7 +7,7 @@ ch-flow needs facts that ClickHouse keeps only inside the text of `CREATE` state
 ## Decision
 
 1. We parse SQL in one place, `app/schema/parser/`. It is written in TypeScript and follows the C++ parser of ClickHouse.
-2. Each definition is parsed into one `ChDefinition`. All definitions together make one `ChModel`.
+2. Each definition is parsed into one `ObjectDefinition`. All definitions together make one `SchemaModel`.
 3. Features take facts from the model. They never search in the text of a definition.
 
 Other options:
@@ -22,22 +22,22 @@ Other options:
 
 ```mermaid
 flowchart LR
-    T[system.tables] --> M[ChModel]
+    T[system.tables] --> M[SchemaModel]
     C[system.columns] --> M
-    T -- create_table_query --> P[parser] --> D[ChDefinition] --> M
+    T -- create_table_query --> P[parser] --> D[ObjectDefinition] --> M
     M --> Canvas
     M --> Comparison
     M --> MCP
     M --> Sandbox
 ```
 
-1. **Two requests**, sent at the same time: `getTables` (`app/db/tables.ts`) and `getColumns` (`app/db/columns.ts`). They read only the configured databases and skip the tables of sandboxes.
-2. **Parse.** `readDefinition` in `ChDefinition.ts` parses `create_table_query` of each object. `ChNames.ts` finds every name that the statement uses.
-3. **Connect.** `ChReferences.ts` turns these names into full table names. `ChModel` creates an edge when it knows both tables. If one is missing, it adds an unresolved reference.
+1. **Two requests**, sent at the same time: `getTables` (`app/db/tables.ts`) and `getColumns` (`app/db/columns.ts`). They read only the configured databases and skip the tables of sandboxes. Their rows are `ChTable` and `ChColumn`: the prefix `Ch` means that the type is a row read directly from ClickHouse.
+2. **Parse.** `readDefinition` in `definition.ts` parses `create_table_query` of each object. `names.ts` finds every name that the statement uses.
+3. **Connect.** `references.ts` turns these names into full table names. `SchemaModel` creates an edge when it knows both tables. If one is missing, it adds an unresolved reference.
 
-### What is `ChDefinition`?
+### What is `ObjectDefinition`?
 
-The parser returns a syntax tree: it says how a statement is written. `ChDefinition` says what the statement means for ch-flow. It keeps the tree and adds ready answers, so that features do not have to search the tree.
+The parser returns a syntax tree: it says how a statement is written. `ObjectDefinition` says what the statement means for ch-flow. It keeps the tree and adds ready answers, so that features do not have to search the tree.
 
 For example, this statement:
 
@@ -48,11 +48,11 @@ CREATE TABLE shop.orders (...) ENGINE = Distributed('main', '', 'orders_local')
 | | Result |
 |---|---|
 | Syntax tree | A table with the engine `Distributed` and three string arguments |
-| `ChDefinition` | `distributed = { cluster: 'main', localTable: 'shop.orders_local' }` |
+| `ObjectDefinition` | `distributed = { cluster: 'main', localTable: 'shop.orders_local' }` |
 
-`ChDefinition` knows that the second argument is a database, and that an empty one means the database of the table itself. Its other fields work in the same way: the target of a `Buffer`, the source of a dictionary, the refresh schedule, the projections. The comment at the top of `ChDefinition.ts` lists all of them.
+`ObjectDefinition` knows that the second argument is a database, and that an empty one means the database of the table itself. Its other fields work in the same way: the target of a `Buffer`, the source of a dictionary, the refresh schedule, the projections. The comment at the top of `definition.ts` lists all of them.
 
-It describes one object and knows nothing about the others. `ChModel` connects them.
+It describes one object and knows nothing about the others. `SchemaModel` connects them.
 
 ### What the model contains
 
@@ -62,7 +62,7 @@ The model has three methods:
 
 | Method | Returns |
 |---|---|
-| `getTables(mapper)` | Every object: its row from `system.tables`, its columns and its `ChDefinition` |
+| `getTables(mapper)` | Every object: its row from `system.tables`, its columns and its `ObjectDefinition` |
 | `getEdges()` | `{ source, target, type }`, where the type is `data`, `join` or `distributed` |
 | `getUnresolvedReferences()` | Names that point to tables we did not load |
 
@@ -114,7 +114,7 @@ node --no-warnings dev/check-parser.mjs <path to a checkout of ClickHouse>
 | Feature | Starts in | What it does with the model |
 |---|---|---|
 | Canvas | `app/page.tsx` | `utils/tableProps.ts`, `columnProps.ts` and `engine.ts` prepare the text of a table. `utils/tableLayout.ts` places tables and edges |
-| Comparison | `app/utils/comparison.ts` | `ChDiff.ts` builds a model for each side and compares them. `ChCanonical.ts` first removes differences that do not matter, such as spaces, quotes and the database name |
+| Comparison | `app/utils/comparison.ts` | `diff.ts` builds a model for each side and compares them. `canonical.ts` first removes differences that do not matter, such as spaces, quotes and the database name |
 | MCP | `app/mcp/server.ts` | `lineage.ts` walks the edges. It adds `refresh` edges (`DEPENDS ON`) and lets `Distributed` edges go both ways |
 | Sandbox | `app/sandbox/actions.ts` | `selection.ts` chooses the objects, `plan.ts` writes the statements, `rewrite.ts` replaces names and engines, `session.ts` runs everything |
 
@@ -135,21 +135,21 @@ Display settings can hide `join` and `distributed` edges on the canvas and in th
 
 | Need | File in `app/schema/` |
 |---|---|
-| Show SQL in a readable form (`sql-formatter`) | `ChFormat.ts` |
+| Show SQL in a readable form (`sql-formatter`) | `format.ts` |
 | Replace parts of a statement by position | `edits.ts` |
-| Remove replication from an engine | `ChReplication.ts` |
-| Describe a refresh schedule | `ChRefresh.ts` |
-| Shorten long column types and list their fields or values | `ChNested.ts`, `ChEnum.ts` |
-| Find which column a piece of text belongs to | `ChColumnList.ts` |
+| Remove replication from an engine | `replication.ts` |
+| Describe a refresh schedule | `refresh.ts` |
+| Shorten long column types and list their fields or values | `nestedType.ts`, `enumType.ts` |
+| Find which column a piece of text belongs to | `columnList.ts` |
 
 ## Where to look
 
 | Task | Start here |
 |---|---|
 | ClickHouse syntax is not read | `app/schema/parser/` |
-| A new fact about an object | `ChDefinition.ts` |
-| An edge is missing or wrong | `ChNames.ts` (is the name found?), then `ChReferences.ts` (which table is it?), then `ChModel.ts` |
-| The comparison shows a false difference | `ChCanonical.ts` |
+| A new fact about an object | `definition.ts` |
+| An edge is missing or wrong | `names.ts` (is the name found?), then `references.ts` (which table is it?), then `SchemaModel.ts` |
+| The comparison shows a false difference | `canonical.ts` |
 | A table or an edge is in a bad place | `app/utils/tableLayout.ts`, `layerOrder.ts`, `layerPositions.ts` |
 | A sandbox statement is wrong | `app/sandbox/plan.ts`, `rewrite.ts` |
 | A new field in an MCP answer | `app/mcp/server.ts` |

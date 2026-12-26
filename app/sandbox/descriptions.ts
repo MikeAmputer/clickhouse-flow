@@ -1,6 +1,6 @@
-import type { ChDefinition, DictionaryLifetime, SourceParameter } from '@/app/schema/ChDefinition';
-import type { ChModel, TableEntry } from '@/app/schema/ChModel';
-import { findBaseEngine } from '@/app/schema/ChReplication';
+import type { ObjectDefinition, DictionaryLifetime, SourceParameter } from '@/app/schema/definition';
+import type { SchemaModel, TableEntry } from '@/app/schema/SchemaModel';
+import { findBaseEngine } from '@/app/schema/replication';
 import {
 	storageSettings,
 	type ColumnListElement,
@@ -145,7 +145,7 @@ export function describeReplacedForDeletes({ table: { engine }, definition }: Ta
 }
 
 export function describeCopy({ table, definition }: TableEntry): string {
-	const { statement, storage }: ChDefinition = definition;
+	const { statement, storage }: ObjectDefinition = definition;
 	const expires: boolean =
 		(storage?.clauses ?? []).some(({ keyword }) => keyword === 'TTL') ||
 		(statement?.columns?.items ?? []).some(
@@ -180,7 +180,7 @@ export function describeDictionary({ definition }: TableEntry, source: Dictionar
 	return `${loading} ${describeDictionaryUpdates(definition)}`;
 }
 
-function describeDictionaryUpdates({ loading }: ChDefinition): string {
+function describeDictionaryUpdates({ loading }: ObjectDefinition): string {
 	const layout: string = loading?.layout ?? '';
 
 	if (layout.endsWith('DIRECT')) {
@@ -212,7 +212,7 @@ function describeLifetime(lifetime: DictionaryLifetime | null): string {
 		: `reloads every ${lifetime.min}–${lifetime.max} s`;
 }
 
-export function describeMissingTarget(view: string, targetName: string | null, model: ChModel): string {
+export function describeMissingTarget(view: string, targetName: string | null, model: SchemaModel): string {
 	if (targetName !== null) {
 		return `It writes to ${targetName}, which is not part of the sandbox, so it is not created here.`;
 	}

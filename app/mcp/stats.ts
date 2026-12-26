@@ -7,18 +7,18 @@
  * from the text. <ERROR_NAME> is looked up in ClickHouse by that number.
  */
 import type { ClickHouseClient } from '@/app/db';
-import { loadErrorName, type ChRefreshStats, type ChTableStats } from '@/app/db/stats';
+import { loadErrorName, type RefreshStats, type TableStats } from '@/app/db/stats';
 
 export type RefreshError = {
 	code: number | null;
 	name: string | null;
 };
 
-export type DescribedRefresh = Omit<ChRefreshStats, 'exception'> & {
+export type DescribedRefresh = Omit<RefreshStats, 'exception'> & {
 	error: RefreshError | null;
 };
 
-export type DescribedStats = Omit<ChTableStats, 'refresh'> & {
+export type DescribedStats = Omit<TableStats, 'refresh'> & {
 	refresh?: DescribedRefresh;
 };
 
@@ -53,7 +53,7 @@ export async function describeRefreshError(
 
 export async function describeStats(
 	client: ClickHouseClient,
-	{ refresh, ...stats }: ChTableStats,
+	{ refresh, ...stats }: TableStats,
 ): Promise<DescribedStats> {
 	if (!refresh) {
 		return stats;

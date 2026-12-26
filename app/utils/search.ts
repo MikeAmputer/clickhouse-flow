@@ -1,5 +1,5 @@
-import type { ChColumnProps } from '@/app/components/ChColumn';
-import type { ChTableProps } from '@/app/components/ChTable';
+import type { ColumnProps } from '@/app/components/ColumnRow';
+import type { TableProps } from '@/app/components/TableCard';
 import type { Link } from './layerOrder';
 
 export type SearchMatches = {
@@ -16,7 +16,7 @@ export function normalizeQuery(query: string): string {
 	return query.trim().toLowerCase();
 }
 
-export function columnMatches(column: ChColumnProps, needle: string): boolean {
+export function columnMatches(column: ColumnProps, needle: string): boolean {
 	return (
 		column.name.toLowerCase().includes(needle) ||
 		enumValueMatches(column, needle) ||
@@ -24,11 +24,11 @@ export function columnMatches(column: ChColumnProps, needle: string): boolean {
 	);
 }
 
-export function enumValueMatches(column: ChColumnProps, needle: string): boolean {
+export function enumValueMatches(column: ColumnProps, needle: string): boolean {
 	return column.enumValues?.some((value) => value.toLowerCase().includes(needle)) ?? false;
 }
 
-export function findMatches(tables: ChTableProps[], query: string): SearchMatches | null {
+export function findMatches(tables: TableProps[], query: string): SearchMatches | null {
 	const needle: string = normalizeQuery(query);
 
 	if (needle === '') {

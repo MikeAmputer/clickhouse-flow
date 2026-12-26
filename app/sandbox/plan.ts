@@ -1,10 +1,10 @@
-import type { ChConnectionSettings } from '@/app/db';
+import type { ConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
-import type { ChModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/ChModel';
-import type { ChDefinition, SourceParameter } from '@/app/schema/ChDefinition';
-import { findMentionedNames } from '@/app/schema/ChNames';
+import type { SchemaModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/SchemaModel';
+import type { ObjectDefinition, SourceParameter } from '@/app/schema/definition';
+import { findMentionedNames } from '@/app/schema/names';
 import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
-import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/ChReferences';
+import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
 import {
 	composeColumnList,
 	composeLocalEngine,
@@ -49,7 +49,7 @@ import { findDownstream, findViewTarget, isViewRole, type SandboxRole, type Sand
 export type SandboxTarget = {
 	id: string;
 	database: string;
-	connectionSettings: ChConnectionSettings;
+	connectionSettings: ConnectionSettings;
 	supportsRowIds: boolean;
 	supportsProjectionDeletes: boolean;
 	replaceLogTables: boolean;
@@ -77,7 +77,7 @@ export type SandboxPlan = {
 export type TriggerLink = [table: string, view: string];
 
 type PlanContext = {
-	model: ChModel;
+	model: SchemaModel;
 	target: SandboxTarget;
 	selection: SandboxSelection;
 	renames: ReadonlyMap<string, QualifiedName>;
@@ -145,7 +145,7 @@ const instantBufferLimits = '1, 0, 0, 0, 0, 0, 0';
 const systemDatabaseRegex = /^(?:system|information_schema)\./i;
 
 export function planSandbox(
-	model: ChModel,
+	model: SchemaModel,
 	selection: SandboxSelection,
 	lineage: readonly string[],
 	target: SandboxTarget,
@@ -349,7 +349,7 @@ function findUsage(name: string, { links, roles }: SandboxSelection): StandInUsa
 	};
 }
 
-function describeRedirect(name: string, local: TableEntry, model: ChModel, context: PlanContext): void {
+function describeRedirect(name: string, local: TableEntry, model: SchemaModel, context: PlanContext): void {
 	const { plan, selection } = context;
 	const isTriggered: boolean = model.getEdges().some(({ source, target: view }) => {
 		const target: string | null = source === name ? findViewTarget(selection, view) : null;
@@ -457,7 +457,7 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 }
 
 function findDictionarySourceCopy({ definition }: TableEntry, context: PlanContext): DictionarySource {
-	const { loading, dictionarySource: sourceTable }: ChDefinition = definition;
+	const { loading, dictionarySource: sourceTable }: ObjectDefinition = definition;
 	const type: string | null = loading?.sourceType ?? null;
 	const parameters: SourceParameter[] = loading?.parameters ?? [];
 	const find = (name: string): SourceParameter | undefined => parameters.find((parameter) => parameter.name === name);
@@ -682,7 +682,7 @@ function composeEngine(entry: TableEntry, context: PlanContext): LocalEngine {
 	return isKept ? compose({}) : composeStandInEngine(context);
 }
 
-function composeDeleteSettings({ projections }: ChDefinition, target: SandboxTarget): Record<string, string> {
+function composeDeleteSettings({ projections }: ObjectDefinition, target: SandboxTarget): Record<string, string> {
 	const hasProjections: boolean = projections.length > 0;
 
 	if (!target.supportsRowIds || (hasProjections && !target.supportsProjectionDeletes)) {

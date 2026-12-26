@@ -1,7 +1,7 @@
-import type { ChRefreshStats, ChTableStats } from '../app/db/stats';
+import type { RefreshStats, TableStats } from '../app/db/stats';
 import { formatBytes, formatDuration, formatTableStats, type StatLine } from '../app/utils/tableStats';
 
-const empty: ChTableStats = {
+const empty: TableStats = {
 	rows: null,
 	bytesOnDisk: null,
 	uncompressedBytes: null,
@@ -37,7 +37,7 @@ describe('formatDuration', () => {
 });
 
 describe('formatTableStats of a refreshable view', () => {
-	const refresh: ChRefreshStats = {
+	const refresh: RefreshStats = {
 		status: 'Scheduled',
 		lastSuccess: '2026-01-02 03:04:05',
 		durationMs: 32,

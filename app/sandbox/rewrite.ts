@@ -18,9 +18,9 @@
  * `composeLocalEngine` takes the engine of a table and drops its replication, TTL and storage settings.
  */
 import type { ChTable } from '@/app/db/tables';
-import type { ChDefinition } from '@/app/schema/ChDefinition';
-import type { NameUse } from '@/app/schema/ChNames';
-import { findBaseEngine, removeReplicaArguments } from '@/app/schema/ChReplication';
+import type { ObjectDefinition } from '@/app/schema/definition';
+import type { NameUse } from '@/app/schema/names';
+import { findBaseEngine, removeReplicaArguments } from '@/app/schema/replication';
 import { applyEdits, replaceRange, type Edit } from '@/app/schema/edits';
 import {
 	quoteIdentifier,
@@ -127,7 +127,7 @@ export function renameTables(
 
 export function composeColumnList(
 	createCommand: string,
-	{ statement, names }: Pick<ChDefinition, 'statement' | 'names'>,
+	{ statement, names }: Pick<ObjectDefinition, 'statement' | 'names'>,
 	options: RenameOptions,
 	findProblem: FindProblem,
 ): RenamedColumnList | null {
@@ -173,7 +173,7 @@ export function composeColumnList(
 
 export function composeLocalEngine(
 	{ engine: engineName, createCommand }: Pick<ChTable, 'engine' | 'createCommand'>,
-	{ storage, names }: Pick<ChDefinition, 'storage' | 'names'>,
+	{ storage, names }: Pick<ObjectDefinition, 'storage' | 'names'>,
 	options: RenameOptions,
 	addedSettings: Readonly<Record<string, string>>,
 ): LocalEngine {

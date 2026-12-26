@@ -16,7 +16,7 @@ import { createClient } from '../app/db';
 import { getTables, type ChTable } from '../app/db/tables';
 import { getColumns, type ChColumn } from '../app/db/columns';
 import { loadRemoteClusters } from '../app/db/clusters';
-import { loadAllTableStats, loadErrorName, loadServerTime, loadTableStats, type ChTableStats } from '../app/db/stats';
+import { loadAllTableStats, loadErrorName, loadServerTime, loadTableStats, type TableStats } from '../app/db/stats';
 import { describeRefreshError } from '../app/mcp/stats';
 
 jest.mock('sql-formatter', () => ({ format: jest.fn(jest.requireActual('sql-formatter').format) }));
@@ -1170,7 +1170,7 @@ describe('list_tables', () => {
 });
 
 describe('list_tables with stats', () => {
-	const size = (rows: number | null, bytesOnDisk: number | null): ChTableStats => ({
+	const size = (rows: number | null, bytesOnDisk: number | null): TableStats => ({
 		rows,
 		bytesOnDisk,
 		uncompressedBytes: null,
@@ -1320,7 +1320,7 @@ describe('list_tables with stats', () => {
 });
 
 describe('get_table_stats', () => {
-	const stats: ChTableStats = {
+	const stats: TableStats = {
 		rows: 42,
 		bytesOnDisk: 1000,
 		uncompressedBytes: 4000,

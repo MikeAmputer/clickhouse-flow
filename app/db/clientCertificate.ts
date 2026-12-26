@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { createSecureContext } from 'tls';
 
-export type ChTlsSettings = {
+export type TlsSettings = {
 	certPath: string;
 	keyPath: string;
 };
@@ -30,7 +30,7 @@ const readTlsFile = (path: string): Buffer => {
 	}
 };
 
-export const loadClientCertificate = ({ certPath, keyPath }: ChTlsSettings): ClientCertificate => {
+export const loadClientCertificate = ({ certPath, keyPath }: TlsSettings): ClientCertificate => {
 	const cert = readTlsFile(certPath);
 	const key = readTlsFile(keyPath);
 

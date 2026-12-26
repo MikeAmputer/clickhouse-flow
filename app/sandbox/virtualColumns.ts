@@ -1,4 +1,4 @@
-import type { TableEntry } from '@/app/schema/ChModel';
+import type { TableEntry } from '@/app/schema/SchemaModel';
 import { quoteIdentifier, quoteString } from '@/app/schema/parser';
 
 export type VirtualColumn = {

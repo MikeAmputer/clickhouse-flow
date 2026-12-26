@@ -1,5 +1,5 @@
 import type { EngineArgumentsStyle } from '@/app/config';
-import type { TableEntry } from '@/app/schema/ChModel';
+import type { TableEntry } from '@/app/schema/SchemaModel';
 import { textOf, tokenize, type FunctionCall } from '@/app/schema/parser';
 
 const enginesWithHiddenArgumentsRegex = /^(?:Replicated\w*|URL|File|S3)$/;

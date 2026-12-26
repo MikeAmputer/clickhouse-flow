@@ -9,7 +9,7 @@
  * Inside them numbers, true, false and NULL are bare. Everything else is quoted, with \' and '' escapes.
  */
 
-import { parseEnumType } from '@/app/schema/ChEnum';
+import { parseEnumType } from '@/app/schema/enumType';
 import { quoteString, unquote } from '@/app/schema/parser';
 import { parseTupleField, parseType, type ParsedType } from './columnTypes';
 import { isWrittenBare } from './cellText';

@@ -1,4 +1,4 @@
-import { canonicalText } from '@/app/schema/ChCanonical';
+import { canonicalText } from '@/app/schema/canonical';
 
 export type DiffSegment = {
 	text: string;

@@ -1,4 +1,4 @@
-import type { ChModel, EdgeType, TableEdge, TableEntry } from '@/app/schema/ChModel';
+import type { SchemaModel, EdgeType, TableEdge, TableEntry } from '@/app/schema/SchemaModel';
 
 export type LineageEdgeType = EdgeType | 'refresh';
 
@@ -22,7 +22,7 @@ export type Walk = {
 	waitedOn: Set<string>;
 };
 
-export function getEdges(model: ChModel): Edge[] {
+export function getEdges(model: SchemaModel): Edge[] {
 	const tableEdges: TableEdge[] = model.getEdges();
 	const edges: Map<string, Edge> = new Map();
 	const entries: Map<string, TableEntry> = new Map(

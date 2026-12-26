@@ -1,5 +1,5 @@
 import { sandboxPrefix } from '@/app/sandbox/names';
-import { withPlainEngineName, type ChProjection } from '@/app/schema/ChDefinition';
+import { withPlainEngineName, type Projection } from '@/app/schema/definition';
 import { ClickHouseClient, executeQuery } from '.';
 
 export type ChTable = {
@@ -16,7 +16,7 @@ export type ChTable = {
 	sortingKey: string;
 	primaryKey: string;
 	samplingKey: string;
-	projections?: ChProjection[];
+	projections?: Projection[];
 };
 
 export const getTables = async (client: ClickHouseClient, databases: string[]): Promise<ChTable[]> => {

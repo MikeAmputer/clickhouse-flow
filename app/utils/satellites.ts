@@ -1,4 +1,4 @@
-import type { TableEdge } from '@/app/schema/ChModel';
+import type { TableEdge } from '@/app/schema/SchemaModel';
 
 export type SatelliteCandidate = {
 	id: string;

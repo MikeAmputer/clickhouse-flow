@@ -2,7 +2,7 @@ import * as engines from '@/app/utils/engine';
 import type { EngineRepresentation } from '@/app/utils/engine';
 import type { EngineArgumentsStyle } from '@/app/config';
 import type { ChTable } from '@/app/db/tables';
-import { readDefinition } from '@/app/schema/ChDefinition';
+import { readDefinition } from '@/app/schema/definition';
 
 const { stripOuterParentheses } = engines;
 

@@ -1,6 +1,6 @@
 import { buildComparisonFlow, type ComparisonFlow } from '../app/utils/comparison';
 import type { ComparisonSideInfo } from '../app/actions';
-import type { ChTableProps } from '../app/components/ChTable';
+import type { TableProps } from '../app/components/TableCard';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 import type { StylingConfig } from '../app/config';
@@ -74,10 +74,10 @@ const build = (base: ComparisonSideInfo, target: ComparisonSideInfo): Comparison
 	return result.flow;
 };
 
-const tableOf = (flow: ComparisonFlow, name: string): ChTableProps =>
-	flow.tableNodes.find((node) => node.table.fullName === name)?.table as ChTableProps;
+const tableOf = (flow: ComparisonFlow, name: string): TableProps =>
+	flow.tableNodes.find((node) => node.table.fullName === name)?.table as TableProps;
 
-const compareTable = (base: Partial<ChTable>, target: Partial<ChTable>): ChTableProps =>
+const compareTable = (base: Partial<ChTable>, target: Partial<ChTable>): TableProps =>
 	tableOf(build(side('prod', [makeTable('prod', 't', base)]), side('dev', [makeTable('dev', 't', target)])), 't');
 
 describe('buildComparisonFlow', () => {
@@ -226,7 +226,7 @@ describe('changed rows', () => {
 });
 
 describe('columns', () => {
-	const compareColumns = (base: ChColumn[], target: ChColumn[]): ChTableProps =>
+	const compareColumns = (base: ChColumn[], target: ChColumn[]): TableProps =>
 		tableOf(build(side('prod', [makeTable('prod', 't')], base), side('dev', [makeTable('dev', 't')], target)), 't');
 
 	test('lists added, removed and retyped columns in one table', () => {

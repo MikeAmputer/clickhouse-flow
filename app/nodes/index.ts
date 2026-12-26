@@ -1,17 +1,17 @@
 import type { BuiltInNode, EdgeTypes, NodeTypes } from '@xyflow/react';
-import ChTableNode, { type ChTableNode as ChTableNodeType } from '../components/ChTableNode';
-import ChStatsNode, { type ChStatsNode as ChStatsNodeType } from '../components/ChStatsNode';
-import ChStatsEdge from '../components/ChStatsEdge';
-import ChTableEdge from '../components/edges/ChTableEdge';
+import TableNode, { type TableNode as TableNodeType } from '../components/TableNode';
+import StatsNode, { type StatsNode as StatsNodeType } from '../components/StatsNode';
+import StatsEdge from '../components/StatsEdge';
+import FlowTableEdge from '../components/edges/FlowTableEdge';
 
 export const nodeTypes = {
-	'ch-table': ChTableNode,
-	'ch-stats': ChStatsNode,
+	'ch-table': TableNode,
+	'ch-stats': StatsNode,
 } satisfies NodeTypes;
 
 export const edgeTypes = {
-	'ch-table': ChTableEdge,
-	'ch-stats': ChStatsEdge,
+	'ch-table': FlowTableEdge,
+	'ch-stats': StatsEdge,
 } satisfies EdgeTypes;
 
-export type CustomNodeType = BuiltInNode | ChTableNodeType | ChStatsNodeType;
+export type CustomNodeType = BuiltInNode | TableNodeType | StatsNodeType;

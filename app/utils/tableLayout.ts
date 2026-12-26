@@ -1,4 +1,4 @@
-import type { TableEdge } from '@/app/schema/ChModel';
+import type { TableEdge } from '@/app/schema/SchemaModel';
 import { arrangeLayers, findReturningLinks, type LayeredLineage, type LayerLink, type Link } from './layerOrder';
 import { placeLayers } from './layerPositions';
 import type { NodePosition } from './search';

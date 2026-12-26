@@ -14,9 +14,9 @@ import { createClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
-import { ChTableStats, loadTableStats } from '@/app/db/stats';
-import { formatSql } from '@/app/schema/ChFormat';
-import { readDefinition, type ChProjection } from '@/app/schema/ChDefinition';
+import { TableStats, loadTableStats } from '@/app/db/stats';
+import { formatSql } from '@/app/schema/format';
+import { readDefinition, type Projection } from '@/app/schema/definition';
 
 export async function getAvailableDatabases(): Promise<string[]> {
 	return getConfig().databaseConfigs.map((c) => c.name);
@@ -62,7 +62,7 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 }
 
 function withProjections(table: ChTable): ChTable {
-	const projections: ChProjection[] = readDefinition(table).projections.map((projection) => ({
+	const projections: Projection[] = readDefinition(table).projections.map((projection) => ({
 		...projection,
 		query: formatSql(projection.query),
 	}));
@@ -128,7 +128,7 @@ async function loadComparisonSide(configName: string): Promise<ComparisonSideRes
 	}
 }
 
-export type TableStatsResult = { ok: true; stats: ChTableStats | null } | { ok: false; error: string };
+export type TableStatsResult = { ok: true; stats: TableStats | null } | { ok: false; error: string };
 
 export async function getTableStats(configName: string, fullName: string): Promise<TableStatsResult> {
 	try {
