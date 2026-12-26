@@ -32,7 +32,7 @@ flowchart LR
 ```
 
 1. **Two requests**, sent at the same time: `getTables` (`app/db/tables.ts`) and `getColumns` (`app/db/columns.ts`). They read only the configured databases and skip the tables of sandboxes. Their rows are `ChTable` and `ChColumn`: the prefix `Ch` means that the type is a row read directly from ClickHouse.
-2. **Parse.** `readDefinition` in `definition.ts` parses `create_table_query` of each object. `names.ts` finds every name that the statement uses.
+2. **Parse.** `readDefinition` in `definition.ts` parses `create_table_query` of each object. `names.ts` finds every name that the statement uses. `tableArguments.ts` lists the functions and engines that get a table in their arguments, such as `remote`, `dictGet` or `Distributed`, and reads it in every form that ClickHouse accepts.
 3. **Connect.** `references.ts` turns these names into full table names. `SchemaModel` creates an edge when it knows both tables. If one is missing, it adds an unresolved reference.
 
 ### What is `ObjectDefinition`?
@@ -102,6 +102,8 @@ We differ from ClickHouse on purpose in three ways:
 - **Positions.** Nodes have `start` and `end` in the source text, so we can replace one part and keep the rest exactly as it was.
 - **Errors.** The first pass is strict. If it fails, a second pass skips what it cannot read and lists it in `unreadable`. The definition then has `isPartial = true`.
 - **No validation.** The server has already accepted the statement, so we do not check it, and we accept clauses in any order.
+
+To support a new function or engine that takes a table, add it to the list in `app/schema/tableArguments.ts`. The list follows `src/Databases/DDLDependencyVisitor.cpp`, and its tests take their cases from it.
 
 To support new syntax: find it in the C++ source, change the matching file, add a case to `__tests__/parser.test.ts`, then compare with a real server:
 
