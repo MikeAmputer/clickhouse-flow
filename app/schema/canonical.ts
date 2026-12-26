@@ -35,6 +35,7 @@ import {
 	type Name,
 	type Setting,
 	type SourceRange,
+	type TableName,
 	type Token,
 } from './parser';
 
@@ -128,7 +129,7 @@ export function canonicalizeDefinition(
 	const edits: Edit[] = [
 		...nameEdits,
 		...(options.maskEnvironment ? findMasks(statement) : []),
-		...(options.ignoreReplication ? findReplicationEdits(storage?.engine ?? null) : []),
+		...(options.ignoreReplication ? findEngines(statement).flatMap(findReplicationEdits) : []),
 	];
 	const renderEdited: RenderRange = createRenderer(tokens, edits);
 	const renderRange = (range: SourceRange | null | undefined): string => (range ? renderEdited(range) : '');
@@ -208,18 +209,27 @@ function findNameEdits(
 	sql: string,
 	context: Context,
 ): Edit[] {
-	const { name, target, asTable, refresh, storage, dictionary } = statement;
+	const { name, target, asTable, refresh, timeSeriesTargets, dictionary } = statement;
+	const tables: (TableName | null)[] = [
+		name,
+		target,
+		asTable,
+		...(refresh?.dependencies ?? []),
+		...timeSeriesTargets.map(({ table }) => table),
+	];
 
 	return [
-		...[name, target, asTable, ...(refresh?.dependencies ?? [])].flatMap((table) =>
-			table ? editTableName(table.database, table.table, context) : [],
-		),
+		...tables.flatMap((table) => (table ? editTableName(table.database, table.table, context) : [])),
 		...editNames(names, context),
-		...editEnginePath(storage?.engine ?? null, context),
+		...findEngines(statement).flatMap((engine) => editEnginePath(engine, context)),
 		...(loading?.sourceType === 'CLICKHOUSE' && dictionary?.source?.arguments
 			? editSource(dictionary.source.arguments, loading, sql, context)
 			: []),
 	];
+}
+
+function findEngines({ storage, timeSeriesTargets }: CreateStatement): FunctionCall[] {
+	return [storage, ...timeSeriesTargets.map((target) => target.storage)].flatMap((part) => part?.engine ?? []);
 }
 
 function editNames(names: readonly NameUse[], context: Context): Edit[] {
@@ -291,14 +301,14 @@ function editTableArgument(argument: TableArgument, context: Context): Edit[] {
 	return [replaceRange(argument, quote(`${placeholders.database}.${table}`))];
 }
 
-function editEnginePath(engine: FunctionCall | null, context: Context): Edit[] {
-	const [first, second] = engine?.arguments ?? [];
+function editEnginePath(engine: FunctionCall, context: Context): Edit[] {
+	const [first, second] = engine.arguments ?? [];
 
-	if (engine?.name === 'File') {
+	if (engine.name === 'File') {
 		return editPath(second, context);
 	}
 
-	return engine && findBaseEngine(engine.name) ? editPath(first, context) : [];
+	return findBaseEngine(engine.name) ? editPath(first, context) : [];
 }
 
 function editPath(argument: Expression | undefined, { options, placeholders }: Context): Edit[] {
@@ -412,10 +422,10 @@ function maskRange(range: SourceRange | undefined): Edit[] {
 	return range ? [replaceRange(range, mask)] : [];
 }
 
-function findReplicationEdits(engine: FunctionCall | null): Edit[] {
-	const baseEngine: string | null = engine && findBaseEngine(engine.name);
+function findReplicationEdits(engine: FunctionCall): Edit[] {
+	const baseEngine: string | null = findBaseEngine(engine.name);
 
-	if (!engine || baseEngine === null) {
+	if (baseEngine === null) {
 		return [];
 	}
 

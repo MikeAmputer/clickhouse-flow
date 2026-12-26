@@ -198,6 +198,21 @@ describe('database name', () => {
 		expectDifferent('SELECT id FROM prod.orders', 'SELECT id FROM prod.orders');
 	});
 
+	test.each([
+		'DATA prod.d TAGS prod.t METRICS prod.m',
+		'SAMPLES prod.d RECENT SAMPLES prod.r TAGS prod.t TIME RANGES prod.i METRIC FAMILIES prod.m',
+		"SAMPLES INNER ENGINE = ReplicatedMergeTree('/tables/prod/d', '{replica}') ORDER BY id TAGS prod.t",
+	])('is ignored in the targets of TimeSeries: %s', (targets) => {
+		const sql: string = `ENGINE = TimeSeries SETTINGS a = 1 ${targets}`;
+
+		expectEqual(sql, sql.replaceAll('prod', 'dev'));
+	});
+
+	test('another target of TimeSeries is a difference', () => {
+		expectDifferent('ENGINE = TimeSeries SAMPLES prod.d TAGS prod.t', 'ENGINE = TimeSeries SAMPLES dev.d TAGS dev.t2');
+		expectDifferent('ENGINE = TimeSeries SAMPLES shared.d', 'ENGINE = TimeSeries SAMPLES staging.d');
+	});
+
 	test('references to different third databases are a difference', () => {
 		expectDifferent('SELECT id FROM shared.orders', 'SELECT id FROM staging.orders');
 	});
@@ -385,6 +400,11 @@ describe('replication', () => {
 			"ENGINE = SharedSummingMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}') ORDER BY id",
 			'ENGINE = SummingMergeTree ORDER BY id',
 		],
+		[
+			'inner engine of TimeSeries',
+			"ENGINE = TimeSeries SAMPLES INNER ENGINE = ReplicatedMergeTree('/t', '{replica}') ORDER BY id TAGS prod.t",
+			'ENGINE = TimeSeries SAMPLES INNER ENGINE = MergeTree ORDER BY id TAGS dev.t',
+		],
 	])('is ignored for an %s', (_, prod, dev) => {
 		expect(normalizeDdl(dev, unreplicated('dev'))).toBe(normalizeDdl(prod, unreplicated('prod')));
 		expectDifferent(prod, dev);
@@ -431,6 +451,11 @@ describe('withoutDatabaseNames', () => {
 			'keeps environment values',
 			"Kafka('kafka-prod:9092', 'clicks', 'ch-prod', 'JSONEachRow')",
 			"Kafka('kafka-prod:9092', 'clicks', 'ch-prod', 'JSONEachRow')",
+		],
+		[
+			'replaces the database in the targets of TimeSeries',
+			"ENGINE = TimeSeries SAMPLES prod.d TAGS INNER ENGINE = ReplicatedMergeTree('/t/prod/a', '{replica}')",
+			"ENGINE = TimeSeries SAMPLES d TAGS INNER ENGINE = ReplicatedMergeTree('/t/{db}/a', '{replica}')",
 		],
 		['drops a qualifier before all columns', 'SELECT prod.t.* FROM prod.t', 'SELECT t.* FROM t'],
 		['drops a qualifier before all tuple fields', 'SELECT prod.t.point.* FROM prod.t', 'SELECT t.point.* FROM t'],

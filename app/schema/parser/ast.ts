@@ -301,6 +301,11 @@ export type Security = {
 	mode: (SourceRange & { name: 'DEFINER' | 'INVOKER' | 'NONE' }) | null;
 };
 
+export type TimeSeriesTarget = {
+	table: TableName | null;
+	storage: Storage | null;
+};
+
 export type CreateStatement = SourceRange & {
 	kind: StatementKind;
 	security: Security;
@@ -309,6 +314,7 @@ export type CreateStatement = SourceRange & {
 	target: TableName | null;
 	columns: ItemList | null;
 	storage: Storage | null;
+	timeSeriesTargets: TimeSeriesTarget[];
 	dictionary: DictionaryDefinition | null;
 	asTable: TableName | null;
 	asFunction: FunctionCall | null;

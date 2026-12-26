@@ -14,6 +14,7 @@
  *              CONSTRAINT name CHECK | ASSUME expression
  *              PROJECTION name (query) [WITH SETTINGS (...)] | PROJECTION name INDEX list TYPE type
  *   storage    ENGINE = name[(...)] [PARTITION BY] [PRIMARY KEY] [ORDER BY] [UNIQUE KEY] [SAMPLE BY] [TTL] [SETTINGS]
+ *              After ENGINE = TimeSeries: SAMPLES | TAGS | METRICS | ... table, or SAMPLES INNER ENGINE = name ...
  *   REFRESH    AFTER | EVERY interval [OFFSET interval] [RANDOMIZE FOR interval] [DEPENDS ON table, ...]
  *              [SETTINGS ...] [APPEND [INCREMENTAL]]
  *   source     SOURCE(name(key value key value key (key value) ...)), without commas
@@ -87,7 +88,7 @@ const modifierKeywords = [
 const modifierStarts: readonly string[] = [...modifierKeywords, 'NULL', 'NOT NULL'];
 const attributeFlags: readonly string[] = ['HIERARCHICAL', 'BIDIRECTIONAL', 'INJECTIVE', 'IS_OBJECT_ID'];
 const itemKeywords: readonly string[] = ['INDEX', 'CONSTRAINT', 'PROJECTION', 'PRIMARY KEY', 'FOREIGN KEY', 'CODEC'];
-const innerTargetKeywords: readonly string[] = [
+const timeSeriesTargetKeywords: readonly string[] = [
 	'SAMPLES',
 	'DATA',
 	'RECENT SAMPLES',
@@ -112,6 +113,7 @@ export function parseCreateStatement(cursor: Cursor): CreateStatement {
 		target: null,
 		columns: null,
 		storage: null,
+		timeSeriesTargets: [],
 		dictionary: kind === 'dictionary' ? createDictionary() : null,
 		asTable: null,
 		asFunction: null,
@@ -242,7 +244,7 @@ function parseStatementPart(cursor: Cursor, statement: CreateStatement): boolean
 		return parseStatementSource(cursor, statement);
 	}
 
-	return parseInnerTarget(cursor, statement) || parseStatementStorage(cursor, statement);
+	return parseTimeSeriesTarget(cursor, statement) || parseStatementStorage(cursor, statement);
 }
 
 function parseStatementStorage(cursor: Cursor, statement: CreateStatement): boolean {
@@ -280,8 +282,8 @@ function parseStatementSource(cursor: Cursor, statement: CreateStatement): boole
 	return true;
 }
 
-function parseInnerTarget(cursor: Cursor, statement: CreateStatement): boolean {
-	if (statement.storage?.engine?.name !== 'TimeSeries' || !cursor.takeAnyKeyword(innerTargetKeywords)) {
+function parseTimeSeriesTarget(cursor: Cursor, statement: CreateStatement): boolean {
+	if (statement.storage?.engine?.name !== 'TimeSeries' || !cursor.takeAnyKeyword(timeSeriesTargetKeywords)) {
 		return false;
 	}
 
@@ -298,10 +300,12 @@ function parseInnerTarget(cursor: Cursor, statement: CreateStatement): boolean {
 		cursor.advance();
 		cursor.takeSymbol('=');
 
-		return parseStorage(cursor) !== null;
+		statement.timeSeriesTargets.push({ table: null, storage: parseStorage(cursor) });
+
+		return true;
 	}
 
-	parseTableName(cursor);
+	statement.timeSeriesTargets.push({ table: parseTableName(cursor), storage: null });
 
 	return true;
 }

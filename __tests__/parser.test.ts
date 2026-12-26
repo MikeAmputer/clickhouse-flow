@@ -312,6 +312,20 @@ describe('CREATE statements', () => {
 		expect(dictionary).toMatchObject({ layout: { name: 'HASHED' }, lifetime: { minimum: '1', maximum: '2' } });
 	});
 
+	it('reads the targets of a TimeSeries table', () => {
+		const { timeSeriesTargets } = readCreate(
+			'CREATE TABLE d.x ENGINE = TimeSeries SETTINGS a = 1 SAMPLES d.s RECENT SAMPLES INNER COLUMNS (`id` UInt64) ' +
+				"RECENT SAMPLES INNER ENGINE = ReplicatedMergeTree('/p', 'r') ORDER BY id TAGS t METRIC FAMILIES d.m",
+		);
+
+		expect(timeSeriesTargets.map(({ table, storage }) => (table ? nameOf(table) : print(storage!.engine!)))).toEqual([
+			'd.s',
+			"ReplicatedMergeTree('/p', 'r')",
+			't',
+			'd.m',
+		]);
+	});
+
 	it('reads what a table is created from', () => {
 		expect(nameOf(readCreate('CREATE TABLE a AS d.b ENGINE = Memory').asTable!)).toBe('d.b');
 		expect(print(readCreate('CREATE TABLE a (`x` UInt8) AS numbers(1)').asFunction!)).toBe('numbers(1)');
