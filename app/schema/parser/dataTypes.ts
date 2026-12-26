@@ -13,6 +13,7 @@
 import type { DataType, Name, SourceRange, TypeArgument } from './ast';
 import { Cursor, fail } from './Cursor';
 import { parseCompoundIdentifier, parseExpression, parseFunction } from './expressions';
+import { joinNames, textOf } from './nodes';
 
 const typeNameRegex = /^[A-Za-z_$][\w$]*$/;
 const reservedNames: ReadonlySet<string> = new Set(
@@ -179,18 +180,13 @@ function parseJsonArgument(cursor: Cursor): TypeArgument {
 }
 
 function parseJsonPath(cursor: Cursor, start: number): TypeArgument {
-	const { parts, start: nameStart, end: nameEnd } = parseCompoundIdentifier(cursor);
+	const { parts, end } = parseCompoundIdentifier(cursor);
 
 	if (parts.length === 1 && parts[0].text.toUpperCase() === 'SKIP' && !parts[0].isQuoted) {
 		return fail();
 	}
 
-	const name: Name = {
-		text: parts.map(({ text }) => text).join('.'),
-		isQuoted: parts.some(({ isQuoted }) => isQuoted),
-		start: nameStart,
-		end: nameEnd,
-	};
+	const name: Name = { ...joinNames(parts), end };
 	const type: DataType = parseDataType(cursor);
 	const range: SourceRange = cursor.rangeFrom(start);
 
@@ -208,7 +204,5 @@ function takeSignedNumber(cursor: Cursor): string {
 
 	cursor.advance();
 
-	const { start: from, end }: SourceRange = cursor.rangeFrom(start);
-
-	return cursor.sql.slice(from, end).replace(/\s/g, '');
+	return textOf(cursor.sql, cursor.rangeFrom(start)).replace(/\s/g, '');
 }

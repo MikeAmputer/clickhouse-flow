@@ -9,7 +9,7 @@
  */
 import type { ChTable } from '@/app/db/tables';
 import type { NameUse } from './ChNames';
-import type { Identifier, Name, StringLiteral } from './parser';
+import { readName, type Name } from './parser';
 
 export type TableRead = {
 	name: string;
@@ -106,8 +106,4 @@ export function findReads(names: readonly NameUse[], database: string, defaultDa
 		})
 		.sort((a, b) => readOrder.indexOf(a.kind) - readOrder.indexOf(b.kind))
 		.map(({ name, isJoin, mayBeColumn }) => ({ name, isJoin, mayBeColumn }));
-}
-
-function readName(node: StringLiteral | Identifier): string {
-	return node.kind === 'string' ? node.value : node.parts.map(({ text }) => text).join('.');
 }

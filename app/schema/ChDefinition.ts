@@ -19,6 +19,7 @@ import {
 	parseEngineDefinition,
 	parseExpressions,
 	parseSelectQuery,
+	textOf,
 	type CreateStatement,
 	type DictionaryDefinition,
 	type Expression,
@@ -28,7 +29,6 @@ import {
 	type Parsed,
 	type Query,
 	type Setting,
-	type SourceRange,
 	type Storage,
 } from './parser';
 import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './ChNames';
@@ -171,11 +171,13 @@ function readLoading(
 	};
 }
 
-function readParameter({ key, value, start, end }: KeyValue, createCommand: string): SourceParameter {
+function readParameter(pair: KeyValue, createCommand: string): SourceParameter {
+	const { key, value }: KeyValue = pair;
+
 	return {
 		name: key.toUpperCase(),
 		value: value.kind === 'string' ? value.value : textOf(createCommand, value),
-		text: createCommand.slice(start, end),
+		text: textOf(createCommand, pair),
 	};
 }
 
@@ -189,8 +191,4 @@ function readProjection(item: ListItem, createCommand: string): ChProjection[] {
 				},
 			]
 		: [];
-}
-
-function textOf(sql: string, { start, end }: SourceRange): string {
-	return sql.slice(start, end);
 }

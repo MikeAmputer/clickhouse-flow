@@ -8,7 +8,7 @@
  * and quotes escaped as \' or ''.
  */
 
-import { parseDataType, type DataType, type TypeArgument } from './parser';
+import { parseDataType, textOf, type DataType, type TypeArgument } from './parser';
 
 export type EnumValue = {
 	name: string;
@@ -38,7 +38,7 @@ export function parseEnumType(type: string): EnumType | null {
 
 	const opening: string = type.slice(0, members[0].start);
 	const closing: string = type.slice(members[members.length - 1].end);
-	const lines: string = members.map(({ start, end }) => `${definitionIndent}${type.slice(start, end)}`).join(',\n');
+	const lines: string = members.map((member) => `${definitionIndent}${textOf(type, member)}`).join(',\n');
 
 	return { label: `${opening}…${closing}`, definition: `${opening}\n${lines}\n${closing}`, values };
 }

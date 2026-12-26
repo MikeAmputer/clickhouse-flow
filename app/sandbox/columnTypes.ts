@@ -12,7 +12,7 @@
  *   Variant(Type, ...), Dynamic              any of several types, or NULL
  */
 
-import { parseDataType, type DataType, type TypeArgument } from '@/app/schema/parser';
+import { parseDataType, textOf, type DataType, type TypeArgument } from '@/app/schema/parser';
 
 export type ParsedType = {
 	name: string;
@@ -46,7 +46,7 @@ export function parseTupleField(text: string): TupleField {
 	const field: TypeArgument | undefined = parseDataType(tuple)?.arguments?.[0];
 
 	return field?.kind === 'type' && field.name
-		? { name: field.name.text, type: tuple.slice(field.type.start, field.type.end) }
+		? { name: field.name.text, type: textOf(tuple, field.type) }
 		: { name: null, type: text };
 }
 
@@ -61,7 +61,7 @@ function readType(sql: string, { name, arguments: typeArguments }: DataType): Pa
 		return readType(sql, first.type);
 	}
 
-	const args: string[] = (typeArguments ?? []).map(({ start, end }) => sql.slice(start, end));
+	const args: string[] = (typeArguments ?? []).map((argument) => textOf(sql, argument));
 
 	if (name === 'Nested') {
 		return { name: 'Array', args: [`Tuple(${args.join(', ')})`], isNullable: false };

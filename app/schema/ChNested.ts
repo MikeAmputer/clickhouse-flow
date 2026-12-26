@@ -15,7 +15,7 @@
  * A name is quoted unless it consists of letters, digits and underscores.
  */
 
-import { parseDataType, type DataType, type TypeArgument } from './parser';
+import { parseDataType, textOf, type DataType, type TypeArgument } from './parser';
 
 export type NestedField = {
 	name: string;
@@ -37,9 +37,7 @@ export function parseNestedType(type: string): NestedType | null {
 	const parsed: DataType | null = parseDataType(type);
 	const members: TypeArgument[] = (parsed && findNestedMembers(parsed)) ?? [];
 	const fields: NestedField[] = members.flatMap((member) =>
-		member.kind === 'type' && member.name
-			? [{ name: member.name.text, type: type.slice(member.type.start, member.type.end) }]
-			: [],
+		member.kind === 'type' && member.name ? [{ name: member.name.text, type: textOf(type, member.type) }] : [],
 	);
 
 	return fields.length > 0 && fields.length === members.length
@@ -66,8 +64,9 @@ export function formatType(type: string): string {
 	return parsed ? formatParsedType(type, parsed) : type;
 }
 
-function formatParsedType(sql: string, { name, arguments: args, start, end }: DataType): string {
-	const type: string = sql.slice(start, end);
+function formatParsedType(sql: string, parsed: DataType): string {
+	const { name, arguments: args }: DataType = parsed;
+	const type: string = textOf(sql, parsed);
 
 	if (!args || args.length === 0) {
 		return type;
@@ -76,7 +75,7 @@ function formatParsedType(sql: string, { name, arguments: args, start, end }: Da
 	const items: string[] = args.map((argument) =>
 		argument.kind === 'type'
 			? `${sql.slice(argument.start, argument.type.start)}${formatParsedType(sql, argument.type)}`
-			: sql.slice(argument.start, argument.end),
+			: textOf(sql, argument),
 	);
 	const hasLines: boolean = items.some((item) => item.includes('\n'));
 

@@ -42,11 +42,12 @@ import type { ChTable } from '@/app/db/tables';
 import type { ChDefinition, DictionaryLoading } from './ChDefinition';
 import { findExpressionNames, type NameUse } from './ChNames';
 import { findBaseEngine, removeReplicaArguments } from './ChReplication';
-import { applyEdits, type Edit } from './edits';
+import { applyEdits, replaceRange, type Edit } from './edits';
 import {
 	parseExpressions,
 	quoteIdentifier,
 	quoteString,
+	textOf,
 	tokenize,
 	unquote,
 	walkExpressions,
@@ -162,7 +163,7 @@ export function canonicalizeDefinition(
 	];
 	const renderRange = (range: SourceRange | null | undefined): string => (range ? render(tokens, edits, range) : '');
 	const settings: Edit[] = storage?.settings
-		? [{ ...rangeOf(storage.settings), text: sortSettings(storage.settings.settings, renderRange) }]
+		? [replaceRange(storage.settings, sortSettings(storage.settings.settings, renderRange))]
 		: [];
 	const commentRange: SourceRange | null = comment && withKeyword(tokens, comment);
 	const separateClauses = (storage?.clauses ?? []).filter(({ keyword }) => keyword !== 'UNIQUE KEY');
@@ -300,7 +301,7 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 
 function editTableName(database: Name | null, table: Name, { options, placeholders }: Context): Edit[] {
 	const renamed: string | undefined = options.objectNames.get(table.text);
-	const edits: Edit[] = renamed === undefined ? [] : [{ ...rangeOf(table), text: quoteIdentifier(renamed) }];
+	const edits: Edit[] = renamed === undefined ? [] : [replaceRange(table, quoteIdentifier(renamed))];
 
 	return database && options.databases.has(database.text)
 		? [{ start: database.start, end: table.start, text: placeholders.qualifier }, ...edits]
@@ -358,7 +359,7 @@ function editDatabaseArgument(argument: Expression | undefined, { options, place
 				: null;
 
 	return argument && name !== null && options.databases.has(name)
-		? [{ ...rangeOf(argument), text: quoteString(placeholders.database) }]
+		? [replaceRange(argument, quoteString(placeholders.database))]
 		: [];
 }
 
@@ -366,7 +367,7 @@ function editQualifiedString(argument: Expression | undefined, { options, placeh
 	const dot: number = argument?.kind === 'string' ? argument.value.indexOf('.') : -1;
 
 	return argument?.kind === 'string' && dot > 0 && options.databases.has(argument.value.slice(0, dot))
-		? [{ ...rangeOf(argument), text: quoteString(`${placeholders.database}${argument.value.slice(dot)}`) }]
+		? [replaceRange(argument, quoteString(`${placeholders.database}${argument.value.slice(dot)}`))]
 		: [];
 }
 
@@ -380,7 +381,7 @@ function editPath(argument: Expression | undefined, { options, placeholders }: C
 		.map((segment) => (options.databases.has(segment) ? placeholders.database : segment))
 		.join('/');
 
-	return path === argument.value ? [] : [{ ...rangeOf(argument), text: quoteString(path) }];
+	return path === argument.value ? [] : [replaceRange(argument, quoteString(path))];
 }
 
 function editSource(
@@ -391,9 +392,9 @@ function editSource(
 ): Edit[] {
 	return pairs.flatMap(({ key, value }): Edit[] => {
 		if (key === 'db') {
-			const name: string = value.kind === 'string' ? value.value : sql.slice(value.start, value.end);
+			const name: string = value.kind === 'string' ? value.value : textOf(sql, value);
 
-			return options.databases.has(name) ? [{ ...rangeOf(value), text: quoteString(placeholders.database) }] : [];
+			return options.databases.has(name) ? [replaceRange(value, quoteString(placeholders.database))] : [];
 		}
 
 		if (key !== 'query' || queryText === null) {
@@ -405,7 +406,7 @@ function editSource(
 			editNames(names, { options, placeholders: { ...placeholders, qualifier: `${placeholders.database}.` } }),
 		);
 
-		return query === queryText ? [] : [{ ...rangeOf(value), text: quoteString(query) }];
+		return query === queryText ? [] : [replaceRange(value, quoteString(query))];
 	});
 }
 
@@ -429,7 +430,7 @@ function maskSecurity(isMaterializedView: boolean, { definer, mode }: CreateStat
 
 	return isMaterializedView && mode.name === 'DEFINER'
 		? [definer, mode].flatMap(removal)
-		: [{ ...rangeOf(definer.user), text: mask }];
+		: [replaceRange(definer.user, mask)];
 }
 
 function maskEngine(engine: FunctionCall | null): Edit[] {
@@ -464,9 +465,7 @@ function maskEngine(engine: FunctionCall | null): Edit[] {
 }
 
 function maskUrlHost(url: Expression | undefined): Edit[] {
-	return url?.kind === 'string'
-		? [{ ...rangeOf(url), text: quoteString(url.value.replace(/^\w+:\/\/[^/]*/, mask)) }]
-		: [];
+	return url?.kind === 'string' ? [replaceRange(url, quoteString(url.value.replace(/^\w+:\/\/[^/]*/, mask)))] : [];
 }
 
 function maskSource({ pairs }: KeyValueList, isClickHouse: boolean): Edit[] {
@@ -480,7 +479,7 @@ function maskSource({ pairs }: KeyValueList, isClickHouse: boolean): Edit[] {
 }
 
 function maskRange(range: SourceRange | undefined): Edit[] {
-	return range ? [{ ...rangeOf(range), text: mask }] : [];
+	return range ? [replaceRange(range, mask)] : [];
 }
 
 function findReplicationEdits(engine: FunctionCall | null): Edit[] {
@@ -490,7 +489,7 @@ function findReplicationEdits(engine: FunctionCall | null): Edit[] {
 		return [];
 	}
 
-	return [{ ...rangeOf(engine.nameRange), text: baseEngine }, ...removeReplicaArguments(engine)];
+	return [replaceRange(engine.nameRange, baseEngine), ...removeReplicaArguments(engine)];
 }
 
 function sortSettings(settings: readonly Setting[], renderRange: (range: SourceRange) => string): string {
@@ -504,11 +503,7 @@ function withKeyword(tokens: readonly Token[], { start, end }: SourceRange): Sou
 }
 
 function removal(range: SourceRange | null | undefined): Edit[] {
-	return range && range.end > range.start ? [{ ...rangeOf(range), text: '' }] : [];
-}
-
-function rangeOf({ start, end }: SourceRange): SourceRange {
-	return { start, end };
+	return range && range.end > range.start ? [replaceRange(range, '')] : [];
 }
 
 function render(

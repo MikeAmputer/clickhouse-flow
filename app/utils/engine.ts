@@ -1,6 +1,6 @@
 import type { EngineArgumentsStyle } from '@/app/config';
 import type { TableEntry } from '@/app/schema/ChModel';
-import { tokenize, type FunctionCall } from '@/app/schema/parser';
+import { textOf, tokenize, type FunctionCall } from '@/app/schema/parser';
 
 const enginesWithHiddenArgumentsRegex = /^(?:Replicated\w*|URL|File|S3)$/;
 const maxShownArguments = 2;
@@ -21,7 +21,7 @@ export function getEngineRepresentation(
 		return { label: engine, hiddenArguments: [], rowArguments: [] };
 	}
 
-	const callArguments: string[] = call.arguments.map(({ start, end }) => createCommand.slice(start, end));
+	const callArguments: string[] = call.arguments.map((argument) => textOf(createCommand, argument));
 	const fullLabel: EngineRepresentation = {
 		label: `${engine}${createCommand.slice(call.nameRange.end, call.end)}`,
 		hiddenArguments: [],

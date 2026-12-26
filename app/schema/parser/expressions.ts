@@ -35,6 +35,7 @@ import type {
 import { Cursor, fail } from './Cursor';
 import type { Token } from './lexer';
 import { parseDataType } from './dataTypes';
+import { readName, textOf } from './nodes';
 import { parseQuery, parseValuesOrExplain } from './queries';
 
 export type AliasMode = 'none' | 'explicit' | 'any';
@@ -276,9 +277,7 @@ export function parseSettings(cursor: Cursor): Setting[] {
 
 	do {
 		const start: number = cursor.position;
-		const name: string = parseCompoundIdentifier(cursor)
-			.parts.map(({ text }) => text)
-			.join('.');
+		const name: string = readName(parseCompoundIdentifier(cursor));
 		const value: Expression | null = cursor.takeSymbol('=') ? parseExpression(cursor, 'none', negatePriority) : null;
 
 		settings.push({ name, value, ...cursor.rangeFrom(start) });
@@ -853,7 +852,7 @@ function parseTransformer(cursor: Cursor): Expression[] {
 }
 
 function parseCall(cursor: Cursor, identifier: Identifier, start: number): Expression {
-	const name: string = identifier.parts.map(({ text }) => text).join('.');
+	const name: string = readName(identifier);
 	const nameRange: SourceRange = { start: identifier.start, end: identifier.end };
 
 	const cast: Expression | null = castFunctions.has(name.toLowerCase())
@@ -1124,7 +1123,7 @@ function isLambdaArgument(expression: Expression): boolean {
 function createLiteral(cursor: Cursor, start: number): Expression {
 	const range: SourceRange = cursor.rangeFrom(start);
 
-	return { kind: 'literal', text: cursor.sql.slice(range.start, range.end), ...range };
+	return { kind: 'literal', text: textOf(cursor.sql, range), ...range };
 }
 
 function createCall(

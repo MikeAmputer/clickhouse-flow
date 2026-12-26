@@ -1,4 +1,4 @@
-import type { Edit } from './edits';
+import { replaceRange, type Edit } from './edits';
 import type { Expression, FunctionCall } from './parser';
 
 export function findBaseEngine(engine: string): string | null {
@@ -14,6 +14,6 @@ export function removeReplicaArguments({ name, nameRange, arguments: args, end }
 	}
 
 	return others.length > 0
-		? [{ start: path.start, end: others[0].start, text: '' }]
-		: [{ start: nameRange.end, end, text: '' }];
+		? [replaceRange({ start: path.start, end: others[0].start }, '')]
+		: [replaceRange({ start: nameRange.end, end }, '')];
 }

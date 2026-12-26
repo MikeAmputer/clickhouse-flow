@@ -21,10 +21,12 @@ import type { ChTable } from '@/app/db/tables';
 import type { ChDefinition } from '@/app/schema/ChDefinition';
 import type { NameUse } from '@/app/schema/ChNames';
 import { findBaseEngine, removeReplicaArguments } from '@/app/schema/ChReplication';
-import { applyEdits, type Edit } from '@/app/schema/edits';
+import { applyEdits, replaceRange, type Edit } from '@/app/schema/edits';
 import {
 	quoteIdentifier,
 	quoteString,
+	readName,
+	textOf,
 	type ColumnDefinition,
 	type CreateStatement,
 	type FunctionCall,
@@ -186,7 +188,7 @@ export function composeLocalEngine(
 	const settings: Map<string, string> = new Map(
 		(storage.settings?.settings ?? [])
 			.filter(({ name }) => !storageSettings.has(name))
-			.flatMap(({ name, value }) => (value ? [[name, createCommand.slice(value.start, value.end)]] : [])),
+			.flatMap(({ name, value }) => (value ? [[name, textOf(createCommand, value)]] : [])),
 	);
 
 	Object.entries(addedSettings).forEach(([name, value]) => settings.set(name, value));
@@ -215,11 +217,11 @@ export function rewriteDictionary(
 	const { dictionary } = statement;
 	const layout: RegExpMatchArray | null = dictionary?.layout?.name.match(ssdCacheRegex) ?? null;
 	const edits: Edit[] = [
-		{ ...rangeOf(statement.name), text: name },
-		...(dictionary?.source ? [{ ...rangeOf(dictionary.source), text: source }] : []),
-		...(dictionary?.lifetime ? [{ ...rangeOf(dictionary.lifetime), text: 'LIFETIME(0)' }] : []),
+		replaceRange(statement.name, name),
+		...(dictionary?.source ? [replaceRange(dictionary.source, source)] : []),
+		...(dictionary?.lifetime ? [replaceRange(dictionary.lifetime, 'LIFETIME(0)')] : []),
 		...(dictionary?.layout && layout
-			? [{ ...rangeOf(dictionary.layout), text: `${layout[1] ?? ''}CACHE(SIZE_IN_CELLS ${cacheSize})` }]
+			? [replaceRange(dictionary.layout, `${layout[1] ?? ''}CACHE(SIZE_IN_CELLS ${cacheSize})`)]
 			: []),
 	];
 
@@ -241,7 +243,7 @@ function composeColumn(
 		defaultValue && expression
 			? findProblem(rename(expression), { kind: defaultValue.kind === 'ALIAS' ? 'alias' : 'column', name: name.text })
 			: null;
-	const emptyValue: string = type ? `defaultValueOfTypeName(${quoteString(sql.slice(type.start, type.end))})` : '';
+	const emptyValue: string = type ? `defaultValueOfTypeName(${quoteString(textOf(sql, type))})` : '';
 
 	return [
 		joinParts(
@@ -281,7 +283,7 @@ function renameTable(node: TableName, hasAlias: boolean, isCommonTable: boolean,
 	const renamed: QualifiedName | undefined = renames.get(reference);
 	const alias: string = hasAlias ? '' : ` AS ${quoteIdentifier(node.table.text)}`;
 
-	return { edits: renamed ? [{ ...rangeOf(node), text: `${quoteTable(renamed)}${alias}` }] : [], reference };
+	return { edits: renamed ? [replaceRange(node, `${quoteTable(renamed)}${alias}`)] : [], reference };
 }
 
 function renameSet(
@@ -303,7 +305,7 @@ function renameSet(
 			: { edits: [], reference };
 	}
 
-	return { edits: [{ ...rangeOf(node), text: quoteTable(renamed) }], reference };
+	return { edits: [replaceRange(node, quoteTable(renamed))], reference };
 }
 
 function renameQualifier(
@@ -325,7 +327,7 @@ function renameJoinTable(
 	node: StringLiteral | Identifier,
 	{ renames, defaultDatabase, otherJoinGetDatabases = [] }: RenameOptions,
 ): Renaming {
-	const name: string = textOf(node);
+	const name: string = readName(node);
 
 	if (name.includes('.')) {
 		return renameArgument(node, name, renames);
@@ -340,7 +342,7 @@ function renameJoinTable(
 }
 
 function renameDictionary(node: StringLiteral | Identifier, { renames, defaultDatabase }: RenameOptions): Renaming {
-	const name: string = textOf(node);
+	const name: string = readName(node);
 
 	if (name.includes('.')) {
 		return renameArgument(node, name, renames);
@@ -358,7 +360,7 @@ function renameArgument(node: SourceRange, reference: string, renames: RenameOpt
 	const renamed: QualifiedName | undefined = renames.get(reference);
 
 	return {
-		edits: renamed ? [{ ...rangeOf(node), text: quoteString(`${renamed.database}.${renamed.table}`) }] : [],
+		edits: renamed ? [replaceRange(node, quoteString(`${renamed.database}.${renamed.table}`))] : [],
 		reference,
 	};
 }
@@ -376,12 +378,4 @@ function joinParts(parts: readonly RenamedSql[], separator: string): RenamedSql 
 
 function nameOf({ database, table }: TableName): string {
 	return `${database?.text}.${table.text}`;
-}
-
-function textOf(node: StringLiteral | Identifier): string {
-	return node.kind === 'string' ? node.value : node.parts.map(({ text }) => text).join('.');
-}
-
-function rangeOf({ start, end }: SourceRange): SourceRange {
-	return { start, end };
 }

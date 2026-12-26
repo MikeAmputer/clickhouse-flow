@@ -50,6 +50,7 @@ import {
 	takeAlias,
 	type AliasMode,
 } from './expressions';
+import { joinNames } from './nodes';
 
 const clauseStarts: readonly string[] = [
 	'SELECT',
@@ -178,7 +179,7 @@ export function parseTableName(cursor: Cursor): TableName {
 		? { kind: 'table', database: null, table: parts[0], isString: false, ...range }
 		: {
 				kind: 'table',
-				database: joinParts(parts.slice(0, -1)),
+				database: joinNames(parts.slice(0, -1)),
 				table: parts[parts.length - 1],
 				isString: false,
 				...range,
@@ -803,13 +804,4 @@ function parsePipeClause(cursor: Cursor, pipe: Pipe): void {
 	}
 
 	pipe.expressions.push(...select.clauses.flatMap(({ expressions }: Clause) => expressions));
-}
-
-function joinParts(parts: Name[]): Name {
-	return {
-		text: parts.map(({ text }) => text).join('.'),
-		isQuoted: parts.some(({ isQuoted }) => isQuoted),
-		start: parts[0].start,
-		end: parts[parts.length - 1].end,
-	};
 }
