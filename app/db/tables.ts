@@ -1,5 +1,5 @@
 import { sandboxPrefix } from '@/app/sandbox/names';
-import type { ChProjection } from '@/app/schema/ChDefinition';
+import { withPlainEngineName, type ChProjection } from '@/app/schema/ChDefinition';
 import { ClickHouseClient, executeQuery } from '.';
 
 export type ChTable = {
@@ -19,8 +19,6 @@ export type ChTable = {
 	projections?: ChProjection[];
 };
 
-const quotedEngineRegex = /^`(\w+)`/;
-
 export const getTables = async (client: ClickHouseClient, databases: string[]): Promise<ChTable[]> => {
 	const params = { databases: databases, sandboxPrefix };
 
@@ -28,7 +26,7 @@ export const getTables = async (client: ClickHouseClient, databases: string[]): 
 
 	return tables.map((table) => ({
 		...table,
-		engineFull: table.engineFull.replace(quotedEngineRegex, '$1'),
+		engineFull: withPlainEngineName(table.engineFull),
 		asSelect: table.asSelect || null,
 	}));
 };

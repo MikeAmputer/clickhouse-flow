@@ -199,6 +199,16 @@ describe('queries', () => {
 	});
 });
 
+test('the expressions of a stream are kept', () => {
+	const sql =
+		"SELECT id FROM d.a AS a STREAM BOUNDED WATERMARK FOR ts AS dictGet('d.dict', 'ts', id) JOIN d.b ON a.id = b.id";
+	const tables: TableElement[] = readSelect(sql).tables;
+
+	expect(tables.map((table) => table.kind === 'source' && table.conditions.map((range) => textOf(sql, range)))).toEqual(
+		[["dictGet('d.dict', 'ts', id)"], ['a.id = b.id']],
+	);
+});
+
 describe('data types', () => {
 	it.each([
 		['Array(Nullable(UInt8))', 'Array(Nullable(UInt8))'],

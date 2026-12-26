@@ -599,9 +599,16 @@ function parseSourceOrSkip(cursor: Cursor, join: 'first' | 'comma' | 'join', ali
 	const parse = (): TableElement => {
 		const start: number = cursor.position;
 		const source: TableSource = parseSource(cursor, aliasMode);
+		const streamExpressions: Expression[] = cursor.takeKeyword('STREAM') ? parseStreamSettings(cursor) : [];
 		const conditions: Expression[] = join === 'join' ? parseJoinCondition(cursor) : [];
 
-		return { ...source, kind: 'source', join, conditions, ...cursor.rangeFrom(start) };
+		return {
+			...source,
+			kind: 'source',
+			join,
+			conditions: [...streamExpressions, ...conditions],
+			...cursor.rangeFrom(start),
+		};
 	};
 
 	if (!cursor.isTolerant) {
@@ -659,14 +666,12 @@ function parseSource(cursor: Cursor, aliasMode: AliasMode): TableSource {
 		}
 	}
 
-	if (cursor.takeKeyword('STREAM')) {
-		skipStreamSettings(cursor);
-	}
-
 	return { source, alias, ...cursor.rangeFrom(start) };
 }
 
-function skipStreamSettings(cursor: Cursor): void {
+function parseStreamSettings(cursor: Cursor): Expression[] {
+	const expressions: Expression[] = [];
+
 	cursor.takeKeyword('BOUNDED');
 	cursor.takeKeyword('UNORDERED');
 
@@ -680,20 +685,22 @@ function skipStreamSettings(cursor: Cursor): void {
 		cursor.expectKeyword('FOR');
 		cursor.expectName();
 		cursor.expectKeyword('AS');
-		parseExpression(cursor);
+		expressions.push(parseExpression(cursor));
 
 		if (cursor.takeKeyword('IDLE TIMEOUT')) {
-			parseExpression(cursor);
+			expressions.push(parseExpression(cursor));
 		}
 	}
 
 	if (cursor.takeKeyword('TUMBLE')) {
-		parseExpression(cursor);
+		expressions.push(parseExpression(cursor));
 	} else if (cursor.takeKeyword('HOP')) {
-		parseExpression(cursor);
+		expressions.push(parseExpression(cursor));
 		cursor.expectKeyword('EVERY');
-		parseExpression(cursor);
+		expressions.push(parseExpression(cursor));
 	}
+
+	return expressions;
 }
 
 function skipBraces(cursor: Cursor): void {

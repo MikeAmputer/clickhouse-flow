@@ -93,6 +93,12 @@ export function readEngineSettings(engineFull: string): Map<string, string> {
 	return new Map(settings.flatMap(({ name, value }) => (value ? [[name, textOf(engineFull, value)]] : [])));
 }
 
+export function withPlainEngineName(engineFull: string): string {
+	const engine: FunctionCall | null = parseEngineDefinition(engineFull)?.value.engine ?? null;
+
+	return engine ? `${engine.name}${engineFull.slice(engine.nameRange.end)}` : engineFull;
+}
+
 export function readDefinition({ database, engineFull, createCommand }: DefinitionText): ChDefinition {
 	const parsed: Parsed<CreateStatement> | null = parseCreate(createCommand);
 	const statement: CreateStatement | null = parsed?.value ?? null;
