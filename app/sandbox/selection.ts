@@ -1,10 +1,4 @@
 import { ChModel, type TableEntry } from '@/app/schema/ChModel';
-import {
-	findBufferTarget,
-	findDictionarySource,
-	findDistributedLocalTable,
-	loadsFromAnotherServer,
-} from '@/app/schema/ChReferences';
 import { groupLineages } from '@/app/utils/tableLayout';
 
 export type SandboxRole =
@@ -41,7 +35,7 @@ export function selectSandboxObjects(model: ChModel): SandboxSelection {
 	const redirects: Map<string, string> = findRedirects(entries);
 	const remoteDictionaries: Set<string> = new Set(
 		Array.from(entries)
-			.filter(([, entry]) => isDictionary(entry) && loadsFromAnotherServer(entry.table))
+			.filter(([, entry]) => isDictionary(entry) && entry.definition.loading?.isRemote)
 			.map(([name]) => name),
 	);
 	const links: SandboxLink[] = transitions
@@ -149,8 +143,8 @@ function findRedirects(entries: ReadonlyMap<string, TableEntry>): Map<string, st
 	return redirects;
 }
 
-function findRedirect({ table }: TableEntry): string | null {
-	return table.engine === 'Distributed' ? findDistributedLocalTable(table) : null;
+function findRedirect({ definition }: TableEntry): string | null {
+	return definition.distributed?.localTable ?? null;
 }
 
 function findRole(
@@ -189,10 +183,8 @@ function passesRowsOn(
 	entries: ReadonlyMap<string, TableEntry>,
 	redirects: ReadonlyMap<string, string>,
 ): boolean {
-	const findNext = ({ table }: TableEntry): TableEntry | undefined => {
-		const target: string | null = findBufferTarget(table);
-
-		return target === null ? undefined : entries.get(redirects.get(target) ?? target);
+	const findNext = ({ definition: { bufferTarget } }: TableEntry): TableEntry | undefined => {
+		return bufferTarget === null ? undefined : entries.get(redirects.get(bufferTarget) ?? bufferTarget);
 	};
 
 	const target: TableEntry | undefined = findNext(entry);
@@ -209,9 +201,9 @@ function hasOwnRows(engine: string): boolean {
 	return storesRows(engine) && engine !== 'Null';
 }
 
-function readsDictionary({ table }: TableEntry, entries: ReadonlyMap<string, TableEntry>): boolean {
+function readsDictionary({ table, definition }: TableEntry, entries: ReadonlyMap<string, TableEntry>): boolean {
 	const dictionary: TableEntry | undefined =
-		table.engine === 'Dictionary' ? entries.get(findDictionarySource(table) ?? '') : undefined;
+		table.engine === 'Dictionary' ? entries.get(definition.dictionarySource ?? '') : undefined;
 
 	return dictionary !== undefined && isDictionary(dictionary);
 }

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Collapse, IconButton, Table, TableBody, TableCell, TableRow } from '@mui/material';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
-import type { ChProjection } from '../schema/ChProjection';
+import type { ChProjection } from '../schema/ChDefinition';
 
 const oddColor = '#dbdbdb';
 const evenColor = '#ebebeb';

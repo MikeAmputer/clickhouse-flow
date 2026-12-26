@@ -1,5 +1,5 @@
 import { sandboxPrefix } from '@/app/sandbox/names';
-import type { ChProjection } from '@/app/schema/ChProjection';
+import type { ChProjection } from '@/app/schema/ChDefinition';
 import { ClickHouseClient, executeQuery } from '.';
 
 export type ChTable = {

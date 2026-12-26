@@ -569,14 +569,14 @@ describe('ChModel regex robustness', () => {
 	});
 });
 
-describe('ChModel known limitations', () => {
+describe('ChModel functions with keywords', () => {
 	const source = makeTable('d', 'src');
 	const other = makeTable('d', 'other');
 
-	test('FROM inside a function call such as EXTRACT is treated as a source', () => {
+	test('FROM inside a function call such as EXTRACT is not a source', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT extract(DAY FROM d.src ) WHERE 1');
 
-		expect(transitionsOf([source, view])).toEqual([['d.src', 'd.mv']]);
+		expect(transitionsOf([source, view])).toEqual([]);
 	});
 });
 

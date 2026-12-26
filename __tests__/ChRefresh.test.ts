@@ -1,8 +1,13 @@
-import { parseRefreshStrategy, formatRefreshStrategy, intervalUnits } from '../app/schema/ChRefresh';
+import { readDefinition } from '../app/schema/ChDefinition';
+import { formatRefreshStrategy, intervalUnits, type RefreshStrategy } from '../app/schema/ChRefresh';
 
-const parse = (sql: string) => parseRefreshStrategy(sql, 'db');
+const parse = (sql: string): RefreshStrategy | null => {
+	const createCommand: string = sql.startsWith('CREATE') ? sql : `CREATE MATERIALIZED VIEW db.mv ${sql}`;
 
-describe('parseRefreshStrategy', () => {
+	return readDefinition({ database: 'db', engineFull: '', createCommand }).refresh;
+};
+
+describe('refresh strategy of a definition', () => {
 	test('returns null when there is no REFRESH clause', () => {
 		expect(parse('CREATE MATERIALIZED VIEW test_mv TO example AS SELECT 1')).toBeNull();
 	});

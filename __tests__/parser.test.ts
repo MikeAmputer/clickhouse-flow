@@ -169,6 +169,7 @@ describe('queries', () => {
 		['SELECT 1 FROM a ARRAY JOIN b AS c JOIN d USING (id)', ['first a', 'array join b as c', 'join d on id']],
 		['SELECT 1 FROM (SELECT 1) AS s', ['first <subquery> as s']],
 		["SELECT 1 FROM remote('h', d.t) AS r", ["first remote('h', d.t) as r"]],
+		['SELECT 1 FROM d.v(id = 1) JOIN d.t AS t (a, b)', ['first d.v(equals(id, 1))', 'join d.t as t']],
 		['SELECT 1 FROM a SAMPLE 1/10 OFFSET 1/2 WHERE 1', ['first a']],
 		['SELECT from FROM a', ['first a']],
 		["SELECT Settings['a'], b FROM a", ['first a']],
@@ -270,7 +271,7 @@ describe('CREATE statements', () => {
 				{ amount: '3', unit: 'MINUTE' },
 			],
 			randomize: [{ amount: '1', unit: 'HOUR' }],
-			append: true,
+			append: 'append',
 		});
 		expect(refresh!.dependencies.map(nameOf)).toEqual(['d.a', 'd.b']);
 		expect(nameOf(target!)).toBe('d.dst');
@@ -328,6 +329,15 @@ describe('syntax that the parser does not know', () => {
 			"dictGet('d.dict', 'x', a) @ 1",
 			'a ~~~ b',
 		]);
+	});
+
+	it('reads the rest after an unknown word before the kind of the object', () => {
+		const sql = 'CREATE FANCY VIEW d.v AS SELECT 1 FROM d.src';
+		const { value, unreadable } = parseCreate(sql)!;
+
+		expect(nameOf(value.name)).toBe('d.v');
+		expect((value.query!.selects[0] as Select).tables.map(printTable)).toEqual(['first d.src']);
+		expect(unreadable.map((range) => textOf(sql, range))).toEqual(['FANCY']);
 	});
 
 	it('reads cut and deeply nested definitions in a short time', () => {

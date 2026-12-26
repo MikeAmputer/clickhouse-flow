@@ -1,19 +1,9 @@
 import type { ChConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
 import type { ChModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/ChModel';
-import { extractProjections } from '@/app/schema/ChProjection';
 import { blankQuoted } from '@/app/schema/ChQuoting';
-import {
-	findBufferTarget,
-	findDictionarySource,
-	findDictionarySourceQuery,
-	findDistributedLocalTable,
-	findJoinGetDatabases,
-	listClickHouseSourceParameters,
-	loadsFromAnotherServer,
-	serverDefaultDatabase,
-	type SourceParameter,
-} from '@/app/schema/ChReferences';
+import type { ChDefinition, DictionaryLifetime, SourceParameter } from '@/app/schema/ChDefinition';
+import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/ChReferences';
 import {
 	composeLocalEngine,
 	extractColumnList,
@@ -29,12 +19,6 @@ import {
 	type RenamedSql,
 	type ReplacedElement,
 } from './rewrite';
-import {
-	findDictionaryLayout,
-	findDictionaryLifetime,
-	findDictionarySourceType,
-	type DictionaryLifetime,
-} from './dictionaries';
 import { composeSandboxName, type SandboxKind } from './names';
 import {
 	findDownstream,
@@ -365,13 +349,13 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	}
 
 	if (role === 'stand-in') {
-		addWarning(context, fullName, describeStandIn(table, findUsage(fullName, context.selection), context));
+		addWarning(context, fullName, describeStandIn(entry, findUsage(fullName, context.selection), context));
 
 		if (virtualColumns.length > 0) {
 			addWarning(context, fullName, describeVirtualColumns(table, virtualColumns));
 		}
 	} else if (role === 'buffer') {
-		addWarning(context, fullName, describeBuffer(table));
+		addWarning(context, fullName, describeBuffer(entry));
 	} else {
 		const note: string = describeCopy(entry);
 
@@ -464,7 +448,7 @@ function findUsage(name: string, { links, roles }: SandboxSelection): StandInUsa
 }
 
 function describeStandIn(
-	table: TableEntry['table'],
+	{ table, definition }: TableEntry,
 	{ isRead, isWritten }: StandInUsage,
 	{ renames }: PlanContext,
 ): string {
@@ -472,19 +456,19 @@ function describeStandIn(
 	const real: string = `${notRealBehavior} In production this ${engine} table`;
 
 	if (engine === 'Distributed') {
-		const local: string = findDistributedLocalTable(table) ?? 'its local table';
+		const local: string = definition.distributed?.localTable ?? 'its local table';
 
 		return `${real} spreads rows over the shards of a cluster, into ${local}, which ch-flow has not loaded. Here it is a MergeTree table that keeps all rows in one place.`;
 	}
 
 	if (engine === 'Dictionary') {
-		const dictionary: string | null = findDictionarySource(table);
+		const dictionary: string | null = definition.dictionarySource;
 
 		return `${real} shows the rows of ${dictionary ? `the dictionary ${dictionary}` : 'a dictionary'}, which ch-flow has not loaded. Here it is a MergeTree table that you fill.`;
 	}
 
 	if (engine === 'Buffer') {
-		const target: string | null = findBufferTarget(table);
+		const target: string | null = definition.bufferTarget;
 		const reason: string =
 			target !== null && renames.has(target) ? 'from where they come back to it' : 'which ch-flow has not loaded';
 
@@ -510,8 +494,8 @@ function describeStandIn(
 		: `${real} reads its rows from outside the sandbox. Here it is a MergeTree table that you fill, and views read your rows instead.`;
 }
 
-function describeBuffer(table: TableEntry['table']): string {
-	const target: string | null = findBufferTarget(table);
+function describeBuffer({ definition }: TableEntry): string {
+	const target: string | null = definition.bufferTarget;
 
 	return `${notRealBehavior} In production this Buffer table keeps rows in memory and writes them into ${target} later. Here it passes them on at once, so ${target} and the views that read it get them right away. The rows shown here are those of ${target}.`;
 }
@@ -544,14 +528,14 @@ function describeRedirect(name: string, local: TableEntry, model: ChModel, conte
 	plan.engines.set(name, plan.engines.get(local.fullName) ?? local.table.engine);
 }
 
-function findReadDictionary({ table }: TableEntry, { renames }: PlanContext): QualifiedName | null {
-	const dictionary: string | null = table.engine === 'Dictionary' ? findDictionarySource(table) : null;
+function findReadDictionary({ table, definition }: TableEntry, { renames }: PlanContext): QualifiedName | null {
+	const dictionary: string | null = table.engine === 'Dictionary' ? definition.dictionarySource : null;
 
 	return dictionary === null ? null : (renames.get(dictionary) ?? null);
 }
 
-function findBufferTargetCopy({ table }: TableEntry, { renames }: PlanContext): QualifiedName | null {
-	return renames.get(findBufferTarget(table) ?? '') ?? null;
+function findBufferTargetCopy({ definition }: TableEntry, { renames }: PlanContext): QualifiedName | null {
+	return renames.get(definition.bufferTarget ?? '') ?? null;
 }
 
 function composeInstantBuffer({ database, table }: QualifiedName): string {
@@ -566,10 +550,10 @@ function describeReplacedForDeletes({ engine, engineFull }: TableEntry['table'])
 	return `${notRealBehavior} In production this is a ${engine} table, whose rows cannot be deleted one by one. Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.${limit}`;
 }
 
-function describeCopy({ table }: TableEntry): string {
+function describeCopy({ table, definition }: TableEntry): string {
 	return [
 		table.engine === 'Dictionary'
-			? `It has no rows of its own: it shows the rows of the dictionary ${findDictionarySource(table)}.`
+			? `It has no rows of its own: it shows the rows of the dictionary ${definition.dictionarySource}.`
 			: '',
 		replicatedEngineRegex.test(table.engine) ? 'The copy is not replicated.' : '',
 		ttlRegex.test(blankQuoted(table.createCommand))
@@ -616,9 +600,10 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 	}
 }
 
-function findDictionarySourceCopy({ table }: TableEntry, context: PlanContext): DictionarySource {
-	const type: string | null = findDictionarySourceType(table);
-	const parameters: SourceParameter[] = listClickHouseSourceParameters(table) ?? [];
+function findDictionarySourceCopy({ table, definition }: TableEntry, context: PlanContext): DictionarySource {
+	const { loading, dictionarySource: sourceTable }: ChDefinition = definition;
+	const type: string | null = loading?.sourceType ?? null;
+	const parameters: SourceParameter[] = loading?.parameters ?? [];
 	const find = (name: string): SourceParameter | undefined => parameters.find((parameter) => parameter.name === name);
 	const standIn = (reason: string): DictionarySource => ({ kind: 'stand-in', reason });
 
@@ -626,7 +611,7 @@ function findDictionarySourceCopy({ table }: TableEntry, context: PlanContext): 
 		return standIn(type ? `It loads from a ${type} source, outside ClickHouse.` : 'ch-flow cannot read its source.');
 	}
 
-	if (loadsFromAnotherServer(table)) {
+	if (loading?.isRemote) {
 		return standIn(`It loads from another server, ${find('HOST')?.value}.`);
 	}
 
@@ -650,7 +635,6 @@ function findDictionarySourceCopy({ table }: TableEntry, context: PlanContext): 
 	const kept: string[] = parameters
 		.filter((parameter) => !replacedSourceParameters.has(parameter.name))
 		.map((parameter) => parameter.text);
-	const sourceTable: string | null = findDictionarySource(table);
 
 	if (sourceTable !== null) {
 		const copy: QualifiedName | undefined = context.renames.get(sourceTable);
@@ -667,13 +651,11 @@ function findDictionarySourceCopy({ table }: TableEntry, context: PlanContext): 
 		};
 	}
 
-	const sourceQuery: string | null = findDictionarySourceQuery(table);
-
-	if (!sourceQuery) {
+	if (!loading?.queryText) {
 		return standIn('ch-flow cannot tell which table it loads from.');
 	}
 
-	const renamed: RenamedSql = rename(sourceQuery, serverDefaultDatabase, context);
+	const renamed: RenamedSql = rename(loading.queryText, serverDefaultDatabase, context);
 	const problem: string | null =
 		describeBareNames(renamed) ?? findIsolationProblem(renamed, 'dictionary', context, 'Its query');
 
@@ -710,24 +692,24 @@ function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocati
 	};
 }
 
-function describeDictionary({ table }: TableEntry, source: DictionarySource): string {
+function describeDictionary({ definition }: TableEntry, source: DictionarySource): string {
 	const loading: string =
 		source.kind === 'copy'
 			? `ClickHouse cannot insert into a dictionary: it loads its rows from ${source.origin}. Put rows there, and this shows what the dictionary holds.`
 			: `${notRealBehavior} ${source.reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`;
 
-	return `${loading} ${describeDictionaryUpdates(table)}`;
+	return `${loading} ${describeDictionaryUpdates(definition)}`;
 }
 
-function describeDictionaryUpdates(table: TableEntry['table']): string {
-	const layout: string = findDictionaryLayout(table) ?? '';
+function describeDictionaryUpdates({ loading }: ChDefinition): string {
+	const layout: string = loading?.layout ?? '';
 
 	if (layout.endsWith('DIRECT')) {
 		return 'It looks every key up in its source when asked, so it always has the latest rows, as in production.';
 	}
 
-	const lifetime: DictionaryLifetime | null = findDictionaryLifetime(table);
-	const updateField: SourceParameter | undefined = listClickHouseSourceParameters(table)?.find(
+	const lifetime: DictionaryLifetime | null = loading?.lifetime ?? null;
+	const updateField: SourceParameter | undefined = loading?.parameters.find(
 		(parameter) => parameter.name === 'UPDATE_FIELD',
 	);
 
@@ -886,9 +868,9 @@ function findRequirements({ references }: RenamedSql, { renames }: PlanContext):
 	return references.flatMap((name) => renames.get(name)?.table ?? []);
 }
 
-function composeEngine({ table }: TableEntry, context: PlanContext): string {
+function composeEngine({ table, definition }: TableEntry, context: PlanContext): string {
 	if (table.engine.endsWith('MergeTree')) {
-		return composeLocalEngine(table.engineFull, composeDeleteSettings(table, context.target));
+		return composeLocalEngine(table.engineFull, composeDeleteSettings(definition, context.target));
 	}
 
 	const isKept: boolean =
@@ -898,8 +880,8 @@ function composeEngine({ table }: TableEntry, context: PlanContext): string {
 	return isKept ? composeLocalEngine(table.engineFull || table.engine, {}) : composeStandInEngine(context);
 }
 
-function composeDeleteSettings(table: TableEntry['table'], target: SandboxTarget): Record<string, string> {
-	const hasProjections: boolean = extractProjections(table.createCommand).length > 0;
+function composeDeleteSettings({ projections }: ChDefinition, target: SandboxTarget): Record<string, string> {
+	const hasProjections: boolean = projections.length > 0;
 
 	if (!target.supportsRowIds || (hasProjections && !target.supportsProjectionDeletes)) {
 		return {};

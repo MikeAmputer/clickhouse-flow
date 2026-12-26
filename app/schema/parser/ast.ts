@@ -154,6 +154,7 @@ export type Clause = SourceRange & {
 
 export type Select = SourceRange & {
 	kind: 'select';
+	isRecursive: boolean;
 	with: (CommonTable | Expression)[];
 	tables: TableElement[];
 	clauses: Clause[];
@@ -250,7 +251,7 @@ export type RefreshDefinition = SourceRange & {
 	randomize: Interval[];
 	dependencies: TableName[];
 	settings: Setting[];
-	append: boolean;
+	append: 'append' | 'append incremental' | null;
 };
 
 export type KeyValue = SourceRange & {
@@ -285,7 +286,6 @@ export type CreateStatement = SourceRange & {
 	name: TableName;
 	refresh: RefreshDefinition | null;
 	target: TableName | null;
-	innerTargets: TableName[];
 	columns: ItemList | null;
 	storage: Storage | null;
 	dictionary: DictionaryDefinition | null;

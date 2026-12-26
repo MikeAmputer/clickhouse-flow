@@ -1,6 +1,9 @@
-import { extractProjections } from '../app/schema/ChProjection';
+import { readDefinition, type ChProjection } from '../app/schema/ChDefinition';
 
-describe('extractProjections', () => {
+const extractProjections = (createCommand: string): ChProjection[] =>
+	readDefinition({ database: 'db', engineFull: '', createCommand }).projections;
+
+describe('projections of a definition', () => {
 	it('returns the name and query of every projection', () => {
 		const sql: string =
 			'CREATE TABLE db.t (`id` UInt64, `ts` DateTime, ' +

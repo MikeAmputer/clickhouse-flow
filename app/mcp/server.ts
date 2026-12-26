@@ -14,7 +14,6 @@ import {
 import { getTables, type ChTable } from '@/app/db/tables';
 import { getColumns, type ChColumn } from '@/app/db/columns';
 import { loadRemoteClusters } from '@/app/db/clusters';
-import { findBufferTarget, findDistributedCluster, findDistributedLocalTable } from '@/app/schema/ChReferences';
 import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
 import { findColumnSpans, type ColumnSpan } from '@/app/schema/ChColumnList';
 import { parseEnumType } from '@/app/schema/ChEnum';
@@ -240,7 +239,7 @@ async function withoutRemoteLocalTables(client: ClickHouseClient, schema: Schema
 		...schema,
 		unresolved: schema.unresolved.filter((item) => {
 			const entry: TableEntry | undefined = schema.entries.get(item.table);
-			const cluster: string | null = entry ? findDistributedCluster(entry.table) : null;
+			const cluster: string | null = entry?.definition.distributed?.cluster ?? null;
 
 			return item.type !== 'distributed' || cluster === null || !remoteClusters.has(cluster);
 		}),
@@ -620,7 +619,7 @@ function findStoringTable(
 		return entry;
 	}
 
-	const next: string | null = findDistributedLocalTable(entry.table) ?? findBufferTarget(entry.table);
+	const next: string | null = entry.definition.distributed?.localTable ?? entry.definition.bufferTarget;
 
 	return next ? findStoringTable(schema, schema.entries.get(next), seen.add(entry.fullName)) : null;
 }

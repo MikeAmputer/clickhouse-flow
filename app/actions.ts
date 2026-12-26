@@ -16,7 +16,7 @@ import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
 import { ChTableStats, loadTableStats } from '@/app/db/stats';
 import { formatSql } from '@/app/schema/ChFormat';
-import { extractProjections, type ChProjection } from '@/app/schema/ChProjection';
+import { readDefinition, type ChProjection } from '@/app/schema/ChDefinition';
 
 export async function getAvailableDatabases(): Promise<string[]> {
 	return getConfig().databaseConfigs.map((c) => c.name);
@@ -62,7 +62,7 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 }
 
 function withProjections(table: ChTable): ChTable {
-	const projections: ChProjection[] = extractProjections(table.createCommand).map((projection) => ({
+	const projections: ChProjection[] = readDefinition(table).projections.map((projection) => ({
 		...projection,
 		query: formatSql(projection.query),
 	}));

@@ -137,6 +137,7 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 		const range = cursor.rangeFrom(start);
 		const select: Select = {
 			kind: 'select',
+			isRecursive: false,
 			with: [],
 			tables: [],
 			clauses: [{ keyword: 'SELECT', expressions, ...range }],
@@ -194,10 +195,10 @@ function parseQueryElement(cursor: Cursor): Select | Query {
 
 function parseSelect(cursor: Cursor): Select {
 	const start: number = cursor.position;
-	const select: Select = { kind: 'select', with: [], tables: [], clauses: [], start: 0, end: 0 };
+	const select: Select = { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], start: 0, end: 0 };
 
 	if (cursor.takeKeyword('WITH')) {
-		cursor.takeKeyword('RECURSIVE');
+		select.isRecursive = cursor.takeKeyword('RECURSIVE');
 		select.with = parseWithElements(cursor);
 	}
 
@@ -735,7 +736,7 @@ function parseTableFunctionOrName(cursor: Cursor): FunctionCall | TableName | nu
 		return null;
 	}
 
-	return cursor.isName() && cursor.isSymbol('(', 1) ? parseFunction(cursor) : parseTableName(cursor);
+	return cursor.attempt(() => parseFunction(cursor)) ?? parseTableName(cursor);
 }
 
 function parseJoinedTables(cursor: Cursor): JoinedTables {
@@ -788,7 +789,7 @@ function parsePipeClause(cursor: Cursor, pipe: Pipe): void {
 		return;
 	}
 
-	const select: Select = { kind: 'select', with: [], tables: [], clauses: [], start: 0, end: 0 };
+	const select: Select = { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], start: 0, end: 0 };
 
 	if (!parseClause(cursor, select)) {
 		fail();

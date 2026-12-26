@@ -1,5 +1,4 @@
 import { ChModel, type TableEntry } from '@/app/schema/ChModel';
-import { findDistributedLocalTable } from '@/app/schema/ChReferences';
 
 export type EdgeType = 'data' | 'join' | 'distributed' | 'refresh';
 
@@ -57,7 +56,7 @@ export function getEdges(model: ChModel): Edge[] {
 	model.getDistributedTransitions().forEach(([source, target]) => {
 		const entry: TableEntry | undefined = entries.get(source);
 
-		if (entry && findDistributedLocalTable(entry.table) === target) {
+		if (entry?.definition.distributed?.localTable === target) {
 			add(target, source, 'distributed');
 		}
 	});

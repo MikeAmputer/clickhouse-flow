@@ -4,6 +4,7 @@
  *
  *   CREATE | ATTACH | REPLACE [OR REPLACE] [TEMPORARY] TABLE name [(list)] [storage] [AS query | function(...) | table]
  *   CREATE [OR REPLACE] [MATERIALIZED] VIEW name [REFRESH ...] [TO table] [(list)] [storage] AS query
+ *   CREATE LIVE | WINDOW VIEW name ..., which older servers have
  *   CREATE DICTIONARY name (list) PRIMARY KEY a, b SOURCE(...) LIFETIME(...) LAYOUT(...) RANGE(...) SETTINGS(...)
  *
  *   list       name Type [NOT NULL] [DEFAULT | MATERIALIZED | ALIAS expression | EPHEMERAL] [COMMENT 'text']
@@ -66,6 +67,7 @@ const storageKeywords = [
 	'SAMPLE BY',
 	'TTL',
 ] as const satisfies readonly StorageKeyword[];
+const statementKinds: readonly string[] = ['TABLE', 'VIEW', 'DICTIONARY'];
 const defaultKeywords = ['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL', 'AUTO_INCREMENT'] as const;
 const modifierKeywords = [
 	'COLLATE',
@@ -100,7 +102,6 @@ export function parseCreateStatement(cursor: Cursor): CreateStatement {
 		name: parseTableName(cursor),
 		refresh: null,
 		target: null,
-		innerTargets: [],
 		columns: null,
 		storage: null,
 		dictionary: kind === 'dictionary' ? createDictionary() : null,
@@ -145,7 +146,11 @@ function parseStatementKind(cursor: Cursor): StatementKind {
 
 	const isMaterialized: boolean = cursor.takeKeyword('MATERIALIZED');
 
-	cursor.takeKeyword('TEMPORARY');
+	cursor.takeAnyKeyword(['TEMPORARY', 'LIVE', 'WINDOW']);
+
+	if (cursor.isTolerant) {
+		skipUnknownWords(cursor);
+	}
 
 	switch (cursor.takeAnyKeyword(['TABLE', 'VIEW', 'DICTIONARY'])) {
 		case 'VIEW':
@@ -156,6 +161,18 @@ function parseStatementKind(cursor: Cursor): StatementKind {
 			return 'dictionary';
 		default:
 			return fail();
+	}
+}
+
+function skipUnknownWords(cursor: Cursor): void {
+	const start: number = cursor.position;
+
+	while (cursor.current.kind === 'word' && !statementKinds.includes(cursor.current.keyword)) {
+		cursor.advance();
+	}
+
+	if (cursor.position > start) {
+		cursor.reportUnreadable(cursor.rangeFrom(start));
 	}
 }
 
@@ -278,7 +295,7 @@ function parseInnerTarget(cursor: Cursor, statement: CreateStatement): boolean {
 		return parseStorage(cursor) !== null;
 	}
 
-	statement.innerTargets.push(parseTableName(cursor));
+	parseTableName(cursor);
 
 	return true;
 }
@@ -734,11 +751,11 @@ function parseRefresh(cursor: Cursor, start: number): RefreshDefinition {
 	const randomize: Interval[] = cursor.takeKeyword('RANDOMIZE FOR') ? parseIntervals(cursor) : [];
 	const dependencies: TableName[] = cursor.takeKeyword('DEPENDS ON') ? parseTableNames(cursor) : [];
 	const settings = cursor.takeKeyword('SETTINGS') ? parseSettings(cursor) : [];
-	const append: boolean = cursor.takeKeyword('APPEND');
-
-	if (append) {
-		cursor.takeKeyword('INCREMENTAL');
-	}
+	const append: RefreshDefinition['append'] = cursor.takeKeyword('APPEND INCREMENTAL')
+		? 'append incremental'
+		: cursor.takeKeyword('APPEND')
+			? 'append'
+			: null;
 
 	return schedule || dependencies.length > 0
 		? { schedule, period, offset, randomize, dependencies, settings, append, ...cursor.rangeFrom(start) }
@@ -753,7 +770,7 @@ function parseIntervals(cursor: Cursor): Interval[] {
 		cursor.advance(2);
 	}
 
-	return intervals.length > 0 ? intervals : fail();
+	return intervals.length > 0 || cursor.isTolerant ? intervals : fail();
 }
 
 function parseTableNames(cursor: Cursor): TableName[] {

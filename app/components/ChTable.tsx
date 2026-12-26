@@ -7,7 +7,7 @@ import ChTableHeader from './ChTableHeader';
 import ChEngineHeader, { ChRefreshableProps } from './ChEngineHeader';
 import SqlTableInfo from './SqlTableInfo';
 import ChProjections from './ChProjections';
-import type { ChProjection } from '../schema/ChProjection';
+import type { ChProjection } from '../schema/ChDefinition';
 import { DiffPanelContext, type OpenDiffPanel } from './ChDiffPanel';
 import type { MaterializedViewStyle } from '../config';
 import { diffColors } from '../ui/diffColors';
