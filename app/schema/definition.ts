@@ -42,8 +42,15 @@ import {
 	type Storage,
 } from './parser';
 import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './names';
-import { qualifyName } from './references';
+import { resolveArgument } from './references';
 import { readRefreshStrategy, type RefreshStrategy } from './refresh';
+import {
+	findTableArgumentRule,
+	readArgumentText,
+	readTableArgument,
+	type TableArgument,
+	type TableArgumentRule,
+} from './tableArguments';
 
 export type Projection = {
 	name: string;
@@ -115,27 +122,30 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 	const storage: Storage | null = statement?.kind === 'table' ? statement.storage : null;
 	const engine: FunctionCall | null = storage?.engine ?? null;
 	const loading: DictionaryLoading | null = readLoading(statement, createCommand, database);
-	const [first, second, third] = (engine?.arguments ?? []).map(readString);
+	const linked: TableArgument | null = engine && readEngineTable(engine);
+	const linkedTable: string | null = linked?.table
+		? resolveArgument({ ...linked, database: linked.database || null }, database)
+		: null;
+	const cluster: string | null = readArgumentText(engine?.arguments?.[0])?.text || null;
 
 	return {
 		statement,
 		names: statement ? findStatementNames(statement) : [],
 		storage,
 		refresh: statement?.refresh ? readRefreshStrategy(statement.refresh, database) : null,
-		distributed:
-			engine?.name === 'Distributed' && first && second !== undefined && third
-				? { cluster: first, localTable: `${second || database}.${third}` }
-				: null,
-		bufferTarget: engine?.name === 'Buffer' && second ? `${first || database}.${second}` : null,
+		distributed: engine?.name === 'Distributed' && cluster && linkedTable ? { cluster, localTable: linkedTable } : null,
+		bufferTarget: engine?.name === 'Buffer' ? linkedTable : null,
 		loading,
-		dictionarySource: engine?.name === 'Dictionary' && first ? qualifyName(first, database) : (loading?.table ?? null),
+		dictionarySource: engine?.name === 'Dictionary' ? linkedTable : (loading?.table ?? null),
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
 		isPartial: !parsed || parsed.unreadable.length > 0,
 	};
 }
 
-function readString(expression: Expression): string | undefined {
-	return expression.kind === 'string' ? expression.value : undefined;
+function readEngineTable(engine: FunctionCall): TableArgument | null {
+	const rule: TableArgumentRule | null = findTableArgumentRule(engine.name);
+
+	return rule && readTableArgument(engine, rule);
 }
 
 function readLoading(

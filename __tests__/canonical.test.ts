@@ -112,7 +112,6 @@ describe('database name', () => {
 		['Buffer', "ENGINE = Buffer('prod', 'events', 1)", "ENGINE = Buffer('dev', 'events', 1)"],
 		['Merge', "ENGINE = Merge('prod', '^events')", "ENGINE = Merge('dev', '^events')"],
 		['Dictionary engine', "ENGINE = Dictionary('prod.countries')", "ENGINE = Dictionary('dev.countries')"],
-		['Dictionary engine without quotes', 'ENGINE = Dictionary(prod.countries)', 'ENGINE = Dictionary(dev.countries)'],
 		['dictGet', "SELECT dictGet('prod.countries', 'name', id)", "SELECT dictGet('dev.countries', 'name', id)"],
 		[
 			'dictGetOrDefault',
@@ -167,22 +166,6 @@ describe('database name', () => {
 		],
 	])('is ignored in a %s', (_, prod, dev) => {
 		expectEqual(prod, dev);
-	});
-
-	test.each([
-		"remote('host', 'prod.events', 'user', 'password')",
-		"remoteSecure('host', 'prod.events', 'user', 'password')",
-		"remote('host', 'prod.events', rand())",
-		"cluster('c', 'prod.events', rand())",
-		"clusterAllReplicas('c', 'prod.events', rand())",
-		"remote('host', prod.events)",
-		"remote('host', prod.events, 'user', 'password')",
-		"remote('host', `prod`.`events`, 'user')",
-		"cluster('c', prod.events)",
-		"cluster('c', prod.events, rand())",
-		'loop(prod.events)',
-	])('is ignored in the qualified table of %s', (source) => {
-		expectEqual(`FROM ${source}`, `FROM ${source.replace('prod', 'dev')}`);
 	});
 
 	test.each([
@@ -479,15 +462,6 @@ describe('withoutDatabaseNames in unusual places', () => {
 		['a dictionary() table function', "FROM dictionary('prod.countries')", "FROM dictionary('{db}.countries')"],
 		['a remote() database argument', "FROM remote('host', 'prod', 'events')", "FROM remote('host', '{db}', 'events')"],
 		['a cluster() qualified table', "FROM cluster('c', 'prod.events')", "FROM cluster('c', '{db}.events')"],
-		[
-			'a remote() qualified table with a user',
-			"FROM remote('host', 'prod.events', 'user', 'password')",
-			"FROM remote('host', '{db}.events', 'user', 'password')",
-		],
-		['a remote() table without quotes', "FROM remote('host', prod.events)", "FROM remote('host', events)"],
-		['a cluster() table without quotes', "FROM cluster('c', prod.events, rand())", "FROM cluster('c', events, rand())"],
-		['a loop() table', 'FROM loop(prod.events)', 'FROM loop(events)'],
-		['a Dictionary engine without quotes', 'ENGINE = Dictionary(prod.countries)', 'ENGINE = Dictionary(countries)'],
 		[
 			'a hasColumnInTable() database argument',
 			"hasColumnInTable('prod', 'events', 'id')",

@@ -11,7 +11,8 @@
  */
 import type { ChTable } from '@/app/db/tables';
 import type { NameUse } from './names';
-import { readName, type Name } from './parser';
+import type { Name } from './parser';
+import type { TableArgument } from './tableArguments';
 
 export type TableRead = {
 	name: string;
@@ -29,8 +30,8 @@ const readOrder = ['from', 'from-dictionary', 'comma', 'join', 'join-dictionary'
 
 export const serverDefaultDatabase = 'default';
 
-export function qualifyName(name: string, database: string): string {
-	return name.includes('.') ? name : `${database}.${name}`;
+export function resolveArgument({ database, table }: TableArgument, defaultDatabase: string): string {
+	return `${database ?? defaultDatabase}.${table}`;
 }
 
 export function findJoinGetDatabases({ engine, database }: ChTable): [string, ...string[]] {
@@ -42,18 +43,18 @@ export function findLookups(names: readonly NameUse[], table: ChTable): [string,
 
 	return names.flatMap((use): [string, ...string[]][] => {
 		if (use.kind === 'dictionary') {
-			const isColumn: boolean = use.node.kind === 'identifier' && use.node.parts.length === 1;
+			const isColumn: boolean = use.node.form === 'names' && use.node.names.length === 1;
 
-			return isColumn ? [] : [[qualifyName(readName(use.node), table.database)]];
+			return isColumn ? [] : [[resolveArgument(use.node, table.database)]];
 		}
 
 		if (use.kind !== 'join-table') {
 			return [];
 		}
 
-		const name: string = readName(use.node);
+		const resolve = (database: string): string => resolveArgument(use.node, database);
 
-		return [name.includes('.') ? [name] : [`${first}.${name}`, ...others.map((database) => `${database}.${name}`)]];
+		return [use.node.database === null ? [resolve(first), ...others.map(resolve)] : [resolve(first)]];
 	});
 }
 
@@ -82,7 +83,7 @@ export function findReads(names: readonly NameUse[], database: string, defaultDa
 					return [
 						{
 							kind: use.join === 'comma' ? 'comma' : use.join === 'join' ? 'join-dictionary' : 'from-dictionary',
-							name: qualifyName(readName(use.node), database),
+							name: resolveArgument(use.node, database),
 							isJoin: use.join !== 'first',
 							mayBeColumn: false,
 						},

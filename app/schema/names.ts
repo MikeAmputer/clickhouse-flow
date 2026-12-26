@@ -7,9 +7,11 @@
  *   set                x IN shop.orders, in(x, shop.orders)
  *   dictionary         dictGet('shop.countries', ...), dictHas(...), dictIsIn(...)
  *   join-table         joinGet('shop.prices', ...)
+ *   other-argument     remote('host', shop.orders), ENGINE = Buffer('shop', 'orders', ...)
  *   column             shop.orders.id, shop.orders.*
  *
- * It only finds names. references.ts decides which tables they are.
+ * It only finds names. references.ts decides which tables they are. tableArguments.ts knows which functions and engines
+ * get a table in their arguments.
  *
  * After IN, a name may also be a column: `x IN o.ids`. `mayBeColumn` is true if the query itself declares `o`.
  */
@@ -24,25 +26,24 @@ import {
 	type JoinKind,
 	type Name,
 	type Query,
-	type StringLiteral,
 	type TableName,
 	type TableSource,
 	type Visitor,
 } from './parser';
+import { findTableArgumentRule, readTableArgument, type TableArgument, type TableArgumentRule } from './tableArguments';
 
 export type NameUse =
 	| { kind: 'table'; node: TableName; alias: Name | null; join: JoinKind; isCommonTable: boolean }
 	| { kind: 'table-function'; node: FunctionCall }
-	| { kind: 'dictionary-table'; node: StringLiteral | Identifier; join: JoinKind }
+	| { kind: 'dictionary-table'; node: TableArgument; join: JoinKind }
 	| { kind: 'set'; node: Identifier; isOperator: boolean; isCommonTable: boolean; mayBeColumn: boolean }
-	| { kind: 'dictionary'; node: StringLiteral | Identifier }
-	| { kind: 'join-table'; node: StringLiteral | Identifier }
+	| { kind: 'dictionary'; node: TableArgument }
+	| { kind: 'join-table'; node: TableArgument }
+	| { kind: 'other-argument'; node: TableArgument }
 	| { kind: 'column'; node: Identifier };
 
 const setFunctionRegex =
 	/^(?:in|notIn|nullIn|notNullIn|globalIn|globalNotIn|globalNullIn|globalNotNullIn)(?:IgnoreSet)?$/;
-const dictionaryFunctionRegex = /^dict(?:Get\w*|Has|IsIn)$/;
-const joinFunctionRegex = /^joinGet/;
 
 export function findStatementNames(statement: CreateStatement): NameUse[] {
 	return findNames((visitor) => walkStatement(statement, visitor));
@@ -60,6 +61,7 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 	const names: NameUse[] = [];
 	const aliases: Set<string> = new Set();
 	const readTables: Set<string> = new Set();
+	const joins: Map<FunctionCall, JoinKind> = new Map();
 
 	walk({
 		visitTable: ({ source, alias }: TableSource, join, commonTables) => {
@@ -68,13 +70,8 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 			}
 
 			if (source.kind === 'function') {
-				const dictionary: StringLiteral | Identifier | null = findDictionaryTable(source);
-
+				joins.set(source, join);
 				names.push({ kind: 'table-function', node: source });
-
-				if (dictionary) {
-					names.push({ kind: 'dictionary-table', node: dictionary, join });
-				}
 			}
 
 			if (source.kind === 'table' && !source.isString) {
@@ -105,7 +102,7 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 				names.push({ kind: 'column', node: expression.source });
 			} else if (expression.kind === 'function') {
 				const set: Identifier | null = findSet(expression);
-				const lookup: NameUse | null = findLookup(expression);
+				const tableArgument: NameUse | null = findTableArgument(expression, joins.get(expression) ?? null);
 
 				if (set) {
 					names.push({
@@ -117,8 +114,8 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 					});
 				}
 
-				if (lookup) {
-					names.push(lookup);
+				if (tableArgument) {
+					names.push(tableArgument);
 				}
 			}
 		},
@@ -160,26 +157,21 @@ function findSet({ name, arguments: args }: FunctionCall): Identifier | null {
 	return set?.kind === 'identifier' && set.parts.length <= 2 ? set : null;
 }
 
-function findLookup({ name, arguments: args }: FunctionCall): NameUse | null {
-	const [target] = args ?? [];
+function findTableArgument(call: FunctionCall, join: JoinKind | null): NameUse | null {
+	const rule: TableArgumentRule | null = findTableArgumentRule(call.name);
+	const node: TableArgument | null = rule && readTableArgument(call, rule);
 
-	if (target?.kind !== 'string' && (target?.kind !== 'identifier' || target.parts.length > 2)) {
+	if (!rule || !node) {
 		return null;
 	}
 
-	if (dictionaryFunctionRegex.test(name)) {
-		return { kind: 'dictionary', node: target };
+	switch (rule.kind) {
+		case 'dictionary':
+		case 'join-table':
+			return { kind: rule.kind, node };
+		case 'dictionary-table':
+			return join === null ? { kind: 'other-argument', node } : { kind: 'dictionary-table', node, join };
+		case 'other':
+			return { kind: 'other-argument', node };
 	}
-
-	return joinFunctionRegex.test(name) ? { kind: 'join-table', node: target } : null;
-}
-
-function findDictionaryTable({ name, arguments: args }: FunctionCall): StringLiteral | Identifier | null {
-	const [target] = args ?? [];
-
-	return name.toLowerCase() === 'dictionary' &&
-		args?.length === 1 &&
-		(target.kind === 'string' || target.kind === 'identifier')
-		? target
-		: null;
 }

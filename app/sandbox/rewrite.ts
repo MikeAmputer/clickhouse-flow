@@ -20,12 +20,13 @@
 import type { ChTable } from '@/app/db/tables';
 import type { ObjectDefinition } from '@/app/schema/definition';
 import type { NameUse } from '@/app/schema/names';
+import { resolveArgument } from '@/app/schema/references';
 import { findBaseEngine, removeReplicaArguments } from '@/app/schema/replication';
 import { applyEdits, replaceRange, type Edit } from '@/app/schema/edits';
+import type { TableArgument } from '@/app/schema/tableArguments';
 import {
 	quoteIdentifier,
 	quoteString,
-	readName,
 	textOf,
 	type ColumnDefinition,
 	type CreateStatement,
@@ -33,7 +34,6 @@ import {
 	type Identifier,
 	type ListItem,
 	type SourceRange,
-	type StringLiteral,
 	type TableName,
 } from '@/app/schema/parser';
 
@@ -269,6 +269,8 @@ function renameUse(use: NameUse, readTables: ReadonlySet<string>, options: Renam
 			return renameQualifier(use.node, readTables, options);
 		case 'join-table':
 			return renameJoinTable(use.node, options);
+		case 'other-argument':
+			return { edits: [] };
 		default:
 			return renameDictionary(use.node, options);
 	}
@@ -324,35 +326,33 @@ function renameQualifier(
 }
 
 function renameJoinTable(
-	node: StringLiteral | Identifier,
+	node: TableArgument,
 	{ renames, defaultDatabase, otherJoinGetDatabases = [] }: RenameOptions,
 ): Renaming {
-	const name: string = readName(node);
-
-	if (name.includes('.')) {
-		return renameArgument(node, name, renames);
+	if (node.database !== null) {
+		return renameArgument(node, resolveArgument(node, defaultDatabase), renames);
 	}
 
-	const candidates: string[] = [defaultDatabase, ...otherJoinGetDatabases].map((database) => `${database}.${name}`);
+	const candidates: string[] = [defaultDatabase, ...otherJoinGetDatabases].map((database) =>
+		resolveArgument(node, database),
+	);
 
 	return {
 		...renameArgument(node, candidates.find((candidate) => renames.has(candidate)) ?? candidates[0], renames),
-		bareName: name,
+		bareName: node.table ?? '',
 	};
 }
 
-function renameDictionary(node: StringLiteral | Identifier, { renames, defaultDatabase }: RenameOptions): Renaming {
-	const name: string = readName(node);
+function renameDictionary(node: TableArgument, { renames, defaultDatabase }: RenameOptions): Renaming {
+	const name: string = resolveArgument(node, defaultDatabase);
 
-	if (name.includes('.')) {
+	if (node.database !== null) {
 		return renameArgument(node, name, renames);
 	}
 
-	const qualified: string = `${defaultDatabase}.${name}`;
-
 	return {
-		...(node.kind === 'string' && renames.has(qualified) ? renameArgument(node, qualified, renames) : { edits: [] }),
-		bareName: name,
+		...(node.form === 'text' && renames.has(name) ? renameArgument(node, name, renames) : { edits: [] }),
+		bareName: node.table ?? '',
 	};
 }
 

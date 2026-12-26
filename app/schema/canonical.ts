@@ -20,6 +20,7 @@ import type { ObjectDefinition, DictionaryLoading } from './definition';
 import { findExpressionNames, type NameUse } from './names';
 import { findBaseEngine, removeReplicaArguments } from './replication';
 import { applyEdits, replaceRange, type Edit } from './edits';
+import type { TableArgument } from './tableArguments';
 import {
 	parseExpressions,
 	quoteIdentifier,
@@ -27,8 +28,6 @@ import {
 	textOf,
 	tokenize,
 	unquote,
-	walkExpressions,
-	walkStatement,
 	type CreateStatement,
 	type Expression,
 	type FunctionCall,
@@ -37,7 +36,6 @@ import {
 	type Setting,
 	type SourceRange,
 	type Token,
-	type Visitor,
 } from './parser';
 
 export type Normalization = {
@@ -81,14 +79,6 @@ const readablePlaceholders: Placeholders = { qualifier: '', database: '{db}' };
 const mask = '?';
 const plainIdentifierRegex = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
 const s3CompressionRegex = /^(?:auto|none|gzip|gz|deflate|brotli|br|xz|lzma|zstd|zst|lz4|bz2|snappy)$/i;
-const leadingDatabaseFunctions: ReadonlySet<string> = new Set([
-	'merge',
-	'loop',
-	'hasColumnInTable',
-	'mergeTreeIndex',
-	'mergeTreeProjection',
-]);
-const remoteTableFunctions: ReadonlySet<string> = new Set(['remote', 'remoteSecure', 'cluster', 'clusterAllReplicas']);
 const environmentSettings: ReadonlySet<string> = new Set([
 	'kafka_broker_list',
 	'kafka_group_name',
@@ -191,10 +181,7 @@ export function canonicalExpression(sql: string, options: Normalization): string
 	const expressions: Expression[] = parseExpressions(sql)?.value ?? [];
 	const context: Context = { options, placeholders: canonicalPlaceholders };
 
-	return render(tokenize(sql), [
-		...editNames(findExpressionNames(expressions), context),
-		...editCalls((visitor) => walkExpressions(expressions, visitor), context),
-	]);
+	return render(tokenize(sql), editNames(findExpressionNames(expressions), context));
 }
 
 export function canonicalText(sql: string): string {
@@ -225,8 +212,7 @@ function findNameEdits(
 			table ? editTableName(table.database, table.table, context) : [],
 		),
 		...editNames(names, context),
-		...editCalls((visitor) => walkStatement(statement, visitor), context),
-		...editEngine(storage?.engine ?? null, context),
+		...editEnginePath(storage?.engine ?? null, context),
 		...(loading?.sourceType === 'CLICKHOUSE' && dictionary?.source?.arguments
 			? editSource(dictionary.source.arguments, loading, sql, context)
 			: []),
@@ -262,7 +248,8 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 			case 'dictionary':
 			case 'dictionary-table':
 			case 'join-table':
-				return editQualifiedName(use.node, context);
+			case 'other-argument':
+				return editTableArgument(use.node, context);
 			default:
 				return [];
 		}
@@ -278,76 +265,37 @@ function editTableName(database: Name | null, table: Name, { options, placeholde
 		: edits;
 }
 
-function editCalls(walk: (visitor: Visitor) => void, context: Context): Edit[] {
-	const edits: Edit[] = [];
+function editTableArgument(argument: TableArgument, context: Context): Edit[] {
+	const { database, table }: TableArgument = argument;
+	const { options, placeholders }: Context = context;
 
-	walk({
-		visitExpression: (expression) => {
-			if (expression.kind !== 'function') {
-				return;
-			}
+	if (argument.form === 'names') {
+		const [first, second] = argument.names;
 
-			const args: Expression[] = expression.arguments ?? [];
+		return second ? editTableName(first, second, context) : [];
+	}
 
-			if (leadingDatabaseFunctions.has(expression.name) && args.length > 1) {
-				edits.push(...editDatabaseArgument(args[0], context));
-			} else if (expression.name === 'loop') {
-				edits.push(...editQualifiedName(args[0], context));
-			} else if (remoteTableFunctions.has(expression.name)) {
-				edits.push(
-					...editQualifiedName(args[1], context),
-					...(args.length > 2 ? editDatabaseArgument(args[1], context) : []),
-				);
-			}
-		},
-	});
+	if (database === null || !options.databases.has(database)) {
+		return [];
+	}
 
-	return edits;
+	if (argument.form === 'separate') {
+		return [replaceRange(argument.databaseRange, quoteString(placeholders.database))];
+	}
+
+	const quote: (text: string) => string = argument.isString ? quoteString : quoteIdentifier;
+
+	return [replaceRange(argument, quote(`${placeholders.database}.${table}`))];
 }
 
-function editEngine(engine: FunctionCall | null, context: Context): Edit[] {
+function editEnginePath(engine: FunctionCall | null, context: Context): Edit[] {
 	const [first, second] = engine?.arguments ?? [];
 
-	switch (engine?.name) {
-		case 'Distributed':
-			return editDatabaseArgument(second, context);
-		case 'Buffer':
-		case 'Merge':
-			return editDatabaseArgument(first, context);
-		case 'Dictionary':
-			return editQualifiedName(first, context);
-		case 'File':
-			return editPath(second, context);
-		default:
-			return engine && findBaseEngine(engine.name) ? editPath(first, context) : [];
+	if (engine?.name === 'File') {
+		return editPath(second, context);
 	}
-}
 
-function editDatabaseArgument(argument: Expression | undefined, { options, placeholders }: Context): Edit[] {
-	const name: string | null =
-		argument?.kind === 'string'
-			? argument.value
-			: argument?.kind === 'identifier' && argument.parts.length === 1
-				? argument.parts[0].text
-				: null;
-
-	return argument && name !== null && options.databases.has(name)
-		? [replaceRange(argument, quoteString(placeholders.database))]
-		: [];
-}
-
-function editQualifiedName(argument: Expression | undefined, context: Context): Edit[] {
-	return argument?.kind === 'identifier' && argument.parts.length === 2
-		? editTableName(argument.parts[0], argument.parts[1], context)
-		: editQualifiedString(argument, context);
-}
-
-function editQualifiedString(argument: Expression | undefined, { options, placeholders }: Context): Edit[] {
-	const dot: number = argument?.kind === 'string' ? argument.value.indexOf('.') : -1;
-
-	return argument?.kind === 'string' && dot > 0 && options.databases.has(argument.value.slice(0, dot))
-		? [replaceRange(argument, quoteString(`${placeholders.database}${argument.value.slice(dot)}`))]
-		: [];
+	return engine && findBaseEngine(engine.name) ? editPath(first, context) : [];
 }
 
 function editPath(argument: Expression | undefined, { options, placeholders }: Context): Edit[] {
