@@ -40,6 +40,7 @@ import type {
 	RefreshDefinition,
 	Security,
 	Select,
+	Setting,
 	SourceRange,
 	StatementKind,
 	Storage,
@@ -363,7 +364,9 @@ function parseStoragePart(cursor: Cursor, storage: Storage): boolean {
 	const start: number = cursor.position;
 
 	if (cursor.takeKeyword('SETTINGS')) {
-		storage.settings = { settings: parseSettings(cursor), ...cursor.rangeFrom(start) };
+		const settings: Setting[] = parseSettings(cursor);
+
+		storage.settings ??= { settings, ...cursor.rangeFrom(start) };
 
 		return true;
 	}

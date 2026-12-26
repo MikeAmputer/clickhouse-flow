@@ -209,6 +209,14 @@ test('the expressions of a stream are kept', () => {
 	);
 });
 
+test('the settings of a query do not replace the settings of a table', () => {
+	const { storage } = readCreate(
+		'CREATE TABLE d.t (`id` UInt8) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1 SETTINGS log_queries = 1',
+	);
+
+	expect(storage?.settings?.settings.map(({ name }) => name)).toEqual(['index_granularity']);
+});
+
 describe('data types', () => {
 	it.each([
 		['Array(Nullable(UInt8))', 'Array(Nullable(UInt8))'],
