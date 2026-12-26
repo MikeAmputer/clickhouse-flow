@@ -1,4 +1,4 @@
-import { normalizeDdl, type DdlNormalization } from '@/app/schema/ChDdl';
+import { canonicalText } from '@/app/schema/ChCanonical';
 
 export type DiffSegment = {
 	text: string;
@@ -22,13 +22,6 @@ type SourceLine = {
 };
 
 type IndexPair = [baseIndex: number, targetIndex: number];
-
-const verbatim: DdlNormalization = {
-	databases: new Set(),
-	objectNames: new Map(),
-	maskEnvironment: false,
-	ignoreReplication: false,
-};
 
 const wordRegex = /\s+|[\p{L}\p{N}_$]+|./gu;
 const minimumSimilarity = 0.5;
@@ -66,7 +59,7 @@ function splitLines(text: string | null): SourceLine[] {
 	return text.split('\n').map((line, index) => ({
 		number: index + 1,
 		text: line,
-		key: normalizeDdl(line.replace(/,\s*$/, ''), verbatim),
+		key: canonicalText(line.replace(/,\s*$/, '')),
 	}));
 }
 

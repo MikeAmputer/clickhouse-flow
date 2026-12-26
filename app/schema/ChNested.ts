@@ -15,7 +15,7 @@
  * A name is quoted unless it consists of letters, digits and underscores.
  */
 
-import { blankQuoted, unquote } from './ChQuoting';
+import { parseDataType, type DataType, type TypeArgument } from './parser';
 
 export type NestedField = {
 	name: string;
@@ -27,30 +27,24 @@ export type NestedType = {
 	fields: NestedField[];
 };
 
-type NestedParts = {
-	opening: string;
-	fields: string[];
-	closing: string;
-};
-
 export const maxInlineTypeLength = 40;
 
 const definitionIndent = '    ';
-const nestedOpeningRegex = /^(?:Array\()*Nested\(/;
-const nestedFieldRegex = /^(`(?:[^`\\]|\\.|``)*`|\w+)\s+(\S[\s\S]*)$/;
-const typeCallRegex = /^(\w+)\(([\s\S]*)\)$/;
-const listTypeRegex = /^(?:Nested|Tuple|Enum8|Enum16|Variant|JSON)$/;
+const listTypes: ReadonlySet<string> = new Set(['Nested', 'Tuple', 'Enum8', 'Enum16', 'Variant', 'JSON']);
+const typesWithFields: ReadonlySet<string> = new Set(['Nested', 'Tuple', 'JSON', 'Object']);
 
 export function parseNestedType(type: string): NestedType | null {
-	const parts: NestedParts | null = splitNestedType(type);
+	const parsed: DataType | null = parseDataType(type);
+	const members: TypeArgument[] = (parsed && findNestedMembers(parsed)) ?? [];
+	const fields: NestedField[] = members.flatMap((member) =>
+		member.kind === 'type' && member.name
+			? [{ name: member.name.text, type: type.slice(member.type.start, member.type.end) }]
+			: [],
+	);
 
-	if (!parts) {
-		return null;
-	}
-
-	const fields: (NestedField | null)[] = parts.fields.map(parseField);
-
-	return fields.every((field) => field !== null) ? { label: `${parts.opening}…${parts.closing}`, fields } : null;
+	return fields.length > 0 && fields.length === members.length
+		? { label: `${type.slice(0, members[0].start)}…${type.slice(members[members.length - 1].end)}`, fields }
+		: null;
 }
 
 export function listNestedFields(column: NestedField): NestedField[] {
@@ -60,69 +54,51 @@ export function listNestedFields(column: NestedField): NestedField[] {
 	}));
 }
 
-export function formatType(type: string): string {
-	const match: RegExpExecArray | null = typeCallRegex.exec(type);
+export function hasFields(type: string): boolean {
+	const parsed: DataType | null = parseDataType(type);
 
-	if (!match) {
+	return parsed !== null && containsType(parsed, typesWithFields);
+}
+
+export function formatType(type: string): string {
+	const parsed: DataType | null = parseDataType(type);
+
+	return parsed ? formatParsedType(type, parsed) : type;
+}
+
+function formatParsedType(sql: string, { name, arguments: args, start, end }: DataType): string {
+	const type: string = sql.slice(start, end);
+
+	if (!args || args.length === 0) {
 		return type;
 	}
 
-	const [, name, body] = match;
-	const items: string[] = splitFields(body).map(formatField);
+	const items: string[] = args.map((argument) =>
+		argument.kind === 'type'
+			? `${sql.slice(argument.start, argument.type.start)}${formatParsedType(sql, argument.type)}`
+			: sql.slice(argument.start, argument.end),
+	);
 	const hasLines: boolean = items.some((item) => item.includes('\n'));
 
-	if (listTypeRegex.test(name) && (hasLines || name === 'Nested' || type.length > maxInlineTypeLength)) {
+	if (listTypes.has(name) && (hasLines || name === 'Nested' || type.length > maxInlineTypeLength)) {
 		return `${name}(\n${items.join(',\n').replace(/^/gm, definitionIndent)}\n)`;
 	}
 
 	return hasLines ? `${name}(${items.join(', ')})` : type;
 }
 
-function splitNestedType(type: string): NestedParts | null {
-	const opening: string | undefined = nestedOpeningRegex.exec(type)?.[0];
+function findNestedMembers({ name, arguments: args }: DataType): TypeArgument[] | null {
+	const [first] = args ?? [];
 
-	if (opening === undefined) {
-		return null;
+	if (name === 'Nested') {
+		return args;
 	}
 
-	const closing: string = ')'.repeat(opening.split('(').length - 1);
-
-	return { opening, fields: splitFields(type.slice(opening.length, -closing.length)), closing };
+	return name === 'Array' && first?.kind === 'type' ? findNestedMembers(first.type) : null;
 }
 
-export function splitFields(text: string): string[] {
-	const result: string[] = [];
-	let depth: number = 0;
-	let start: number = 0;
-
-	Array.from(blankQuoted(text).matchAll(/[(),]/g)).forEach(({ 0: character, index }) => {
-		if (character === '(') {
-			depth++;
-		} else if (character === ')') {
-			depth--;
-		} else if (depth === 0) {
-			result.push(text.slice(start, index));
-			start = index + 1;
-		}
-	});
-
-	return [...result, text.slice(start)].map((field) => field.trim());
-}
-
-function formatField(text: string): string {
-	const match: RegExpExecArray | null = nestedFieldRegex.exec(text);
-
-	return match ? `${match[1]} ${formatType(match[2])}` : formatType(text);
-}
-
-function parseField(text: string): NestedField | null {
-	const match: RegExpExecArray | null = nestedFieldRegex.exec(text);
-
-	if (!match) {
-		return null;
-	}
-
-	const [, name, type] = match;
-
-	return { name: name.startsWith('`') ? unquote(name) : name, type };
+function containsType({ name, arguments: args }: DataType, names: ReadonlySet<string>): boolean {
+	return (
+		names.has(name) || (args ?? []).some((argument) => argument.kind === 'type' && containsType(argument.type, names))
+	);
 }

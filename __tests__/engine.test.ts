@@ -1,5 +1,23 @@
-import { getEngineRepresentation, stripOuterParentheses, type EngineRepresentation } from '@/app/utils/engine';
+import * as engines from '@/app/utils/engine';
+import type { EngineRepresentation } from '@/app/utils/engine';
 import type { EngineArgumentsStyle } from '@/app/config';
+import type { ChTable } from '@/app/db/tables';
+import { readDefinition } from '@/app/schema/ChDefinition';
+
+const { stripOuterParentheses } = engines;
+
+const getEngineRepresentation = (
+	engine: string,
+	engineFull: string,
+	style: EngineArgumentsStyle,
+): EngineRepresentation =>
+	engines.getEngineRepresentation(
+		{
+			table: { engine, engineFull } as ChTable,
+			definition: readDefinition({ database: 'db', engineFull, createCommand: '' }),
+		},
+		style,
+	);
 
 const styles: EngineArgumentsStyle[] = ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS'];
 

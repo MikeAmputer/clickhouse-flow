@@ -281,8 +281,14 @@ export type DictionaryDefinition = {
 
 export type StatementKind = 'table' | 'view' | 'materialized-view' | 'dictionary';
 
+export type Security = {
+	definer: (SourceRange & { user: SourceRange }) | null;
+	mode: (SourceRange & { name: 'DEFINER' | 'INVOKER' | 'NONE' }) | null;
+};
+
 export type CreateStatement = SourceRange & {
 	kind: StatementKind;
+	security: Security;
 	name: TableName;
 	refresh: RefreshDefinition | null;
 	target: TableName | null;

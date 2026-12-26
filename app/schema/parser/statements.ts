@@ -38,6 +38,7 @@ import type {
 	Name,
 	OtherDefinition,
 	RefreshDefinition,
+	Security,
 	Select,
 	SourceRange,
 	StatementKind,
@@ -93,12 +94,14 @@ const innerTargetKeywords: readonly string[] = [
 
 export function parseCreateStatement(cursor: Cursor): CreateStatement {
 	const start: number = cursor.position;
-	const kind: StatementKind = parseStatementKind(cursor);
+	const security: Security = { definer: null, mode: null };
+	const kind: StatementKind = parseStatementKind(cursor, security);
 
 	cursor.takeKeyword('IF NOT EXISTS');
 
 	const statement: CreateStatement = {
 		kind,
+		security,
 		name: parseTableName(cursor),
 		refresh: null,
 		target: null,
@@ -140,9 +143,10 @@ export function parseStorage(cursor: Cursor): Storage {
 	return { ...storage, ...cursor.rangeFrom(start) };
 }
 
-function parseStatementKind(cursor: Cursor): StatementKind {
+function parseStatementKind(cursor: Cursor, security: Security): StatementKind {
 	cursor.expectAnyKeyword(['CREATE OR REPLACE', 'CREATE', 'ATTACH', 'REPLACE']);
-	skipSecurity(cursor);
+
+	while (parseSecurity(cursor, security));
 
 	const isMaterialized: boolean = cursor.takeKeyword('MATERIALIZED');
 
@@ -187,7 +191,7 @@ function parseStatementPart(cursor: Cursor, statement: CreateStatement): boolean
 		return true;
 	}
 
-	if (skipSecurity(cursor) || cursor.takeAnyKeyword(['POPULATE', 'EMPTY', 'CLONE'])) {
+	if (parseSecurity(cursor, statement.security) || cursor.takeAnyKeyword(['POPULATE', 'EMPTY', 'CLONE'])) {
 		return true;
 	}
 
@@ -300,9 +304,15 @@ function parseInnerTarget(cursor: Cursor, statement: CreateStatement): boolean {
 	return true;
 }
 
-function skipSecurity(cursor: Cursor): boolean {
+function parseSecurity(cursor: Cursor, security: Security): boolean {
+	const start: number = cursor.position;
+
 	if (cursor.takeKeyword('SQL SECURITY')) {
-		return cursor.takeAnyKeyword(['DEFINER', 'INVOKER', 'NONE']) !== null;
+		const name = cursor.expectAnyKeyword(['DEFINER', 'INVOKER', 'NONE'] as const);
+
+		security.mode = { name, ...cursor.rangeFrom(start) };
+
+		return true;
 	}
 
 	if (!cursor.takeKeyword('DEFINER')) {
@@ -311,6 +321,8 @@ function skipSecurity(cursor: Cursor): boolean {
 
 	cursor.takeSymbol('=');
 
+	const userStart: number = cursor.position;
+
 	if (cursor.takeString() === null) {
 		cursor.expectName();
 	}
@@ -318,6 +330,8 @@ function skipSecurity(cursor: Cursor): boolean {
 	if (cursor.takeSymbol('@') && cursor.takeString() === null) {
 		parseCompoundIdentifier(cursor);
 	}
+
+	security.definer = { user: cursor.rangeFrom(userStart), ...cursor.rangeFrom(start) };
 
 	return true;
 }

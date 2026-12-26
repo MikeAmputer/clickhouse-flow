@@ -1,7 +1,14 @@
 import type { ChColumn } from '@/app/db/columns';
 import type { ChTable } from '@/app/db/tables';
-import { normalizeDdl, normalizeEngine, splitDefinition, type DdlDefinition, type DdlNormalization } from './ChDdl';
+import {
+	canonicalExpression,
+	canonicalizeDefinition,
+	canonicalText,
+	type CanonicalDefinition,
+	type Normalization,
+} from './ChCanonical';
 import { ChModel, type TableEntry } from './ChModel';
+import { hasFields } from './ChNested';
 
 export type SchemaSide = {
 	databases: string[];
@@ -60,8 +67,8 @@ export type SchemaDiff = {
 	objects: ObjectDiff[];
 	edges: EdgeDiff[];
 	normalization: {
-		base: DdlNormalization;
-		target: DdlNormalization;
+		base: Normalization;
+		target: Normalization;
 	};
 };
 
@@ -70,7 +77,7 @@ export type SchemaDiffResult = { ok: true; diff: SchemaDiff } | { ok: false; err
 type PreparedSide = {
 	entries: Map<string, TableEntry>;
 	edges: Map<string, PreparedEdge>;
-	normalization: DdlNormalization;
+	normalization: Normalization;
 };
 
 type PreparedEdge = {
@@ -79,7 +86,6 @@ type PreparedEdge = {
 	kind: EdgeKind;
 };
 
-const compositeTypeRegex = /\b(?:Nested|Tuple|JSON|Object)\b/;
 const temporaryInnerTableRegex = /^\.tmp\.inner(?:_id)?\./;
 
 export function compareSchemas(base: SchemaSide, target: SchemaSide, options: DiffOptions): SchemaDiffResult {
@@ -148,7 +154,7 @@ function prepareSide(side: SchemaSide, singleDatabase: boolean, options: DiffOpt
 			tableNames: new Set(tables.map((table) => table.name)),
 			columnNames: new Set(
 				side.columns
-					.filter((column) => column.name.includes('.') || compositeTypeRegex.test(column.type))
+					.filter((column) => column.name.includes('.') || hasFields(column.type))
 					.map((column) => column.name),
 			),
 			objectNames: innerNames,
@@ -244,12 +250,11 @@ function findChanges(
 	base: TableEntry,
 	target: TableEntry,
 	columns: ColumnDiff[],
-	baseNormalization: DdlNormalization,
-	targetNormalization: DdlNormalization,
+	baseNormalization: Normalization,
+	targetNormalization: Normalization,
 ): ObjectChange[] {
-	const differs = (baseSql: string | null, targetSql: string | null): boolean =>
-		normalizeDdl(baseSql ?? '', baseNormalization) !== normalizeDdl(targetSql ?? '', targetNormalization);
-
+	const baseDefinition: CanonicalDefinition = canonicalizeDefinition(base, baseNormalization);
+	const targetDefinition: CanonicalDefinition = canonicalizeDefinition(target, targetNormalization);
 	const changes: ObjectChange[] = [];
 
 	if (columns.some((column) => column.status !== 'same')) {
@@ -260,30 +265,24 @@ function findChanges(
 		changes.push('columnOrder');
 	}
 
-	if (
-		normalizeEngine(base.table.engineFull || base.table.engine, baseNormalization) !==
-		normalizeEngine(target.table.engineFull || target.table.engine, targetNormalization)
-	) {
+	if (baseDefinition.engine !== targetDefinition.engine) {
 		changes.push('engine');
 	}
 
 	(['sortingKey', 'primaryKey', 'partitionKey', 'samplingKey'] as const).forEach((key) => {
-		if (differs(base.table[key], target.table[key])) {
+		if (
+			canonicalExpression(base.table[key], baseNormalization) !==
+			canonicalExpression(target.table[key], targetNormalization)
+		) {
 			changes.push(key);
 		}
 	});
-
-	const baseDefinition: DdlDefinition = splitDefinition(base.table.createCommand, baseNormalization);
-	const targetDefinition: DdlDefinition = splitDefinition(target.table.createCommand, targetNormalization);
 
 	if (baseDefinition.ttl !== targetDefinition.ttl) {
 		changes.push('ttl');
 	}
 
-	if (
-		normalizeDdl(base.table.asSelect ?? '', { ...baseNormalization, maskEnvironment: false }) !==
-		normalizeDdl(target.table.asSelect ?? '', { ...targetNormalization, maskEnvironment: false })
-	) {
+	if (baseDefinition.query !== targetDefinition.query) {
 		changes.push('query');
 	}
 
@@ -317,7 +316,7 @@ function areComparableEngines(base: string, target: string): boolean {
 	return base === target || (base.endsWith('MergeTree') && target.endsWith('MergeTree'));
 }
 
-function hasDifferentDetails(base: DdlDefinition, target: DdlDefinition): boolean {
+function hasDifferentDetails(base: CanonicalDefinition, target: CanonicalDefinition): boolean {
 	return (
 		base.clauses !== target.clauses ||
 		base.elements.join('\n') !== target.elements.join('\n') ||
@@ -343,14 +342,14 @@ function diffColumns(
 
 		const changes: ColumnChange[] = [];
 
-		if (normalizeDdl(before.type, baseSide.normalization) !== normalizeDdl(column.type, targetSide.normalization)) {
+		if (canonicalText(before.type) !== canonicalText(column.type)) {
 			changes.push('type');
 		}
 
 		if (
 			before.defaultKind !== column.defaultKind ||
-			normalizeDdl(before.defaultExpression, baseSide.normalization) !==
-				normalizeDdl(column.defaultExpression, targetSide.normalization)
+			canonicalExpression(before.defaultExpression, baseSide.normalization) !==
+				canonicalExpression(column.defaultExpression, targetSide.normalization)
 		) {
 			changes.push('default');
 		}

@@ -1,6 +1,12 @@
-import { normalizeDdl, normalizeEngine, withoutDatabaseNames, type DdlNormalization } from '../app/schema/ChDdl';
+import {
+	canonicalizeDefinition,
+	withoutDatabaseNames as readWithoutDatabaseNames,
+	type DefinedTable,
+	type Normalization,
+} from '../app/schema/ChCanonical';
+import { readDefinition } from '../app/schema/ChDefinition';
 
-const options = (database: string, overrides: Partial<DdlNormalization> = {}): DdlNormalization => ({
+const options = (database: string, overrides: Partial<Normalization> = {}): Normalization => ({
 	databases: new Set([database]),
 	objectNames: new Map(),
 	maskEnvironment: false,
@@ -8,9 +14,49 @@ const options = (database: string, overrides: Partial<DdlNormalization> = {}): D
 	...overrides,
 });
 
-const masked = (database: string): DdlNormalization => options(database, { maskEnvironment: true });
+const masked = (database: string): Normalization => options(database, { maskEnvironment: true });
 
-const unreplicated = (database: string): DdlNormalization => options(database, { ignoreReplication: true });
+const unreplicated = (database: string): Normalization => options(database, { ignoreReplication: true });
+
+const surroundings: [start: RegExp, before: string, after: string][] = [
+	[/^CREATE/, '', ''],
+	[/^SELECT/, 'CREATE VIEW v AS ', ''],
+	[/^(?:FROM|WHERE)/, 'CREATE VIEW v AS SELECT 1 ', ''],
+	[/^REFRESH/, 'CREATE MATERIALIZED VIEW v ', ' TO t AS SELECT 1'],
+	[/^DEFINER/, 'CREATE VIEW v ', ' AS SELECT 1'],
+	[/^SOURCE/, 'CREATE DICTIONARY d (id UInt64) PRIMARY KEY id ', ' LAYOUT(FLAT())'],
+	[/^(?:ENGINE|COMMENT)/, 'CREATE TABLE t (id UInt64) ', ''],
+	[/^(?:Distributed|Kafka|Replicated)/, 'CREATE TABLE t (id UInt64) ENGINE = ', ''],
+	[/^/, 'CREATE VIEW v AS SELECT ', ''],
+];
+
+const surround = (part: string): [before: string, after: string] => {
+	const [, before, after] = surroundings.find(([start]) => start.test(part))!;
+
+	return [before, after];
+};
+
+const define = (createCommand: string, engineFull: string = ''): DefinedTable => ({
+	table: { engine: '', engineFull, createCommand, asSelect: null },
+	definition: readDefinition({ database: 'db', engineFull, createCommand }),
+});
+
+const normalizeDdl = (part: string, normalization: Normalization): string => {
+	const [before, after] = surround(part);
+	const { whole, comment } = canonicalizeDefinition(define(`${before}${part}${after}`), normalization);
+
+	return `${whole} ${comment}`;
+};
+
+const normalizeEngine = (engineFull: string, normalization: Normalization): string =>
+	canonicalizeDefinition(define('', engineFull), normalization).engine;
+
+const withoutDatabaseNames = (part: string, normalization: Normalization): string => {
+	const [before, after] = surround(part);
+	const text: string = readWithoutDatabaseNames(define(`${before}${part}${after}`), normalization);
+
+	return text.slice(before.length, text.length - after.length);
+};
 
 const expectEqual = (prod: string, dev: string): void => {
 	expect(normalizeDdl(dev, options('dev'))).toBe(normalizeDdl(prod, options('prod')));
@@ -162,7 +208,7 @@ describe('database name', () => {
 
 describe('object names', () => {
 	test('listed identifiers are renamed', () => {
-		const rename = (database: string, from: string): DdlNormalization =>
+		const rename = (database: string, from: string): Normalization =>
 			options(database, { objectNames: new Map([[from, '.inner.daily']]) });
 
 		expect(normalizeDdl('CREATE TABLE dev.`.inner_id.bbb` (x Date)', rename('dev', '.inner_id.bbb'))).toBe(

@@ -12,8 +12,7 @@
  *   Variant(Type, ...), Dynamic              any of several types, or NULL
  */
 
-import { unquote } from '@/app/schema/ChQuoting';
-import { splitFields } from '@/app/schema/ChNested';
+import { parseDataType, type DataType, type TypeArgument } from '@/app/schema/parser';
 
 export type ParsedType = {
 	name: string;
@@ -36,46 +35,41 @@ const geoTypes: ReadonlyMap<string, string> = new Map([
 	['MultiPolygon', 'Array(Polygon)'],
 ]);
 
-const typeRegex = /^(\w+)(?:\(([\s\S]*)\))?$/;
-const tupleFieldRegex = /^(`(?:[^`\\]|\\.|``)*`|\w+)\s+(\S[\s\S]*)$/;
-
 export function parseType(type: string): ParsedType {
-	const match: RegExpExecArray | null = typeRegex.exec(type.trim());
+	const parsed: DataType | null = parseDataType(type);
 
-	if (!match) {
-		return { name: type, args: [], isNullable: false };
+	return parsed ? readType(type, parsed) : { name: type, args: [], isNullable: false };
+}
+
+export function parseTupleField(text: string): TupleField {
+	const tuple: string = `Tuple(${text})`;
+	const field: TypeArgument | undefined = parseDataType(tuple)?.arguments?.[0];
+
+	return field?.kind === 'type' && field.name
+		? { name: field.name.text, type: tuple.slice(field.type.start, field.type.end) }
+		: { name: null, type: text };
+}
+
+function readType(sql: string, { name, arguments: typeArguments }: DataType): ParsedType {
+	const [first] = typeArguments ?? [];
+
+	if (first?.kind === 'type' && name === 'Nullable') {
+		return { ...readType(sql, first.type), isNullable: true };
 	}
 
-	const [, name, body] = match;
-
-	if (name === 'Nullable') {
-		return { ...parseType(body), isNullable: true };
+	if (first?.kind === 'type' && name === 'LowCardinality') {
+		return readType(sql, first.type);
 	}
 
-	if (name === 'LowCardinality') {
-		return parseType(body);
-	}
+	const args: string[] = (typeArguments ?? []).map(({ start, end }) => sql.slice(start, end));
 
 	if (name === 'Nested') {
-		return { name: 'Array', args: [`Tuple(${body})`], isNullable: false };
+		return { name: 'Array', args: [`Tuple(${args.join(', ')})`], isNullable: false };
 	}
 
-	const args: string[] = body ? splitFields(body) : [];
 	const sameType: string | undefined = name === 'SimpleAggregateFunction' ? args[1] : geoTypes.get(name);
 
 	return sameType === undefined
 		? { name, args, isNullable: name === 'Variant' || name === 'Dynamic' }
 		: parseType(sameType);
-}
-
-export function parseTupleField(text: string): TupleField {
-	const match: RegExpExecArray | null = tupleFieldRegex.exec(text);
-
-	if (!match) {
-		return { name: null, type: text };
-	}
-
-	const [, name, type] = match;
-
-	return { name: name.startsWith('`') ? unquote(name) : name, type };
 }

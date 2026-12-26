@@ -1,5 +1,5 @@
 import type { ComparisonSideInfo } from '@/app/actions';
-import { withoutDatabaseNames } from '@/app/schema/ChDdl';
+import { withoutDatabaseNames } from '@/app/schema/ChCanonical';
 import {
 	compareSchemas,
 	type ColumnDiff,
@@ -132,8 +132,8 @@ function toComparedTableProps(
 
 function toDefinitions(object: ObjectDiff, normalization: SchemaDiff['normalization']): ChTableDefinitions {
 	return {
-		base: object.base && withoutDatabaseNames(object.base.table.createCommand, normalization.base),
-		target: object.target && withoutDatabaseNames(object.target.table.createCommand, normalization.target),
+		base: object.base && withoutDatabaseNames(object.base, normalization.base),
+		target: object.target && withoutDatabaseNames(object.target, normalization.target),
 	};
 }
 
@@ -179,8 +179,7 @@ function findChangedRows(base: TableEntry, target: TableEntry, changes: ObjectCh
 	});
 
 	if (changes.includes('engine')) {
-		const describe = (entry: TableEntry): string =>
-			getEngineRepresentation(entry.table.engine, entry.table.engineFull, 'FULL').label;
+		const describe = (entry: TableEntry): string => getEngineRepresentation(entry, 'FULL').label;
 
 		if (describe(base) !== describe(target)) {
 			result.ENGINE = describeChange(describe(base), describe(target));

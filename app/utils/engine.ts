@@ -1,7 +1,7 @@
 import type { EngineArgumentsStyle } from '@/app/config';
+import type { TableEntry } from '@/app/schema/ChModel';
+import { tokenize, type FunctionCall } from '@/app/schema/parser';
 
-const engineOpeningRegex = /^\w+\s*\(/;
-const argumentTokenRegex = /'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|`(?:[^`\\]|\\.|``)*`|[()[\],]/g;
 const enginesWithHiddenArgumentsRegex = /^(?:Replicated\w*|URL|File|S3)$/;
 const maxShownArguments = 2;
 
@@ -11,95 +11,54 @@ export type EngineRepresentation = {
 	rowArguments: string[];
 };
 
-type EngineCall = {
-	text: string;
-	arguments: string[];
-};
-
 export function getEngineRepresentation(
-	engine: string,
-	engineFull: string,
+	{ table: { engine, engineFull }, definition }: Pick<TableEntry, 'table' | 'definition'>,
 	style: EngineArgumentsStyle,
 ): EngineRepresentation {
-	const call = parseEngineCall(engineFull);
+	const call: FunctionCall | null = definition.storage?.engine ?? null;
 
-	if (call == null) {
+	if (!call?.arguments) {
 		return { label: engine, hiddenArguments: [], rowArguments: [] };
 	}
 
-	const fullLabel: EngineRepresentation = { label: call.text, hiddenArguments: [], rowArguments: [] };
+	const callArguments: string[] = call.arguments.map(({ start, end }) => engineFull.slice(start, end));
+	const fullLabel: EngineRepresentation = {
+		label: `${engine}${engineFull.slice(call.nameRange.end, call.end)}`,
+		hiddenArguments: [],
+		rowArguments: [],
+	};
 
 	if (style === 'FULL') {
 		return fullLabel;
 	}
 
 	if (style === 'ROWS') {
-		return { label: engine, hiddenArguments: [], rowArguments: call.arguments };
+		return { label: engine, hiddenArguments: [], rowArguments: callArguments };
 	}
 
 	const hideArguments =
-		call.arguments.length > 0 &&
+		callArguments.length > 0 &&
 		(style === 'SHORTEN_ALL' ||
-			call.arguments.length > maxShownArguments ||
+			callArguments.length > maxShownArguments ||
 			enginesWithHiddenArgumentsRegex.test(engine));
 
-	return hideArguments ? { label: engine, hiddenArguments: call.arguments, rowArguments: [] } : fullLabel;
+	return hideArguments ? { label: engine, hiddenArguments: callArguments, rowArguments: [] } : fullLabel;
 }
 
 export function stripOuterParentheses(expression: string): string {
-	if (!expression.startsWith('(')) {
-		return expression;
-	}
-
 	let depth = 0;
 
-	for (const match of expression.matchAll(argumentTokenRegex)) {
-		if (match[0] === '(') {
+	for (const { text, kind, start } of tokenize(expression)) {
+		if (kind === 'symbol' && text === '(') {
 			depth++;
-		} else if (match[0] === ')' && --depth === 0) {
-			return match.index === expression.length - 1 ? expression.slice(1, -1) : expression;
+		} else if (kind === 'symbol' && text === ')') {
+			depth--;
+		}
+
+		if (depth === 0) {
+			return start > 0 && start === expression.length - 1 ? expression.slice(1, -1) : expression;
 		}
 	}
 
 	return expression;
-}
-
-function parseEngineCall(engineFull: string): EngineCall | null {
-	if (!engineOpeningRegex.test(engineFull)) {
-		return null;
-	}
-
-	const callArguments: string[] = [];
-	let argumentStart = 0;
-	let depth = 0;
-
-	const addArgument = (end: number): void => {
-		const argument = engineFull.slice(argumentStart, end).trim();
-
-		if (argument !== '') {
-			callArguments.push(argument);
-		}
-
-		argumentStart = end + 1;
-	};
-
-	for (const match of engineFull.matchAll(argumentTokenRegex)) {
-		const token = match[0];
-
-		if (token === '(' || token === '[') {
-			if (++depth === 1) {
-				argumentStart = match.index + 1;
-			}
-		} else if (token === ')' || token === ']') {
-			if (--depth === 0) {
-				addArgument(match.index);
-
-				return { text: engineFull.slice(0, match.index + 1), arguments: callArguments };
-			}
-		} else if (token === ',' && depth === 1) {
-			addArgument(match.index);
-		}
-	}
-
-	return null;
 }

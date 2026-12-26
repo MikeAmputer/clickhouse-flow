@@ -3,7 +3,7 @@ import { ChColumn } from '@/app/db/columns';
 import type { RefreshStrategy } from './ChRefresh';
 import { readDefinition, type ChDefinition } from './ChDefinition';
 import type { CreateStatement } from './parser';
-import { findLookups, findSourceQueryReads, findStatementReads, type TableRead } from './ChReferences';
+import { findLookups, findReads, serverDefaultDatabase, type TableRead } from './ChReferences';
 
 export class ChModel {
 	private tables: Map<string, TableEntry>;
@@ -210,7 +210,7 @@ function composeStatementTransitions(
 	{ fullName, table, definition }: TableEntry,
 	respectJoins: boolean,
 ): TableTransition[] {
-	const { statement }: ChDefinition = definition;
+	const { statement, names }: ChDefinition = definition;
 
 	if (!statement) {
 		return [];
@@ -227,7 +227,7 @@ function composeStatementTransitions(
 			]
 		: [];
 
-	return [...targets, ...composeReadTransitions(findStatementReads(statement, table.database), fullName, respectJoins)];
+	return [...targets, ...composeReadTransitions(findReads(names, table.database, null), fullName, respectJoins)];
 }
 
 function composeReadTransitions(reads: TableRead[], fullName: string, respectJoins: boolean): TableTransition[] {
@@ -241,7 +241,7 @@ function composeReferenceTransitions(
 	respectJoins: boolean,
 	exists: (name: string) => boolean,
 ): TableTransition[] {
-	const { statement, bufferTarget, dictionarySource, loading }: ChDefinition = definition;
+	const { names, bufferTarget, dictionarySource, loading }: ChDefinition = definition;
 	const mayBeRemote: boolean = loading?.isRemote ?? false;
 	const result: TableTransition[] = dictionarySource
 		? [{ source: dictionarySource, target: fullName, isJoin: false, mayBeRemote }]
@@ -252,15 +252,15 @@ function composeReferenceTransitions(
 	}
 
 	if (loading?.query) {
-		const reads: TableRead[] = findSourceQueryReads(loading.query, table.database);
+		const reads: TableRead[] = findReads(loading.names, table.database, serverDefaultDatabase);
 
 		result.push(
 			...composeReadTransitions(reads, fullName, respectJoins).map((transition) => ({ ...transition, mayBeRemote })),
 		);
 	}
 
-	if (respectJoins && statement) {
-		findLookups(statement, table).forEach((candidates) => {
+	if (respectJoins) {
+		findLookups(names, table).forEach((candidates) => {
 			result.push({ source: candidates.find(exists) ?? candidates[0], target: fullName, isJoin: true });
 		});
 	}

@@ -1,14 +1,10 @@
 /**
- * The column list of a CREATE statement, as ClickHouse stores it:
+ * Where the columns of a CREATE statement and the fields of their Nested types are in its text:
  *
  *   CREATE TABLE db.name (`column` Type DEFAULT ..., `nested` Nested(field Type, ...), INDEX name ...) ENGINE = ...
  *   CREATE MATERIALIZED VIEW db.name TO db.target (`column` Type, ...) AS SELECT ...
- *
- * Names of columns are always quoted with backticks, which tells them from indexes, projections and constraints.
- * Names of Nested fields are quoted only when they have to be.
  */
-
-import { blankQuoted, unquote } from './ChQuoting';
+import { parseCreate, type DataType, type ListItem } from './parser';
 
 export type ColumnSpan = {
 	path: string;
@@ -16,80 +12,31 @@ export type ColumnSpan = {
 	end: number;
 };
 
-type SpanList = {
-	spans: ColumnSpan[];
-	end: number;
-};
-
-const columnNameRegex = /\s*(`(?:[^`\\]|\\.|``)*`)/y;
-const fieldNameRegex = /\s*(`(?:[^`\\]|\\.|``)*`|[^\s`(),]+)/y;
-const nestedOpeningRegex = /\bNested\s*$/;
-const bodyKeywordRegex = /\b(?:AS|ENGINE)\b/i;
-
 export function findColumnSpans(sql: string): ColumnSpan[] {
-	const masked: string = blankQuoted(sql);
-	const opening: number = masked.indexOf('(');
+	const items: ListItem[] = parseCreate(sql)?.value.columns?.items ?? [];
 
-	return opening === -1 || bodyKeywordRegex.test(masked.slice(0, opening))
-		? []
-		: listSpans(sql, masked, opening + 1, null).spans;
+	return items.flatMap((item): ColumnSpan[] =>
+		item.kind === 'column'
+			? [
+					{ path: item.name.text, start: item.start, end: item.end },
+					...(item.type ? findFieldSpans(item.type, item.name.text) : []),
+				]
+			: [],
+	);
 }
 
-function listSpans(sql: string, masked: string, listStart: number, parent: string | null): SpanList {
-	const spans: ColumnSpan[] = [];
-	let depth: number = 0;
-	let start: number = listStart;
-	let path: string | null = readPath(sql, start, parent);
-	let inner: ColumnSpan[] = [];
-
-	const close = (end: number): void => {
-		if (path !== null) {
-			spans.push({ path, start, end }, ...inner);
+function findFieldSpans({ name, arguments: args }: DataType, parent: string): ColumnSpan[] {
+	return (args ?? []).flatMap((argument): ColumnSpan[] => {
+		if (argument.kind !== 'type') {
+			return [];
 		}
-	};
 
-	for (let index = listStart; index < masked.length; index++) {
-		const character: string = masked[index];
-
-		if (character === '(') {
-			if (path !== null && nestedOpeningRegex.test(masked.slice(start, index))) {
-				const nested: SpanList = listSpans(sql, masked, index + 1, path);
-
-				inner.push(...nested.spans);
-				index = nested.end;
-			} else {
-				depth++;
-			}
-		} else if (character === ')' && depth > 0) {
-			depth--;
-		} else if (character === ')') {
-			close(index);
-
-			return { spans, end: index };
-		} else if (character === ',' && depth === 0) {
-			close(index);
-			start = index + 1;
-			path = readPath(sql, start, parent);
-			inner = [];
+		if (name !== 'Nested' || !argument.name) {
+			return findFieldSpans(argument.type, parent);
 		}
-	}
 
-	close(masked.length);
+		const path: string = `${parent}.${argument.name.text}`;
 
-	return { spans, end: masked.length };
-}
-
-function readPath(sql: string, start: number, parent: string | null): string | null {
-	const nameRegex: RegExp = parent === null ? columnNameRegex : fieldNameRegex;
-	nameRegex.lastIndex = start;
-
-	const token: string | undefined = nameRegex.exec(sql)?.[1];
-
-	if (token === undefined) {
-		return null;
-	}
-
-	const name: string = token.startsWith('`') ? unquote(token) : token;
-
-	return parent === null ? name : `${parent}.${name}`;
+		return [{ path, start: argument.start, end: argument.end }, ...findFieldSpans(argument.type, path)];
+	});
 }

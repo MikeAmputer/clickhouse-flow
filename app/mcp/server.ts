@@ -60,6 +60,7 @@ type LineageSide = {
 	cyclic: boolean;
 	cycles?: string[][];
 	unresolvedReferences?: DescribedReference[];
+	partlyRead?: string[];
 };
 
 type Page = {
@@ -151,7 +152,7 @@ const edgeTypes =
 	'Edge types: "data" is a main source, or a materialized view or a Buffer table writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources.';
 
 const unresolvedReferences =
-	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection.';
+	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing.';
 
 const connection = z.string().describe('Connection name, as returned by list_databases');
 const table = z.string().describe('Table, view or dictionary, as "database.name" or just "name" if unambiguous');
@@ -307,6 +308,10 @@ function findUnresolved(
 		}));
 }
 
+function findPartlyRead(schema: Schema, names: string[]): string[] {
+	return names.filter((name) => schema.entries.get(name)?.definition.isPartial);
+}
+
 function describeKind(entry: TableEntry): string {
 	switch (entry.table.engine) {
 		case 'View':
@@ -342,6 +347,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 			.filter((edge) => edge.from === fullName)
 			.map((edge): Neighbor => ({ table: edge.to, type: edge.type })),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
+		...(entry.definition.isPartial && { partlyRead: true }),
 		lineageCaveat: caveat(schema),
 	};
 }
@@ -362,6 +368,7 @@ function describeWalk(
 
 	const names: string[] = [...onPage].filter((name) => !result.waitedOn.has(name));
 	const unresolved: DescribedReference[] = findUnresolved(schema, names, direction);
+	const partlyRead: string[] = findPartlyRead(schema, [...onPage]);
 
 	const far: 'from' | 'to' = direction === 'writes' ? 'to' : 'from';
 	const next: number = offset + page.length;
@@ -383,6 +390,7 @@ function describeWalk(
 		cyclic: cycles.length > 0,
 		...(cycles.length > 0 && { cycles }),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
+		...(partlyRead.length > 0 && { partlyRead }),
 	};
 }
 

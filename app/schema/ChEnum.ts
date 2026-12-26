@@ -8,7 +8,7 @@
  * and quotes escaped as \' or ''.
  */
 
-import { unquote } from './ChQuoting';
+import { parseDataType, type DataType, type TypeArgument } from './parser';
 
 export type EnumValue = {
 	name: string;
@@ -22,21 +22,33 @@ export type EnumType = {
 };
 
 const definitionIndent = '    ';
-const enumTypeRegex =
-	/^((?:(?:Array|Nullable|LowCardinality)\()*Enum(?:8|16)\()('(?:[^'\\]|\\.|'')*' = -?\d+(?:, '(?:[^'\\]|\\.|'')*' = -?\d+)*)(\)+)$/;
-const enumValueRegex = /('(?:[^'\\]|\\.|'')*') = (-?\d+)/g;
+const wrappers: ReadonlySet<string> = new Set(['Array', 'Nullable', 'LowCardinality']);
+const enumNames: ReadonlySet<string> = new Set(['Enum8', 'Enum16']);
 
 export function parseEnumType(type: string): EnumType | null {
-	const match: RegExpExecArray | null = enumTypeRegex.exec(type);
+	const parsed: DataType | null = parseDataType(type);
+	const members: TypeArgument[] = (parsed && findMembers(parsed)) ?? [];
+	const values: EnumValue[] = members.flatMap((member) =>
+		member.kind === 'enum' && member.value !== null ? [{ name: `'${member.name}'`, number: member.value }] : [],
+	);
 
-	if (!match) {
+	if (values.length === 0 || values.length !== members.length) {
 		return null;
 	}
 
-	const [, opening, body, closing] = match;
-	const tokens: RegExpExecArray[] = Array.from(body.matchAll(enumValueRegex));
-	const lines: string = tokens.map(([token]) => `${definitionIndent}${token}`).join(',\n');
-	const values: EnumValue[] = tokens.map(([, name, number]) => ({ name: `'${unquote(name)}'`, number }));
+	const opening: string = type.slice(0, members[0].start);
+	const closing: string = type.slice(members[members.length - 1].end);
+	const lines: string = members.map(({ start, end }) => `${definitionIndent}${type.slice(start, end)}`).join(',\n');
 
 	return { label: `${opening}…${closing}`, definition: `${opening}\n${lines}\n${closing}`, values };
+}
+
+function findMembers({ name, arguments: args }: DataType): TypeArgument[] | null {
+	const [first] = args ?? [];
+
+	if (enumNames.has(name)) {
+		return args;
+	}
+
+	return wrappers.has(name) && first?.kind === 'type' ? findMembers(first.type) : null;
 }

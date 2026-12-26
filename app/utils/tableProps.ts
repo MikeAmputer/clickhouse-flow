@@ -12,7 +12,7 @@ export type TablePropsOptions = {
 
 export function toTableProps(entry: TableEntry, options: TablePropsOptions): ChTableProps {
 	const table = entry.table;
-	const engine = getEngineRepresentation(table.engine, table.engineFull, options.stylingConfig.engineArgumentsStyle);
+	const engine = getEngineRepresentation(entry, options.stylingConfig.engineArgumentsStyle);
 
 	return {
 		fullName: entry.fullName,

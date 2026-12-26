@@ -29,6 +29,8 @@ import {
 	type SourceRange,
 	type Storage,
 } from './parser';
+import { findQueryNames, findStatementNames, type NameUse } from './ChNames';
+import { qualifyName } from './ChReferences';
 import { readRefreshStrategy, type RefreshStrategy } from './ChRefresh';
 
 export type ChProjection = {
@@ -54,6 +56,7 @@ export type DictionaryLoading = {
 	table: string | null;
 	queryText: string | null;
 	query: Query | null;
+	names: NameUse[];
 	isRemote: boolean;
 	layout: string | null;
 	lifetime: DictionaryLifetime | null;
@@ -61,6 +64,7 @@ export type DictionaryLoading = {
 
 export type ChDefinition = {
 	statement: CreateStatement | null;
+	names: NameUse[];
 	storage: Storage | null;
 	refresh: RefreshStrategy | null;
 	distributed: { cluster: string; localTable: string } | null;
@@ -85,6 +89,7 @@ export function readDefinition({ database, engineFull, createCommand }: Definiti
 
 	return {
 		statement,
+		names: statement ? findStatementNames(statement) : [],
 		storage: storage?.value ?? null,
 		refresh: statement?.refresh ? readRefreshStrategy(statement.refresh, database) : null,
 		distributed:
@@ -97,10 +102,6 @@ export function readDefinition({ database, engineFull, createCommand }: Definiti
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
 		isPartial: !parsed || parsed.unreadable.length > 0 || !storage || storage.unreadable.length > 0,
 	};
-}
-
-export function qualifyName(name: string, database: string): string {
-	return name.includes('.') ? name : `${database}.${name}`;
 }
 
 function readString(expression: Expression): string | undefined {
@@ -125,6 +126,7 @@ function readLoading(
 	const values: Map<string, string> = new Map(parameters.map(({ name, value }) => [name, value]));
 	const table: string | undefined = values.get('TABLE');
 	const queryText: string | null = values.get('QUERY') || null;
+	const query: Query | null = queryText ? (parseSelectQuery(queryText)?.value ?? null) : null;
 	const host: string | undefined = values.get('HOST');
 
 	return {
@@ -132,7 +134,8 @@ function readLoading(
 		parameters,
 		table: table ? `${values.get('DB') || database}.${table}` : null,
 		queryText,
-		query: queryText ? (parseSelectQuery(queryText)?.value ?? null) : null,
+		query,
+		names: query ? findQueryNames(query) : [],
 		isRemote: host !== undefined && !loopbackHostRegex.test(host),
 		layout: layout?.name.toUpperCase() ?? null,
 		lifetime: lifetime?.maximum

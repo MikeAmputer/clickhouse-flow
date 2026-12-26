@@ -239,7 +239,13 @@ describe('tools', () => {
 					{
 						table: 'flow.events',
 						engine: 'MergeTree',
-						lines: [{ line: 1, text: 'CREATE TABLE flow.events (user_agent String) ENGINE = MergeTree' }],
+						lines: [
+							{
+								line: 1,
+								text: 'CREATE TABLE flow.events (user_agent String) ENGINE = MergeTree',
+								columns: ['user_agent'],
+							},
+						],
 					},
 				],
 			});
@@ -330,6 +336,28 @@ describe('tools', () => {
 			expect(
 				await callJson('get_lineage', { connection: 'flow', table: 'orphan_mv', direction: 'upstream' }),
 			).toMatchObject({ upstream: { unresolvedReferences: [{ referencedBy, ...accounts }] } });
+		});
+	});
+
+	describe('a definition with unknown syntax', () => {
+		beforeEach(() => {
+			const statement = 'CREATE VIEW flow.odd FANCY CLAUSE AS SELECT id FROM flow.daily';
+
+			jest.mocked(getTables).mockResolvedValue([...tables, makeTable('odd', 'View', statement)]);
+		});
+
+		test('is reported by get_table, with the references that could be read', async () => {
+			expect(await callJson('get_table', { connection: 'flow', table: 'odd' })).toMatchObject({
+				partlyRead: true,
+				readsFrom: [{ table: 'flow.daily', type: 'data' }],
+			});
+			expect(await callJson('get_table', { connection: 'flow', table: 'report' })).not.toHaveProperty('partlyRead');
+		});
+
+		test('is reported by get_lineage', async () => {
+			expect(
+				await callJson('get_lineage', { connection: 'flow', table: 'daily', direction: 'downstream' }),
+			).toMatchObject({ downstream: { partlyRead: ['flow.odd'] } });
 		});
 	});
 
