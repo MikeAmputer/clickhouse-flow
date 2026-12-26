@@ -57,7 +57,6 @@ import {
 	type Name,
 	type Setting,
 	type SourceRange,
-	type Storage,
 	type Token,
 	type Visitor,
 } from './parser';
@@ -136,11 +135,11 @@ export function canonicalizeDefinition(
 	const { statement } = definition;
 	const sql: string = table.createCommand;
 	const tokens: Token[] = tokenize(sql);
-	const engine: string = canonicalizeEngine(table, definition.storage, options);
+	const engineName: string = canonicalText(table.engineFull || table.engine);
 
 	if (!statement) {
 		return {
-			engine,
+			engine: engineName,
 			ttl: '',
 			query: canonicalText(table.asSelect ?? ''),
 			clauses: '',
@@ -181,7 +180,7 @@ export function canonicalizeDefinition(
 	);
 
 	return {
-		engine,
+		engine: definition.storage?.engine ? renderRange(definition.storage.engine) : engineName,
 		ttl: separateClauses
 			.filter(({ keyword }) => keyword === 'TTL')
 			.map(renderRange)
@@ -232,32 +231,6 @@ export function withoutDatabaseNames({ table, definition }: DefinedTable, option
 				findNameEdits(definition, definition.statement, sql, { options, placeholders: readablePlaceholders }),
 			)
 		: sql;
-}
-
-function canonicalizeEngine(
-	{ engine, engineFull }: DefinedTable['table'],
-	storage: Storage | null,
-	options: Normalization,
-): string {
-	const call: FunctionCall | null = storage?.engine ?? null;
-
-	if (!call) {
-		return canonicalText(engineFull || engine);
-	}
-
-	const context: Context = { options, placeholders: canonicalPlaceholders };
-
-	return render(
-		tokenize(engineFull),
-		[
-			...editNames(findExpressionNames([call]), context),
-			...editCalls((visitor) => walkExpressions([call], visitor), context),
-			...editEngine(call, context),
-			...(options.maskEnvironment ? maskEngine(call) : []),
-			...(options.ignoreReplication ? findReplicationEdits(call) : []),
-		],
-		call,
-	);
 }
 
 function findNameEdits(

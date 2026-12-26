@@ -79,7 +79,7 @@ export type ChDefinition = {
 	isPartial: boolean;
 };
 
-export type DefinitionText = Pick<ChTable, 'database' | 'engineFull' | 'createCommand'>;
+export type DefinitionText = Pick<ChTable, 'database' | 'createCommand'>;
 
 const loopbackHostRegex = /^(?:localhost|127(?:\.\d+){3}|::1)$/i;
 
@@ -99,18 +99,18 @@ export function withPlainEngineName(engineFull: string): string {
 	return engine ? `${engine.name}${engineFull.slice(engine.nameRange.end)}` : engineFull;
 }
 
-export function readDefinition({ database, engineFull, createCommand }: DefinitionText): ChDefinition {
+export function readDefinition({ database, createCommand }: DefinitionText): ChDefinition {
 	const parsed: Parsed<CreateStatement> | null = parseCreate(createCommand);
 	const statement: CreateStatement | null = parsed?.value ?? null;
-	const storage: Parsed<Storage> | null = parseEngineDefinition(engineFull);
-	const engine: FunctionCall | null = storage?.value.engine ?? null;
+	const storage: Storage | null = statement?.kind === 'table' ? statement.storage : null;
+	const engine: FunctionCall | null = storage?.engine ?? null;
 	const loading: DictionaryLoading | null = readLoading(statement, createCommand, database);
 	const [first, second, third] = (engine?.arguments ?? []).map(readString);
 
 	return {
 		statement,
 		names: statement ? findStatementNames(statement) : [],
-		storage: storage?.value ?? null,
+		storage,
 		refresh: statement?.refresh ? readRefreshStrategy(statement.refresh, database) : null,
 		distributed:
 			engine?.name === 'Distributed' && first && second !== undefined && third
@@ -120,7 +120,7 @@ export function readDefinition({ database, engineFull, createCommand }: Definiti
 		loading,
 		dictionarySource: engine?.name === 'Dictionary' && first ? qualifyName(first, database) : (loading?.table ?? null),
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
-		isPartial: !parsed || parsed.unreadable.length > 0 || !storage || storage.unreadable.length > 0,
+		isPartial: !parsed || parsed.unreadable.length > 0,
 	};
 }
 

@@ -2,13 +2,17 @@ import { ChModel } from '../app/schema/ChModel';
 import type { ChTable } from '../app/db/tables';
 import type { ChColumn } from '../app/db/columns';
 
-const makeTable = (database: string, name: string, overrides: Partial<ChTable> = {}): ChTable => ({
+const makeTable = (
+	database: string,
+	name: string,
+	{ engineFull = 'MergeTree ORDER BY tuple()', ...overrides }: Partial<ChTable> = {},
+): ChTable => ({
 	database,
 	name,
 	uuid: `uuid-of-${name}`,
 	engine: 'MergeTree',
-	engineFull: 'MergeTree ORDER BY tuple()',
-	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = MergeTree ORDER BY tuple()`,
+	engineFull,
+	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = ${engineFull}`,
 	asSelect: null,
 	hasOwnData: true,
 	hasStats: true,

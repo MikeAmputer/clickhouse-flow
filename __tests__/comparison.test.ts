@@ -5,13 +5,17 @@ import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 import type { StylingConfig } from '../app/config';
 
-const makeTable = (database: string, name: string, overrides: Partial<ChTable> = {}): ChTable => ({
+const makeTable = (
+	database: string,
+	name: string,
+	{ engineFull = 'MergeTree ORDER BY id', ...overrides }: Partial<ChTable> = {},
+): ChTable => ({
 	database,
 	name,
 	uuid: '',
 	engine: 'MergeTree',
-	engineFull: 'MergeTree ORDER BY id',
-	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = MergeTree ORDER BY id`,
+	engineFull,
+	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = ${engineFull}`,
 	asSelect: null,
 	hasOwnData: true,
 	hasStats: true,

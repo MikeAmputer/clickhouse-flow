@@ -12,7 +12,7 @@ export type EngineRepresentation = {
 };
 
 export function getEngineRepresentation(
-	{ table: { engine, engineFull }, definition }: Pick<TableEntry, 'table' | 'definition'>,
+	{ table: { engine, createCommand }, definition }: Pick<TableEntry, 'table' | 'definition'>,
 	style: EngineArgumentsStyle,
 ): EngineRepresentation {
 	const call: FunctionCall | null = definition.storage?.engine ?? null;
@@ -21,9 +21,9 @@ export function getEngineRepresentation(
 		return { label: engine, hiddenArguments: [], rowArguments: [] };
 	}
 
-	const callArguments: string[] = call.arguments.map(({ start, end }) => engineFull.slice(start, end));
+	const callArguments: string[] = call.arguments.map(({ start, end }) => createCommand.slice(start, end));
 	const fullLabel: EngineRepresentation = {
-		label: `${engine}${engineFull.slice(call.nameRange.end, call.end)}`,
+		label: `${engine}${createCommand.slice(call.nameRange.end, call.end)}`,
 		hiddenArguments: [],
 		rowArguments: [],
 	};

@@ -16,8 +16,7 @@ const optionsFor = (names: string[], columns: string[] = []): RenameOptions => (
 	columnNames: new Set(columns),
 });
 
-const define = (createCommand: string, engineFull: string = ''): ChDefinition =>
-	readDefinition({ database: 'shop', engineFull, createCommand });
+const define = (createCommand: string): ChDefinition => readDefinition({ database: 'shop', createCommand });
 
 const rename = (sql: string, names: string[], columns: string[] = []): RenamedSql =>
 	renameTables({ sql, names: findQueryNames(parseSelectQuery(sql)!.value) }, optionsFor(names, columns));
@@ -25,8 +24,11 @@ const rename = (sql: string, names: string[], columns: string[] = []): RenamedSq
 const extractColumnList = (createCommand: string): string | null =>
 	composeColumnList(createCommand, define(createCommand), optionsFor([]), () => null)?.sql ?? null;
 
-const composeLocalEngine = (engineFull: string, settings: Record<string, string>): string =>
-	composeEngine(engineFull, define('', engineFull), optionsFor([]), settings).sql;
+const composeLocalEngine = (engineFull: string, settings: Record<string, string>): string => {
+	const createCommand: string = `CREATE TABLE shop.t (id UInt64) ENGINE = ${engineFull}`;
+
+	return composeEngine({ engine: '', createCommand }, define(createCommand), optionsFor([]), settings).sql;
+};
 
 const sqlOf = (sql: string, names: string[], columns: string[] = []): string => rename(sql, names, columns).sql;
 
@@ -390,6 +392,7 @@ describe('composeLocalEngine', () => {
 		['ReplicatedMergeTree ORDER BY id', 'MergeTree ORDER BY id'],
 		["SharedSummingMergeTree('/p', '{replica}', (a, b)) ORDER BY id", 'SummingMergeTree((a, b)) ORDER BY id'],
 		['CollapsingMergeTree(sign) ORDER BY id', 'CollapsingMergeTree(sign) ORDER BY id'],
+		['`Null`', 'Null'],
 	])('%s becomes a local engine', (engineFull, expected) => {
 		expect(composeLocalEngine(engineFull, {})).toBe(expected);
 	});

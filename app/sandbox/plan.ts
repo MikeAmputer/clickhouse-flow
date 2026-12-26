@@ -937,7 +937,7 @@ function findRequirements({ references }: RenamedSql, { renames }: PlanContext):
 function composeEngine(entry: TableEntry, context: PlanContext): LocalEngine {
 	const { table, definition }: TableEntry = entry;
 	const compose = (settings: Record<string, string>): LocalEngine =>
-		composeLocalEngine(table.engineFull || table.engine, definition, composeRenameOptions(entry, context), settings);
+		composeLocalEngine(table, definition, composeRenameOptions(entry, context), settings);
 
 	if (table.engine.endsWith('MergeTree')) {
 		return compose(composeDeleteSettings(definition, context.target));

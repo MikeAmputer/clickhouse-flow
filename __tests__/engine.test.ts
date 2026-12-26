@@ -10,14 +10,17 @@ const getEngineRepresentation = (
 	engine: string,
 	engineFull: string,
 	style: EngineArgumentsStyle,
-): EngineRepresentation =>
-	engines.getEngineRepresentation(
+): EngineRepresentation => {
+	const createCommand: string = `CREATE TABLE db.t (id UInt64) ENGINE = ${engineFull}`;
+
+	return engines.getEngineRepresentation(
 		{
-			table: { engine, engineFull } as ChTable,
-			definition: readDefinition({ database: 'db', engineFull, createCommand: '' }),
+			table: { engine, createCommand } as ChTable,
+			definition: readDefinition({ database: 'db', createCommand }),
 		},
 		style,
 	);
+};
 
 const styles: EngineArgumentsStyle[] = ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS'];
 

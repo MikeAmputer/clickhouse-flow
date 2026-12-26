@@ -4,7 +4,7 @@ import { formatRefreshStrategy, intervalUnits, type RefreshStrategy } from '../a
 const parse = (sql: string): RefreshStrategy | null => {
 	const createCommand: string = sql.startsWith('CREATE') ? sql : `CREATE MATERIALIZED VIEW db.mv ${sql}`;
 
-	return readDefinition({ database: 'db', engineFull: '', createCommand }).refresh;
+	return readDefinition({ database: 'db', createCommand }).refresh;
 };
 
 describe('refresh strategy of a definition', () => {

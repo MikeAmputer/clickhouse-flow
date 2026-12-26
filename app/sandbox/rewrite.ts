@@ -15,12 +15,12 @@
  * A name that stands for a table and lacks its database is reported as bare, unless it is a column, an alias or a
  * common table expression.
  *
- * `composeLocalEngine` takes an engine as `system.tables.engine_full` has it, and drops its replication, TTL and
- * storage settings.
+ * `composeLocalEngine` takes the engine of a table and drops its replication, TTL and storage settings.
  */
+import type { ChTable } from '@/app/db/tables';
 import type { ChDefinition } from '@/app/schema/ChDefinition';
 import { findBaseEngine } from '@/app/schema/ChCanonical';
-import { findExpressionNames, type NameUse } from '@/app/schema/ChNames';
+import type { NameUse } from '@/app/schema/ChNames';
 import { applyEdits, type Edit } from '@/app/schema/edits';
 import {
 	quoteIdentifier,
@@ -170,36 +170,39 @@ export function composeColumnList(
 }
 
 export function composeLocalEngine(
-	engineFull: string,
-	{ storage }: Pick<ChDefinition, 'storage'>,
+	{ engine: engineName, createCommand }: Pick<ChTable, 'engine' | 'createCommand'>,
+	{ storage, names }: Pick<ChDefinition, 'storage' | 'names'>,
 	options: RenameOptions,
 	addedSettings: Readonly<Record<string, string>>,
 ): LocalEngine {
 	const engine: FunctionCall | null = storage?.engine ?? null;
 
 	if (!storage || !engine) {
-		return { name: engineFull, sql: engineFull, references: [], tableFunctions: [], bareNames: [] };
+		return { name: engineName, sql: engineName, references: [], tableFunctions: [], bareNames: [] };
 	}
 
 	const clauses = storage.clauses.filter(({ keyword }) => keyword !== 'TTL');
-	const names: NameUse[] = findExpressionNames([engine, ...clauses.flatMap(({ expressions }) => expressions)]);
-	const parts: RenamedSql[] = clauses.map((range) => renameTables({ sql: engineFull, names, range }, options));
+	const parts: RenamedSql[] = clauses.map((range) => renameTables({ sql: createCommand, names, range }, options));
 	const settings: Map<string, string> = new Map(
 		(storage.settings?.settings ?? [])
 			.filter(({ name }) => !storageSettings.has(name))
-			.flatMap(({ name, value }) => (value ? [[name, engineFull.slice(value.start, value.end)]] : [])),
+			.flatMap(({ name, value }) => (value ? [[name, createCommand.slice(value.start, value.end)]] : [])),
 	);
 
 	Object.entries(addedSettings).forEach(([name, value]) => settings.set(name, value));
 
 	const assignments: string = Array.from(settings, ([name, value]) => `${name} = ${value}`).join(', ');
 	const { sql, ...found }: RenamedSql = joinParts(parts, ' ');
-	const engineSql: string = applyEdits(engineFull, removeReplication(engine), engine);
+	const name: string = findBaseEngine(engine.name) ?? engine.name;
+	const engineArguments: string = applyEdits(createCommand, removeReplication(engine), {
+		start: engine.nameRange.end,
+		end: engine.end,
+	});
 
 	return {
 		...found,
-		name: findBaseEngine(engine.name) ?? engine.name,
-		sql: [engineSql, sql, assignments && `SETTINGS ${assignments}`].filter(Boolean).join(' '),
+		name,
+		sql: [`${name}${engineArguments}`, sql, assignments && `SETTINGS ${assignments}`].filter(Boolean).join(' '),
 	};
 }
 

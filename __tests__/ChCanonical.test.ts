@@ -36,9 +36,9 @@ const surround = (part: string): [before: string, after: string] => {
 	return [before, after];
 };
 
-const define = (createCommand: string, engineFull: string = ''): DefinedTable => ({
-	table: { engine: '', engineFull, createCommand, asSelect: null },
-	definition: readDefinition({ database: 'db', engineFull, createCommand }),
+const define = (createCommand: string): DefinedTable => ({
+	table: { engine: '', engineFull: '', createCommand, asSelect: null },
+	definition: readDefinition({ database: 'db', createCommand }),
 });
 
 const normalizeDdl = (part: string, normalization: Normalization): string => {
@@ -49,7 +49,7 @@ const normalizeDdl = (part: string, normalization: Normalization): string => {
 };
 
 const normalizeEngine = (engineFull: string, normalization: Normalization): string =>
-	canonicalizeDefinition(define('', engineFull), normalization).engine;
+	canonicalizeDefinition(define(`CREATE TABLE db.t (id UInt64) ENGINE = ${engineFull}`), normalization).engine;
 
 const withoutDatabaseNames = (part: string, normalization: Normalization): string => {
 	const [before, after] = surround(part);

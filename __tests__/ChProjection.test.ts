@@ -1,7 +1,7 @@
 import { readDefinition, type ChProjection } from '../app/schema/ChDefinition';
 
 const extractProjections = (createCommand: string): ChProjection[] =>
-	readDefinition({ database: 'db', engineFull: '', createCommand }).projections;
+	readDefinition({ database: 'db', createCommand }).projections;
 
 describe('projections of a definition', () => {
 	it('returns the name and query of every projection', () => {
