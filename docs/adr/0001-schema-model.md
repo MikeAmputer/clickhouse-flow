@@ -100,7 +100,7 @@ Only the lexer is a direct port. The other files follow the same grammar with si
 We differ from ClickHouse on purpose in three ways:
 
 - **Positions.** Nodes have `start` and `end` in the source text, so we can replace one part and keep the rest exactly as it was.
-- **Errors.** The first pass is strict. If it fails, a second pass skips what it cannot read and lists it in `unreadable`. The definition then has `isPartial = true`.
+- **Errors.** The first pass is strict. If it fails, a second pass skips what it cannot read and lists it in `unreadable`. The definition keeps these parts too.
 - **No validation.** The server has already accepted the statement, so we do not check it, and we accept clauses in any order.
 
 To support a new function or engine that takes a table, add it to the list in `app/schema/tableArguments.ts`. The list follows `src/Databases/DDLDependencyVisitor.cpp`, and its tests take their cases from it.
@@ -147,5 +147,5 @@ Display settings can hide `join` and `distributed` edges on the canvas and in th
 ## Consequences
 
 - A parser fix helps all features at once. A parser mistake also reaches all of them, so parser changes need tests and the check against a real server.
-- New ClickHouse syntax must be added by hand. Until then, only the unknown part is lost. MCP marks such an object as `partlyRead`, and the sandbox does not create it.
+- New ClickHouse syntax must be added by hand. Until then, only the unknown part is lost. MCP marks such an object as `partlyRead`, the sandbox does not create it, and `partlyRead.ts` writes the unknown part to the server log.
 - One search in text stays on purpose: `find_usages` in MCP looks for a word in definitions, so that it also finds names that the model does not know.

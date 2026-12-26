@@ -172,7 +172,7 @@ export function planSandbox(
 	entries.forEach((entry) => {
 		const role = selection.roles.get(entry.fullName) as SandboxRole;
 
-		if (entry.definition.isPartial) {
+		if (entry.definition.unreadable.length > 0) {
 			context.plan.problems.set(entry.fullName, unreadableProblem);
 		} else if (role === 'dictionary') {
 			planDictionary(entry, context);
@@ -481,7 +481,7 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		return standIn('Its WHERE condition reads other tables.');
 	}
 
-	if (loading?.isPartial) {
+	if (loading && loading.unreadable.length > 0) {
 		return standIn('ch-flow cannot read a part of its source.');
 	}
 

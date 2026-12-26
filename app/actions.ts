@@ -16,7 +16,8 @@ import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
 import { TableStats, loadTableStats } from '@/app/db/stats';
 import { formatSql } from '@/app/schema/format';
-import { readDefinition, type Projection } from '@/app/schema/definition';
+import { readDefinition, type ObjectDefinition, type Projection } from '@/app/schema/definition';
+import { warnAboutPartlyRead } from '@/app/schema/partlyRead';
 
 export async function getAvailableDatabases(): Promise<string[]> {
 	return getConfig().databaseConfigs.map((c) => c.name);
@@ -50,9 +51,17 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	try {
 		const [tables, columns] = await Promise.all([getTables(client, databases), getColumns(client, databases)]);
 		const { materializedViewStyle } = getConfig().stylingConfig;
+		const definitions: ObjectDefinition[] = tables.map(readDefinition);
+
+		warnAboutPartlyRead(
+			configName,
+			tables.map(({ database, name }, index) => ({ fullName: `${database}.${name}`, definition: definitions[index] })),
+		);
 
 		return {
-			tables: tables.map((table) => formatDisplayedQuery(withProjections(table), materializedViewStyle)),
+			tables: tables.map((table, index) =>
+				formatDisplayedQuery(withProjections(table, definitions[index]), materializedViewStyle),
+			),
 			columns,
 			presentationDatabase: databaseConfig.presentationDatabase,
 		};
@@ -61,8 +70,8 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	}
 }
 
-function withProjections(table: ChTable): ChTable {
-	const projections: Projection[] = readDefinition(table).projections.map((projection) => ({
+function withProjections(table: ChTable, definition: ObjectDefinition): ChTable {
+	const projections: Projection[] = definition.projections.map((projection) => ({
 		...projection,
 		query: formatSql(projection.query),
 	}));

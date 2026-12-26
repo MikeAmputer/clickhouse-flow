@@ -11,7 +11,8 @@ import { loadRemoteClusters } from '@/app/db/clusters';
 import { SchemaModel, type TableEntry, type UnresolvedReference } from '@/app/schema/SchemaModel';
 import { findColumnSpans, type ColumnSpan } from '@/app/schema/columnList';
 import { parseEnumType } from '@/app/schema/enumType';
-import { isPartlyRead } from '@/app/schema/definition';
+import { listUnreadable } from '@/app/schema/definition';
+import { warnAboutPartlyRead } from '@/app/schema/partlyRead';
 import { formatSql } from '@/app/schema/format';
 import { listNestedFields, type NestedField } from '@/app/schema/nestedType';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/diff';
@@ -242,12 +243,16 @@ async function withoutRemoteLocalTables(client: ClickHouseClient, schema: Schema
 	};
 }
 
-async function readSchema(client: ClickHouseClient, databases: string[]): Promise<Schema> {
-	return withoutRemoteLocalTables(client, toSchema(await readSide(client, databases)));
+async function readSchema(connectionName: string, client: ClickHouseClient, databases: string[]): Promise<Schema> {
+	const schema: Schema = toSchema(await readSide(client, databases));
+
+	warnAboutPartlyRead(connectionName, [...schema.entries.values()]);
+
+	return withoutRemoteLocalTables(client, schema);
 }
 
 async function loadSchema(connectionName: string): Promise<Schema> {
-	return withConnection(connectionName, readSchema);
+	return withConnection(connectionName, (client, databases) => readSchema(connectionName, client, databases));
 }
 
 function withoutBackticks(name: string): string {
@@ -307,7 +312,7 @@ function findPartlyRead(schema: Schema, names: string[]): string[] {
 	return names.filter((name) => {
 		const entry: TableEntry | undefined = schema.entries.get(name);
 
-		return entry !== undefined && isPartlyRead(entry.definition);
+		return entry !== undefined && listUnreadable(entry.definition).length > 0;
 	});
 }
 
@@ -346,7 +351,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 			.filter((edge) => edge.from === fullName)
 			.map((edge): Neighbor => ({ table: edge.to, type: edge.type })),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
-		...(isPartlyRead(entry.definition) && { partlyRead: true }),
+		...(listUnreadable(entry.definition).length > 0 && { partlyRead: true }),
 		lineageCaveat: caveat(schema),
 	};
 }
@@ -724,7 +729,7 @@ function sortBySize(
 
 async function listTables(connectionName: string, options: ListOptions): Promise<object> {
 	return withConnection(connectionName, async (client, databases) => {
-		const schema: Schema = await readSchema(client, databases);
+		const schema: Schema = await readSchema(connectionName, client, databases);
 		const selected: TableEntry[] = selectTables(schema, options);
 		const pageOf = (entries: TableEntry[]): TableEntry[] =>
 			entries.slice(options.offset, options.offset + options.limit);
@@ -778,7 +783,7 @@ async function describeStorage(
 
 async function getStats(connectionName: string, name: string): Promise<object> {
 	return withConnection(connectionName, async (client, databases) => {
-		const schema: Schema = await readSchema(client, databases);
+		const schema: Schema = await readSchema(connectionName, client, databases);
 		const entry: TableEntry = resolveTable(schema, name);
 		const refreshErrors: unknown[] = [];
 		const stats: TableStats | null = await loadTableStats(client, databases, entry.fullName, (error) => {
@@ -823,6 +828,15 @@ async function compare(from: string, to: string, name: string | undefined, limit
 	if (!result.ok) {
 		throw new ToolError(result.error);
 	}
+
+	warnAboutPartlyRead(
+		from,
+		result.diff.objects.flatMap((object) => object.base ?? []),
+	);
+	warnAboutPartlyRead(
+		to,
+		result.diff.objects.flatMap((object) => object.target ?? []),
+	);
 
 	if (name === undefined) {
 		return { from, to, ...summarizeDiff(result.diff, limit) };

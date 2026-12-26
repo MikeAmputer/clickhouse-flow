@@ -11,7 +11,7 @@
  *   dictionarySource  the dictionary of ENGINE = Dictionary('database.name'), or the TABLE that a dictionary loads
  *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...)
  *   projections       projections of a table, as text
- *   isPartial         true if some part of the statement could not be read
+ *   unreadable        parts of the statement that the parser could not read, usually none
  *
  * For example, CREATE TABLE shop.orders (...) ENGINE = Distributed('main', '', 'orders_local') gives
  * distributed = { cluster: 'main', localTable: 'shop.orders_local' }.
@@ -39,6 +39,7 @@ import {
 	type Parsed,
 	type Query,
 	type Setting,
+	type SourceRange,
 	type Storage,
 } from './parser';
 import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './names';
@@ -77,7 +78,7 @@ export type DictionaryLoading = {
 	query: Query | null;
 	names: NameUse[];
 	readsInCondition: boolean;
-	isPartial: boolean;
+	unreadable: string[];
 	isRemote: boolean;
 	layout: string | null;
 	lifetime: DictionaryLifetime | null;
@@ -93,15 +94,15 @@ export type ObjectDefinition = {
 	loading: DictionaryLoading | null;
 	dictionarySource: string | null;
 	projections: Projection[];
-	isPartial: boolean;
+	unreadable: string[];
 };
 
 export type DefinitionText = Pick<ChTable, 'database' | 'createCommand'>;
 
 const loopbackHostRegex = /^(?:localhost|127(?:\.\d+){3}|::1)$/i;
 
-export function isPartlyRead({ isPartial, loading }: ObjectDefinition): boolean {
-	return isPartial || loading?.isPartial === true;
+export function listUnreadable({ unreadable, loading }: ObjectDefinition): string[] {
+	return [...unreadable, ...(loading?.unreadable ?? [])];
 }
 
 export function readEngineSettings(engineFull: string): Map<string, string> {
@@ -138,8 +139,28 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		loading,
 		dictionarySource: engine?.name === 'Dictionary' ? linkedTable : (loading?.table ?? null),
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
-		isPartial: !parsed || parsed.unreadable.length > 0,
+		unreadable: findUnreadable(createCommand, parsed),
 	};
+}
+
+function findUnreadable(sql: string, parsed: Parsed<unknown> | null): string[] {
+	if (!parsed) {
+		return [sql];
+	}
+
+	const joined: SourceRange[] = [];
+
+	parsed.unreadable.forEach(({ start, end }) => {
+		const previous: SourceRange | undefined = joined.at(-1);
+
+		if (previous && sql.slice(previous.end, start).trim() === '') {
+			previous.end = end;
+		} else {
+			joined.push({ start, end });
+		}
+	});
+
+	return joined.map((range) => textOf(sql, range));
 }
 
 function readEngineTable(engine: FunctionCall): TableArgument | null {
@@ -180,9 +201,10 @@ function readLoading(
 		query,
 		names: query ? findQueryNames(query) : [],
 		readsInCondition: findExpressionNames(parsedCondition?.value ?? []).some(({ kind }) => kind !== 'column'),
-		isPartial:
-			(queryText !== null && parsedQuery?.unreadable.length !== 0) ||
-			(Boolean(condition) && parsedCondition?.unreadable.length !== 0),
+		unreadable: [
+			...(queryText ? findUnreadable(queryText, parsedQuery) : []),
+			...(condition ? findUnreadable(condition, parsedCondition) : []),
+		],
 		isRemote: host !== undefined && !loopbackHostRegex.test(host),
 		layout: layout?.name.toUpperCase() ?? null,
 		lifetime: lifetime?.maximum
