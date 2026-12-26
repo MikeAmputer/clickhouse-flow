@@ -142,21 +142,8 @@ Display settings can hide `join` and `distributed` edges on the canvas and in th
 | Shorten long column types and list their fields or values | `nestedType.ts`, `enumType.ts` |
 | Find which column a piece of text belongs to | `columnList.ts` |
 
-## Where to look
-
-| Task | Start here |
-|---|---|
-| ClickHouse syntax is not read | `app/schema/parser/` |
-| A new fact about an object | `definition.ts` |
-| An edge is missing or wrong | `names.ts` (is the name found?), then `references.ts` (which table is it?), then `SchemaModel.ts` |
-| The comparison shows a false difference | `canonical.ts` |
-| A table or an edge is in a bad place | `app/utils/tableLayout.ts`, `layerOrder.ts`, `layerPositions.ts` |
-| A sandbox statement is wrong | `app/sandbox/plan.ts`, `rewrite.ts` |
-| A new field in an MCP answer | `app/mcp/server.ts` |
-
 ## Consequences
 
 - A parser fix helps all features at once. A parser mistake also reaches all of them, so parser changes need tests and the check against a real server.
 - New ClickHouse syntax must be added by hand. Until then, only the unknown part is lost. MCP marks such an object as `partlyRead`, and the sandbox does not create it.
-- The model sees only the configured databases, and only names written in definitions. It cannot see queries from applications.
 - One search in text stays on purpose: `find_usages` in MCP looks for a word in definitions, so that it also finds names that the model does not know.
