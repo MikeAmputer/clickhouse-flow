@@ -1,0 +1,301 @@
+export type SourceRange = {
+	start: number;
+	end: number;
+};
+
+export type Name = SourceRange & {
+	text: string;
+	isQuoted: boolean;
+};
+
+export type Identifier = SourceRange & {
+	kind: 'identifier';
+	parts: Name[];
+	alias?: Name;
+};
+
+export type StringLiteral = SourceRange & {
+	kind: 'string';
+	value: string;
+	alias?: Name;
+};
+
+export type Literal = SourceRange & {
+	kind: 'literal';
+	text: string;
+	alias?: Name;
+};
+
+export type FunctionCall = SourceRange & {
+	kind: 'function';
+	name: string;
+	nameRange: SourceRange;
+	isOperator: boolean;
+	parameters: Expression[] | null;
+	arguments: Expression[] | null;
+	filter: Expression | null;
+	window: WindowDefinition | Name | null;
+	alias?: Name;
+};
+
+export type Cast = SourceRange & {
+	kind: 'cast';
+	value: Expression;
+	type: DataType;
+	alias?: Name;
+};
+
+export type SubqueryExpression = SourceRange & {
+	kind: 'subquery';
+	query: Query;
+	alias?: Name;
+};
+
+export type ColumnsMatcher = SourceRange & {
+	kind: 'columns';
+	source: Expression | null;
+	columns: Expression[];
+	transformers: Expression[];
+	alias?: Name;
+};
+
+export type SettingsExpression = SourceRange & {
+	kind: 'settings';
+	settings: Setting[];
+	alias?: Name;
+};
+
+export type Unreadable = SourceRange & {
+	kind: 'unreadable';
+	parts: Expression[];
+	alias?: Name;
+};
+
+export type Expression =
+	| Identifier
+	| StringLiteral
+	| Literal
+	| FunctionCall
+	| Cast
+	| SubqueryExpression
+	| ColumnsMatcher
+	| SettingsExpression
+	| Unreadable;
+
+export type WindowDefinition = SourceRange & {
+	kind: 'window';
+	expressions: Expression[];
+};
+
+export type Setting = SourceRange & {
+	name: string;
+	value: Expression | null;
+};
+
+export type DataType = SourceRange & {
+	name: string;
+	arguments: TypeArgument[] | null;
+};
+
+export type TypeArgument = SourceRange &
+	(
+		| { kind: 'type'; name: Name | null; type: DataType }
+		| { kind: 'value'; value: Expression }
+		| { kind: 'enum'; name: string; value: string | null }
+		| { kind: 'option' }
+	);
+
+export type TableName = SourceRange & {
+	kind: 'table';
+	database: Name | null;
+	table: Name;
+	isString: boolean;
+};
+
+export type TableSource = SourceRange & {
+	source: TableName | FunctionCall | SubqueryExpression | JoinedTables | Unreadable;
+	alias: Name | null;
+};
+
+export type JoinedTables = SourceRange & {
+	kind: 'tables';
+	tables: TableElement[];
+};
+
+export type TableElement =
+	| (TableSource & { kind: 'source'; join: 'first' | 'comma' | 'join'; conditions: Expression[] })
+	| (SourceRange & { kind: 'array-join'; expressions: Expression[] });
+
+export type CommonTable = SourceRange & {
+	kind: 'common-table';
+	name: Name;
+	query: Query;
+};
+
+export type ClauseKeyword =
+	| 'DISTINCT ON'
+	| 'SELECT'
+	| 'PREWHERE'
+	| 'WHERE'
+	| 'GROUP BY'
+	| 'HAVING'
+	| 'WINDOW'
+	| 'QUALIFY'
+	| 'ORDER BY'
+	| 'LIMIT'
+	| 'OFFSET'
+	| 'FETCH'
+	| 'SETTINGS';
+
+export type Clause = SourceRange & {
+	keyword: ClauseKeyword;
+	expressions: Expression[];
+};
+
+export type Select = SourceRange & {
+	kind: 'select';
+	with: (CommonTable | Expression)[];
+	tables: TableElement[];
+	clauses: Clause[];
+};
+
+export type Query = SourceRange & {
+	kind: 'query';
+	selects: (Select | Query)[];
+	pipes: Pipe[];
+};
+
+export type Pipe = SourceRange & {
+	expressions: Expression[];
+	tables: TableElement[];
+	queries: (Select | Query)[];
+};
+
+export type ColumnDefault = SourceRange & {
+	kind: 'DEFAULT' | 'MATERIALIZED' | 'ALIAS' | 'EPHEMERAL' | 'AUTO_INCREMENT';
+	expression: Expression | null;
+};
+
+export type ColumnModifier = SourceRange & {
+	keyword:
+		| 'NULL'
+		| 'COLLATE'
+		| 'COMMENT'
+		| 'CODEC'
+		| 'STATISTICS'
+		| 'TTL'
+		| 'PRIMARY KEY'
+		| 'SETTINGS'
+		| 'EXPRESSION'
+		| 'FLAG';
+	expressions: Expression[];
+};
+
+export type ColumnDefinition = SourceRange & {
+	kind: 'column';
+	name: Name;
+	type: DataType | null;
+	default: ColumnDefault | null;
+	modifiers: ColumnModifier[];
+};
+
+export type ProjectionDefinition = SourceRange & {
+	kind: 'projection';
+	name: Name;
+	query: Select | null;
+	body: SourceRange;
+	options: SourceRange | null;
+	expressions: Expression[];
+};
+
+export type OtherDefinition = SourceRange & {
+	kind: 'index' | 'constraint' | 'primary-key' | 'foreign-key' | 'alias' | 'unreadable';
+	name: Name | null;
+	expressions: Expression[];
+};
+
+export type ListItem = ColumnDefinition | ProjectionDefinition | OtherDefinition;
+
+export type ItemList = SourceRange & {
+	items: ListItem[];
+};
+
+export type StorageKeyword = 'PARTITION BY' | 'PRIMARY KEY' | 'ORDER BY' | 'UNIQUE KEY' | 'SAMPLE BY' | 'TTL';
+
+export type StorageClause = SourceRange & {
+	keyword: StorageKeyword;
+	body: SourceRange;
+	expressions: Expression[];
+};
+
+export type StorageSettings = SourceRange & {
+	settings: Setting[];
+};
+
+export type Storage = SourceRange & {
+	engine: FunctionCall | null;
+	clauses: StorageClause[];
+	settings: StorageSettings | null;
+};
+
+export type Interval = {
+	amount: string;
+	unit: string;
+};
+
+export type RefreshDefinition = SourceRange & {
+	schedule: 'AFTER' | 'EVERY' | null;
+	period: Interval[];
+	offset: Interval[];
+	randomize: Interval[];
+	dependencies: TableName[];
+	settings: Setting[];
+	append: boolean;
+};
+
+export type KeyValue = SourceRange & {
+	key: string;
+	keyRange: SourceRange;
+	value: Expression | KeyValueList;
+};
+
+export type KeyValueList = SourceRange & {
+	kind: 'pairs';
+	pairs: KeyValue[];
+};
+
+export type KeyValueCall = SourceRange & {
+	name: string;
+	arguments: KeyValueList | null;
+};
+
+export type DictionaryDefinition = {
+	primaryKey: (SourceRange & { columns: Name[] }) | null;
+	source: KeyValueCall | null;
+	layout: KeyValueCall | null;
+	lifetime: (SourceRange & { minimum: string | null; maximum: string | null }) | null;
+	range: SourceRange | null;
+	settings: SourceRange | null;
+};
+
+export type StatementKind = 'table' | 'view' | 'materialized-view' | 'dictionary';
+
+export type CreateStatement = SourceRange & {
+	kind: StatementKind;
+	name: TableName;
+	refresh: RefreshDefinition | null;
+	target: TableName | null;
+	innerTargets: TableName[];
+	columns: ItemList | null;
+	storage: Storage | null;
+	dictionary: DictionaryDefinition | null;
+	asTable: TableName | null;
+	asFunction: FunctionCall | null;
+	query: Query | null;
+	comment: StringLiteral | null;
+};
+
+export type Parsed<T> = {
+	value: T;
+	unreadable: SourceRange[];
+};
