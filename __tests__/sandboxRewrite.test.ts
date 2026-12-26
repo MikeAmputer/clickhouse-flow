@@ -51,6 +51,18 @@ describe('renameTables', () => {
 		);
 	});
 
+	test.each([
+		['shop.orders.*', '`orders`.*'],
+		['shop.orders.t.*', '`orders`.t.*'],
+		['shop.orders.ip.*', '`orders`.ip.*'],
+		['(shop.orders.t).*', '(`orders`.t).*'],
+		["shop.orders.t.COLUMNS('a')", "`orders`.t.COLUMNS('a')"],
+	])('drops the database before a matcher once: %s', (selected, expected) => {
+		expect(sqlOf(`SELECT ${selected} FROM shop.orders`, ['shop.orders'])).toBe(
+			`SELECT ${expected} FROM \`box\`.\`copy_shop:orders\` AS \`orders\``,
+		);
+	});
+
 	test('reads quoted names', () => {
 		expect(sqlOf('SELECT 1 FROM shop.`odd name-1`', ['shop.odd name-1'])).toBe(
 			'SELECT 1 FROM `box`.`copy_shop:odd name-1` AS `odd name-1`',

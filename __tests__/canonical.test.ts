@@ -431,6 +431,9 @@ describe('withoutDatabaseNames', () => {
 			"Kafka('kafka-prod:9092', 'clicks', 'ch-prod', 'JSONEachRow')",
 			"Kafka('kafka-prod:9092', 'clicks', 'ch-prod', 'JSONEachRow')",
 		],
+		['drops a qualifier before all columns', 'SELECT prod.t.* FROM prod.t', 'SELECT t.* FROM t'],
+		['drops a qualifier before all tuple fields', 'SELECT prod.t.point.* FROM prod.t', 'SELECT t.point.* FROM t'],
+		['drops a qualifier inside parentheses', 'SELECT (prod.t.point).* FROM prod.t', 'SELECT (t.point).* FROM t'],
 	])('%s', (_, sql, expected) => {
 		expect(withoutDatabaseNames(sql, options('prod'))).toBe(expected);
 	});

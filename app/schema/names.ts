@@ -97,7 +97,11 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 
 			if (expression.kind === 'identifier' && expression.parts.length > 2) {
 				names.push({ kind: 'column', node: expression });
-			} else if (expression.kind === 'columns' && expression.source?.kind === 'identifier') {
+			} else if (
+				expression.kind === 'columns' &&
+				expression.source?.kind === 'identifier' &&
+				expression.source.parts.length === 2
+			) {
 				names.push({ kind: 'column', node: expression.source });
 			} else if (expression.kind === 'function') {
 				const set: Identifier | null = findSet(expression);
