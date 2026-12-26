@@ -261,15 +261,8 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 			}
 			case 'dictionary':
 			case 'dictionary-table':
-			case 'join-table': {
-				const { node } = use;
-
-				return node.kind === 'string'
-					? editQualifiedString(node, context)
-					: node.parts.length === 2
-						? editTableName(node.parts[0], node.parts[1], context)
-						: [];
-			}
+			case 'join-table':
+				return editQualifiedName(use.node, context);
 			default:
 				return [];
 		}
@@ -298,9 +291,12 @@ function editCalls(walk: (visitor: Visitor) => void, context: Context): Edit[] {
 
 			if (leadingDatabaseFunctions.has(expression.name) && args.length > 1) {
 				edits.push(...editDatabaseArgument(args[0], context));
+			} else if (expression.name === 'loop') {
+				edits.push(...editQualifiedName(args[0], context));
 			} else if (remoteTableFunctions.has(expression.name)) {
 				edits.push(
-					...(args.length > 2 ? editDatabaseArgument(args[1], context) : editQualifiedString(args[1], context)),
+					...editQualifiedName(args[1], context),
+					...(args.length > 2 ? editDatabaseArgument(args[1], context) : []),
 				);
 			}
 		},
@@ -338,6 +334,12 @@ function editDatabaseArgument(argument: Expression | undefined, { options, place
 	return argument && name !== null && options.databases.has(name)
 		? [replaceRange(argument, quoteString(placeholders.database))]
 		: [];
+}
+
+function editQualifiedName(argument: Expression | undefined, context: Context): Edit[] {
+	return argument?.kind === 'identifier' && argument.parts.length === 2
+		? editTableName(argument.parts[0], argument.parts[1], context)
+		: editQualifiedString(argument, context);
 }
 
 function editQualifiedString(argument: Expression | undefined, { options, placeholders }: Context): Edit[] {

@@ -169,6 +169,22 @@ describe('database name', () => {
 	});
 
 	test.each([
+		"remote('host', 'prod.events', 'user', 'password')",
+		"remoteSecure('host', 'prod.events', 'user', 'password')",
+		"remote('host', 'prod.events', rand())",
+		"cluster('c', 'prod.events', rand())",
+		"clusterAllReplicas('c', 'prod.events', rand())",
+		"remote('host', prod.events)",
+		"remote('host', prod.events, 'user', 'password')",
+		"remote('host', `prod`.`events`, 'user')",
+		"cluster('c', prod.events)",
+		"cluster('c', prod.events, rand())",
+		'loop(prod.events)',
+	])('is ignored in the qualified table of %s', (source) => {
+		expectEqual(`FROM ${source}`, `FROM ${source.replace('prod', 'dev')}`);
+	});
+
+	test.each([
 		['string compared with a column', "WHERE env = 'prod'", "WHERE env = 'dev'"],
 		['comment', "COMMENT 'copied from prod.events'", "COMMENT 'copied from dev.events'"],
 		['Distributed table argument', "Distributed('c', 'x', 'prod')", "Distributed('c', 'x', 'dev')"],
@@ -187,6 +203,7 @@ describe('database name', () => {
 			"hasColumnInTable('other', 'prod', 'id')",
 			"hasColumnInTable('other', 'dev', 'id')",
 		],
+		['loop() table', 'FROM loop(prod)', 'FROM loop(dev)'],
 		['loop() table argument', "loop('other', 'prod')", "loop('other', 'dev')"],
 		['mergeTreeIndex() table argument', "mergeTreeIndex('other', 'prod')", "mergeTreeIndex('other', 'dev')"],
 	])('is kept in a %s', (_, prod, dev) => {
@@ -461,6 +478,14 @@ describe('withoutDatabaseNames in unusual places', () => {
 		['a dictionary() table function', "FROM dictionary('prod.countries')", "FROM dictionary('{db}.countries')"],
 		['a remote() database argument', "FROM remote('host', 'prod', 'events')", "FROM remote('host', '{db}', 'events')"],
 		['a cluster() qualified table', "FROM cluster('c', 'prod.events')", "FROM cluster('c', '{db}.events')"],
+		[
+			'a remote() qualified table with a user',
+			"FROM remote('host', 'prod.events', 'user', 'password')",
+			"FROM remote('host', '{db}.events', 'user', 'password')",
+		],
+		['a remote() table without quotes', "FROM remote('host', prod.events)", "FROM remote('host', events)"],
+		['a cluster() table without quotes', "FROM cluster('c', prod.events, rand())", "FROM cluster('c', events, rand())"],
+		['a loop() table', 'FROM loop(prod.events)', 'FROM loop(events)'],
 		[
 			'a hasColumnInTable() database argument',
 			"hasColumnInTable('prod', 'events', 'id')",
