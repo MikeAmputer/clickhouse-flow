@@ -94,6 +94,20 @@ describe('getEngineRepresentation', () => {
 		});
 	});
 
+	it.each([
+		['S3', "GCS('https://bucket/events.csv', 'CSV')"],
+		['Azure', "AzureBlobStorage('connection', 'container')"],
+		['Distributed', "Remote('host', 'db', 'table')"],
+	])('shows arguments after the name in the definition when ClickHouse reports %s', (engine, engineFull) => {
+		expect(getEngineRepresentation(engine, engineFull, 'FULL')).toEqual(representation(engineFull));
+	});
+
+	it('shows a quoted engine name without quotes', () => {
+		expect(getEngineRepresentation('Dictionary', "`Dictionary`('db.name')", 'FULL')).toEqual(
+			representation("Dictionary('db.name')"),
+		);
+	});
+
 	const distributed = "Distributed('default', 'db', 'table', rand())";
 	const distributedArguments = ["'default'", "'db'", "'table'", 'rand()'];
 	const dictionary = "Dictionary('db.name')";

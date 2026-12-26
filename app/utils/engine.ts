@@ -23,7 +23,7 @@ export function getEngineRepresentation(
 
 	const callArguments: string[] = call.arguments.map((argument) => textOf(createCommand, argument));
 	const fullLabel: EngineRepresentation = {
-		label: `${engine}${createCommand.slice(call.nameRange.end, call.end)}`,
+		label: `${call.name}${createCommand.slice(call.nameRange.end, call.end)}`,
 		hiddenArguments: [],
 		rowArguments: [],
 	};
