@@ -5,10 +5,10 @@
  *   Could not read a part of "shop.v" in "production", its links and comparison may be incomplete: FANCY CLAUSE
  *
  * The same warning is repeated at most once an hour. There is no timer: a warning is written only when a schema is
- * loaded. Strings are written as ?, because they can hold private values.
+ * loaded. Strings and numbers are written as ?, because they can be private values.
  */
 import { listUnreadable } from './definition';
-import { tokenize } from './parser';
+import { tokenize, type Token } from './parser';
 import type { TableEntry } from './SchemaModel';
 
 type WarningStore = typeof globalThis & {
@@ -18,6 +18,7 @@ type WarningStore = typeof globalThis & {
 const storeKey: unique symbol = Symbol.for('ch-flow.partlyReadWarnings');
 const repeatInterval: number = 60 * 60 * 1000;
 const maxShownLength = 200;
+const hiddenKinds: ReadonlySet<Token['kind']> = new Set(['string', 'number', 'error']);
 
 export function warnAboutPartlyRead(
 	connection: string,
@@ -50,7 +51,7 @@ export function warnAboutPartlyRead(
 
 function describePart(sql: string): string {
 	return tokenize(sql)
-		.map(({ kind, text }) => (kind === 'string' || kind === 'error' ? '?' : text.replace(/\s+/g, ' ')))
+		.map(({ kind, text }) => (hiddenKinds.has(kind) ? '?' : text.replace(/\s+/g, ' ')))
 		.filter(Boolean)
 		.join(' ');
 }

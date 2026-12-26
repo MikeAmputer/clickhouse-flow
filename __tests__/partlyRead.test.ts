@@ -62,11 +62,11 @@ describe('warnAboutPartlyRead', () => {
 	});
 
 	test.each([
-		['separate parts', 'CREATE VIEW shop.v ODD AS SELECT 1 FANCY\n  CLAUSE', ': ODD, 1 FANCY CLAUSE'],
+		['separate parts', 'CREATE VIEW shop.v ODD AS SELECT 1 FANCY\n  CLAUSE', ': ODD, ? FANCY CLAUSE'],
 		[
 			'the query of a dictionary',
 			"CREATE DICTIONARY shop.v (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT 1 FANCY CLAUSE'))",
-			': 1 FANCY CLAUSE',
+			': ? FANCY CLAUSE',
 		],
 	])('describes %s', (_, createCommand, expected) => {
 		warn(createCommand);
@@ -75,19 +75,22 @@ describe('warnAboutPartlyRead', () => {
 	});
 
 	test.each([
-		['a plain string', "TOKEN 'secret'", 'TOKEN ?'],
-		['several strings', "TOKEN 'secret', 'secret'", 'TOKEN ? , ?'],
-		['an escaped quote', "TOKEN 'a\\'secret'", 'TOKEN ?'],
-		['a doubled quote', "TOKEN 'a''secret'", 'TOKEN ?'],
-		['a backslash before the closing quote', "TOKEN 'a\\\\' NEXT 'secret'", 'TOKEN ? NEXT ?'],
-		['a line break', "TOKEN 'a\nsecret'", 'TOKEN ?'],
-		['curly quotes', 'TOKEN \u2018secret\u2019', 'TOKEN ?'],
-		['a heredoc', "TOKEN $$it's secret$$", 'TOKEN ?'],
-		['a heredoc with a tag', 'TOKEN $tag$ secret $tag$', 'TOKEN ?'],
-		['a hexadecimal string', "TOKEN x'736563726574'", 'TOKEN ?'],
-		['a string without an end', "TOKEN 'secret words", 'TOKEN ?'],
-		['a comment', 'TOKEN /* secret */ NEXT', 'TOKEN, NEXT'],
-	])('hides the text of %s', (_, part, expected) => {
+		['the text of a plain string', "TOKEN 'secret'", 'TOKEN ?'],
+		['the text of several strings', "TOKEN 'secret', 'secret'", 'TOKEN ? , ?'],
+		['the text after an escaped quote', "TOKEN 'a\\'secret'", 'TOKEN ?'],
+		['the text after a doubled quote', "TOKEN 'a''secret'", 'TOKEN ?'],
+		['the text after a backslash before the closing quote', "TOKEN 'a\\\\' NEXT 'secret'", 'TOKEN ? NEXT ?'],
+		['the text after a line break', "TOKEN 'a\nsecret'", 'TOKEN ?'],
+		['the text in curly quotes', 'TOKEN \u2018secret\u2019', 'TOKEN ?'],
+		['the text of a heredoc', "TOKEN $$it's secret$$", 'TOKEN ?'],
+		['the text of a heredoc with a tag', 'TOKEN $tag$ secret $tag$', 'TOKEN ?'],
+		['the text of a hexadecimal string', "TOKEN x'736563726574'", 'TOKEN ?'],
+		['the text of a string without an end', "TOKEN 'secret words", 'TOKEN ?'],
+		['the text of a comment', 'TOKEN /* secret */ NEXT', 'TOKEN, NEXT'],
+		['whole numbers', 'TOKEN 12345, -7', 'TOKEN ? , - ?'],
+		['other numbers', 'TOKEN 1.5 1e10 0xFF 1_000', 'TOKEN ? ? ? ?'],
+		['numbers but not digits in names', 'TOKEN orders_2024 `7days` 42', 'TOKEN orders_2024 `7days` ?'],
+	])('hides %s', (_, part, expected) => {
 		warn(`CREATE VIEW shop.v ${part}`);
 
 		expect(messages()).toHaveLength(1);
