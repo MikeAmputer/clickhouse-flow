@@ -63,8 +63,6 @@ describe('warnAboutPartlyRead', () => {
 
 	test.each([
 		['separate parts', 'CREATE VIEW shop.v ODD AS SELECT 1 FANCY\n  CLAUSE', ': ODD, 1 FANCY CLAUSE'],
-		['strings', "CREATE VIEW shop.v TOKEN 'secret' AS SELECT 1", ': TOKEN ?'],
-		['a string without an end', "CREATE VIEW shop.v TOKEN 'secret", '?'],
 		[
 			'the query of a dictionary',
 			"CREATE DICTIONARY shop.v (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT 1 FANCY CLAUSE'))",
@@ -74,7 +72,52 @@ describe('warnAboutPartlyRead', () => {
 		warn(createCommand);
 
 		expect(messages()).toEqual([expect.stringContaining(expected)]);
-		expect(messages()[0]).not.toContain('secret');
+	});
+
+	test.each([
+		['a plain string', "TOKEN 'secret'", 'TOKEN ?'],
+		['several strings', "TOKEN 'secret', 'secret'", 'TOKEN ? , ?'],
+		['an escaped quote', "TOKEN 'a\\'secret'", 'TOKEN ?'],
+		['a doubled quote', "TOKEN 'a''secret'", 'TOKEN ?'],
+		['a backslash before the closing quote', "TOKEN 'a\\\\' NEXT 'secret'", 'TOKEN ? NEXT ?'],
+		['a line break', "TOKEN 'a\nsecret'", 'TOKEN ?'],
+		['curly quotes', 'TOKEN \u2018secret\u2019', 'TOKEN ?'],
+		['a heredoc', "TOKEN $$it's secret$$", 'TOKEN ?'],
+		['a heredoc with a tag', 'TOKEN $tag$ secret $tag$', 'TOKEN ?'],
+		['a hexadecimal string', "TOKEN x'736563726574'", 'TOKEN ?'],
+		['a string without an end', "TOKEN 'secret words", 'TOKEN ?'],
+		['a comment', 'TOKEN /* secret */ NEXT', 'TOKEN, NEXT'],
+	])('hides the text of %s', (_, part, expected) => {
+		warn(`CREATE VIEW shop.v ${part}`);
+
+		expect(messages()).toHaveLength(1);
+		expect(messages()[0].split(': ')[1]).toBe(expected);
+	});
+
+	test.each([
+		['an expression', "CREATE VIEW shop.v AS SELECT 1 WHERE token ~~~ 'secret'", 'token ~ ~ ~ ?'],
+		[
+			'the query of a dictionary',
+			"CREATE DICTIONARY shop.v (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT 1 WHERE token ~~~ \\'secret\\''))",
+			'token ~ ~ ~ ?',
+		],
+		[
+			'the condition of a dictionary',
+			"CREATE DICTIONARY shop.v (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 't' WHERE 'token ~~~ \\'secret\\''))",
+			'token ~ ~ ~ ?',
+		],
+		['a statement that could not be read at all', "UNKNOWN STATEMENT 'secret'", 'UNKNOWN STATEMENT ?'],
+	])('hides strings in %s', (_, createCommand, expected) => {
+		warn(createCommand);
+
+		expect(messages()).toHaveLength(1);
+		expect(messages()[0].split(': ')[1]).toBe(expected);
+	});
+
+	test('hides a string that starts before the cut of a long part', () => {
+		warn(`CREATE VIEW shop.v ${'WORD '.repeat(39)}'secret'`);
+
+		expect(messages()[0]).toMatch(/WORD \?$/);
 	});
 
 	test('shortens a long part', () => {
