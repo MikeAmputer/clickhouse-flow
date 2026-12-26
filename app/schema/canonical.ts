@@ -19,7 +19,7 @@ import type { ChTable } from '@/app/db/tables';
 import type { ObjectDefinition, DictionaryLoading } from './definition';
 import { findExpressionNames, type NameUse } from './names';
 import { findBaseEngine, removeReplicaArguments } from './replication';
-import { applyEdits, replaceRange, type Edit } from './edits';
+import { applyEdits, findFirstFrom, replaceRange, type Edit } from './edits';
 import type { TableArgument } from './tableArguments';
 import {
 	parseExpressions,
@@ -73,6 +73,8 @@ type Context = {
 	options: Normalization;
 	placeholders: Placeholders;
 };
+
+type RenderRange = (range: SourceRange) => string;
 
 const canonicalPlaceholders: Placeholders = { qualifier: '{compared_database} .', database: '{compared_database}' };
 const readablePlaceholders: Placeholders = { qualifier: '', database: '{db}' };
@@ -128,7 +130,8 @@ export function canonicalizeDefinition(
 		...(options.maskEnvironment ? findMasks(statement) : []),
 		...(options.ignoreReplication ? findReplicationEdits(storage?.engine ?? null) : []),
 	];
-	const renderRange = (range: SourceRange | null | undefined): string => (range ? render(tokens, edits, range) : '');
+	const renderEdited: RenderRange = createRenderer(tokens, edits);
+	const renderRange = (range: SourceRange | null | undefined): string => (range ? renderEdited(range) : '');
 	const settings: Edit[] = storage?.settings
 		? [replaceRange(storage.settings, sortSettings(storage.settings.settings, renderRange))]
 		: [];
@@ -438,9 +441,11 @@ function render(
 	edits: readonly Edit[],
 	range: SourceRange = { start: 0, end: Infinity },
 ): string {
+	return createRenderer(tokens, edits)(range);
+}
+
+function createRenderer(tokens: readonly Token[], edits: readonly Edit[]): RenderRange {
 	const widest: Map<number, Edit> = new Map();
-	const parts: string[] = [];
-	let position: number = range.start;
 
 	edits.forEach((edit) => {
 		if (edit.end > (widest.get(edit.start)?.end ?? -1)) {
@@ -448,29 +453,36 @@ function render(
 		}
 	});
 
-	const pending: Edit[] = [...widest.values()].sort((a, b) => a.start - b.start);
-	let next: number = 0;
+	const sortedEdits: Edit[] = [...widest.values()].sort((a, b) => a.start - b.start);
 
-	tokens.forEach((token) => {
-		if (token.kind === 'end' || token.start < position || token.start >= range.end) {
-			return;
+	return ({ start, end }) => {
+		const parts: string[] = [];
+		let position: number = start;
+		let next: number = findFirstFrom(sortedEdits, start);
+
+		for (let index = findFirstFrom(tokens, start); index < tokens.length && tokens[index].start < end; index++) {
+			const token: Token = tokens[index];
+
+			if (token.kind === 'end' || token.start < position) {
+				continue;
+			}
+
+			while (sortedEdits[next] && sortedEdits[next].start < token.start) {
+				next++;
+			}
+
+			const edit: Edit | undefined = sortedEdits[next];
+
+			if (edit && token.end > edit.start) {
+				position = edit.end;
+				parts.push(edit.text);
+			} else {
+				parts.push(renderToken(token));
+			}
 		}
 
-		while (pending[next] && pending[next].start < token.start) {
-			next++;
-		}
-
-		const edit: Edit | undefined = pending[next];
-
-		if (edit && token.end > edit.start) {
-			position = edit.end;
-			parts.push(edit.text);
-		} else {
-			parts.push(renderToken(token));
-		}
-	});
-
-	return parts.filter(Boolean).join(' ');
+		return parts.filter(Boolean).join(' ');
+	};
 }
 
 function renderToken({ kind, text }: Token): string {

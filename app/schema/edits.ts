@@ -23,3 +23,20 @@ export function applyEdits(
 			textOf(sql, range),
 		);
 }
+
+export function findFirstFrom(sorted: readonly SourceRange[], start: number): number {
+	let low: number = 0;
+	let high: number = sorted.length;
+
+	while (low < high) {
+		const middle: number = Math.floor((low + high) / 2);
+
+		if (sorted[middle].start < start) {
+			low = middle + 1;
+		} else {
+			high = middle;
+		}
+	}
+
+	return low;
+}
