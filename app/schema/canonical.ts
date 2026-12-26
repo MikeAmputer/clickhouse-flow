@@ -315,7 +315,7 @@ function editEngine(engine: FunctionCall | null, context: Context): Edit[] {
 		case 'Merge':
 			return editDatabaseArgument(first, context);
 		case 'Dictionary':
-			return editQualifiedString(first, context);
+			return editQualifiedName(first, context);
 		case 'File':
 			return editPath(second, context);
 		default:

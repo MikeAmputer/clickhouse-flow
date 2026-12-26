@@ -112,6 +112,7 @@ describe('database name', () => {
 		['Buffer', "ENGINE = Buffer('prod', 'events', 1)", "ENGINE = Buffer('dev', 'events', 1)"],
 		['Merge', "ENGINE = Merge('prod', '^events')", "ENGINE = Merge('dev', '^events')"],
 		['Dictionary engine', "ENGINE = Dictionary('prod.countries')", "ENGINE = Dictionary('dev.countries')"],
+		['Dictionary engine without quotes', 'ENGINE = Dictionary(prod.countries)', 'ENGINE = Dictionary(dev.countries)'],
 		['dictGet', "SELECT dictGet('prod.countries', 'name', id)", "SELECT dictGet('dev.countries', 'name', id)"],
 		[
 			'dictGetOrDefault',
@@ -486,6 +487,7 @@ describe('withoutDatabaseNames in unusual places', () => {
 		['a remote() table without quotes', "FROM remote('host', prod.events)", "FROM remote('host', events)"],
 		['a cluster() table without quotes', "FROM cluster('c', prod.events, rand())", "FROM cluster('c', events, rand())"],
 		['a loop() table', 'FROM loop(prod.events)', 'FROM loop(events)'],
+		['a Dictionary engine without quotes', 'ENGINE = Dictionary(prod.countries)', 'ENGINE = Dictionary(countries)'],
 		[
 			'a hasColumnInTable() database argument',
 			"hasColumnInTable('prod', 'events', 'id')",
