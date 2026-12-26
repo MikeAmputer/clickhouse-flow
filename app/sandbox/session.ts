@@ -3,7 +3,9 @@ import { Readable } from 'stream';
 import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
-import { quoteIdentifier, quoteTable, type QualifiedName } from './rewrite';
+import { readEngineSettings } from '@/app/schema/ChDefinition';
+import { quoteIdentifier } from '@/app/schema/parser';
+import { quoteTable, type QualifiedName } from './rewrite';
 import { composeTransferText, splitTransferText, transferFormat, type TransferLines } from './transfer';
 import { parseCellValue } from './cellValues';
 import { parseType, type ParsedType } from './columnTypes';
@@ -213,7 +215,8 @@ export class SandboxSession {
 		const hint: string | null = columns.length === 0 ? parameterizedHint : (unreadableHints.get(object.engine) ?? null);
 		const canMerge: boolean = mergingEngineRegex.test(object.engine);
 		const isMerged: boolean = merged && canMerge;
-		const isOrdered: boolean = !isMerged && /\benable_block_number_column = 1\b/.test(object.engineFull);
+		const isOrdered: boolean =
+			!isMerged && readEngineSettings(object.engineFull).get('enable_block_number_column') === '1';
 
 		const rowId: string = "concat(_partition_id, '/', toString(_block_number), '/', toString(_block_offset))";
 		const expressions: string[] = [...columns.map(composeDisplayExpression), ...(isOrdered ? [rowId] : [])];
@@ -475,10 +478,11 @@ export class SandboxSession {
 
 	private async createObjects(id: string, plan: SandboxPlan): Promise<SandboxObject[]> {
 		const { steps, problems, notes } = plan;
+		const planned: Set<string> = new Set(steps.map((step) => step.name));
 		const failures: Map<string, string> = new Map();
 
 		for (const step of steps) {
-			const missing: string | undefined = step.requires.find((name) => failures.has(name));
+			const missing: string | undefined = step.requires.find((name) => failures.has(name) || !planned.has(name));
 
 			try {
 				if (missing !== undefined) {

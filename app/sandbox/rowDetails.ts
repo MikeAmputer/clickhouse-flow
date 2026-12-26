@@ -1,5 +1,5 @@
 import { parseType } from './columnTypes';
-import { quoteIdentifier } from './rewrite';
+import { quoteIdentifier } from '@/app/schema/parser';
 import type { SandboxCell, SandboxColumn, SandboxInputRow } from './session';
 import {
 	composeBlankValue,

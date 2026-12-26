@@ -17,6 +17,7 @@ import type { ChTable } from '@/app/db/tables';
 import {
 	parseCreate,
 	parseEngineDefinition,
+	parseExpressions,
 	parseSelectQuery,
 	type CreateStatement,
 	type DictionaryDefinition,
@@ -26,10 +27,11 @@ import {
 	type ListItem,
 	type Parsed,
 	type Query,
+	type Setting,
 	type SourceRange,
 	type Storage,
 } from './parser';
-import { findQueryNames, findStatementNames, type NameUse } from './ChNames';
+import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './ChNames';
 import { qualifyName } from './ChReferences';
 import { readRefreshStrategy, type RefreshStrategy } from './ChRefresh';
 
@@ -57,6 +59,8 @@ export type DictionaryLoading = {
 	queryText: string | null;
 	query: Query | null;
 	names: NameUse[];
+	readsInCondition: boolean;
+	isPartial: boolean;
 	isRemote: boolean;
 	layout: string | null;
 	lifetime: DictionaryLifetime | null;
@@ -78,6 +82,16 @@ export type ChDefinition = {
 export type DefinitionText = Pick<ChTable, 'database' | 'engineFull' | 'createCommand'>;
 
 const loopbackHostRegex = /^(?:localhost|127(?:\.\d+){3}|::1)$/i;
+
+export function isPartlyRead({ isPartial, loading }: ChDefinition): boolean {
+	return isPartial || loading?.isPartial === true;
+}
+
+export function readEngineSettings(engineFull: string): Map<string, string> {
+	const settings: Setting[] = parseEngineDefinition(engineFull)?.value.settings?.settings ?? [];
+
+	return new Map(settings.flatMap(({ name, value }) => (value ? [[name, textOf(engineFull, value)]] : [])));
+}
 
 export function readDefinition({ database, engineFull, createCommand }: DefinitionText): ChDefinition {
 	const parsed: Parsed<CreateStatement> | null = parseCreate(createCommand);
@@ -126,7 +140,10 @@ function readLoading(
 	const values: Map<string, string> = new Map(parameters.map(({ name, value }) => [name, value]));
 	const table: string | undefined = values.get('TABLE');
 	const queryText: string | null = values.get('QUERY') || null;
-	const query: Query | null = queryText ? (parseSelectQuery(queryText)?.value ?? null) : null;
+	const parsedQuery: Parsed<Query> | null = queryText ? parseSelectQuery(queryText) : null;
+	const query: Query | null = parsedQuery?.value ?? null;
+	const condition: string | undefined = values.get('WHERE');
+	const parsedCondition: Parsed<Expression[]> | null = condition ? parseExpressions(condition) : null;
 	const host: string | undefined = values.get('HOST');
 
 	return {
@@ -136,6 +153,10 @@ function readLoading(
 		queryText,
 		query,
 		names: query ? findQueryNames(query) : [],
+		readsInCondition: findExpressionNames(parsedCondition?.value ?? []).some(({ kind }) => kind !== 'column'),
+		isPartial:
+			(queryText !== null && parsedQuery?.unreadable.length !== 0) ||
+			(Boolean(condition) && parsedCondition?.unreadable.length !== 0),
 		isRemote: host !== undefined && !loopbackHostRegex.test(host),
 		layout: layout?.name.toUpperCase() ?? null,
 		lifetime: lifetime?.maximum

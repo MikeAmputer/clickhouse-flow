@@ -778,13 +778,13 @@ describe('views', () => {
 				table('local'),
 				table('all', "Distributed('c', 'd', 'local')"),
 				matView('mv', 'd.all', 'SELECT id FROM d.a'),
-				view('v', 'SELECT all.id FROM d.all'),
+				view('v', 'SELECT `all`.id FROM d.`all`'),
 			],
 			'a',
 		);
 
 		expect(statementOf(result, 'view', 'mv')).toContain(`TO ${nameOf('table', 'local')}`);
-		expect(statementOf(result, 'view', 'v')).toContain(`SELECT all.id FROM ${nameOf('table', 'local')} AS \`all\``);
+		expect(statementOf(result, 'view', 'v')).toContain(`SELECT \`all\`.id FROM ${nameOf('table', 'local')} AS \`all\``);
 	});
 
 	test('a view over a view is created after it', () => {
@@ -925,6 +925,54 @@ describe('expressions of a table that read outside the sandbox', () => {
 
 		expect(statementOf(result, 'table', 't')).toContain(`DEFAULT in(id, ${nameOf('table', 's')})`);
 		expect(result.warnings.has('d.t')).toBe(false);
+	});
+});
+
+describe('an engine and a dictionary that read other objects', () => {
+	const partitioned = (name: string): string => `MergeTree PARTITION BY dictGet('${name}', 'id', id) ORDER BY id`;
+
+	test('a key reads the copy of a dictionary', () => {
+		const result = plan([table('t', partitioned('d.dict')), dictionary, table('feed')], 't');
+
+		expect(statementOf(result, 'table', 't')).toContain(
+			`PARTITION BY dictGet('box.chflow_sandbox_${id}_dictionary_d:dict', 'id', id)`,
+		);
+		expect(result.steps.findIndex((step) => step.object === 'd.dict' && step.kind === 'dictionary')).toBeLessThan(
+			result.steps.findIndex((step) => step.object === 'd.t'),
+		);
+	});
+
+	test('a table is not created when its key reads outside the sandbox', () => {
+		const result = plan([table('t', partitioned('other.dict')), view('v', 'SELECT id FROM d.t')], 't');
+
+		expect(result.problems.get('d.t')).toBe('Its engine reads other.dict, which is not part of the sandbox.');
+		expect(result.steps.some((step) => step.object === 'd.t')).toBe(false);
+	});
+
+	test('a dictionary is not created when a column of it reads outside the sandbox', () => {
+		const createCommand: string = dictionary.createCommand.replace(
+			'(`id` UInt64)',
+			"(`id` UInt64, `n` String EXPRESSION dictGet('other.dict', 'n', id))",
+		);
+		const result = plan([{ ...dictionary, createCommand }, table('feed')], 'feed');
+
+		expect(result.problems.get('d.dict')).toBe('A column of it reads other.dict, which is not part of the sandbox.');
+		expect(result.steps.some((step) => step.object === 'd.dict')).toBe(false);
+	});
+});
+
+describe('a definition with unknown syntax', () => {
+	const odd = 'ch-flow cannot read a part of its definition, so it is not created here.';
+
+	test.each([
+		['a view', view('v', 'SELECT id FROM d.t FANCY CLAUSE url()'), 'd.v'],
+		['a table', table('u', 'MergeTree ORDER BY id FANCY 1'), 'd.u'],
+	])('%s is not created, and says why', (_, object, name) => {
+		const reader: ChTable = view('reader', `SELECT id FROM ${name}`);
+		const result = plan([table('t'), object, reader], name.slice(2));
+
+		expect(result.problems.get(name)).toBe(odd);
+		expect(result.steps.some((step) => step.object === name)).toBe(false);
 	});
 });
 

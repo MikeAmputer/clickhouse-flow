@@ -1,22 +1,24 @@
 import type { ChConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
 import type { ChModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/ChModel';
-import { blankQuoted } from '@/app/schema/ChQuoting';
 import type { ChDefinition, DictionaryLifetime, SourceParameter } from '@/app/schema/ChDefinition';
+import { findMentionedNames } from '@/app/schema/ChNames';
+import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
 import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/ChReferences';
 import {
+	composeColumnList,
 	composeLocalEngine,
-	extractColumnList,
-	isolateColumnList,
-	mentionsName,
-	quoteIdentifier,
-	quoteString,
 	quoteTable,
 	renameTables,
 	rewriteDictionary,
-	type QualifiedName,
+	storageSettings,
 	type ColumnListElement,
+	type LocalEngine,
+	type NamedSql,
+	type QualifiedName,
+	type RenamedColumnList,
 	type RenamedSql,
+	type RenameOptions,
 	type ReplacedElement,
 } from './rewrite';
 import { composeSandboxName, type SandboxKind } from './names';
@@ -65,7 +67,7 @@ type PlanContext = {
 	selection: SandboxSelection;
 	renames: ReadonlyMap<string, QualifiedName>;
 	columnNames: ReadonlySet<string>;
-	queries: ReadonlyMap<string, string>;
+	mentionedNames: ReadonlyMap<string, ReadonlySet<string>>;
 	plan: SandboxPlan;
 };
 
@@ -165,7 +167,6 @@ const fileEngineRegex =
 
 const enginesWithOwnBehaviour: ReadonlySet<string> = new Set(['Null', 'Set', 'Join']);
 const logEngineRegex = /^(?:Log|TinyLog|StripeLog)$/;
-const memoryLimitRegex = /\bmax_(?:rows|bytes)_to_keep\s*=\s*[1-9]/;
 const replicatedEngineRegex = /^(?:Replicated|Shared)/;
 
 const replacedSourceParameters: ReadonlySet<string> = new Set([
@@ -180,9 +181,6 @@ const replacedSourceParameters: ReadonlySet<string> = new Set([
 	'NAME',
 	'INVALIDATE_QUERY',
 ]);
-
-const storagePolicyRegex = /\b(?:storage_policy|disk|table_disk)\s*=/;
-const ttlRegex = /\bTTL\b/;
 
 const localTableFunctions: ReadonlySet<string> = new Set([
 	'dictionary',
@@ -207,6 +205,10 @@ const constantSystemTables: ReadonlySet<string> = new Set([
 	'system.zeros_mt',
 ]);
 
+const memoryLimits: readonly string[] = ['max_rows_to_keep', 'max_bytes_to_keep'];
+
+const unreadableProblem = 'ch-flow cannot read a part of its definition, so it is not created here.';
+
 const instantBufferLimits = '1, 0, 0, 0, 0, 0, 0';
 
 const systemDatabaseRegex = /^(?:system|information_schema)\./i;
@@ -229,14 +231,22 @@ export function planSandbox(
 		selection,
 		renames: composeRenames(selection, lineage, target),
 		columnNames: new Set(entries.flatMap((entry) => entry.columns.map((column) => column.name))),
-		queries: new Map(entries.map((entry): [string, string] => [entry.fullName, entry.table.asSelect ?? ''])),
+		mentionedNames: new Map(
+			entries.map(({ fullName, definition }): [string, ReadonlySet<string>] => {
+				const query: Query | null = definition.statement?.query ?? null;
+
+				return [fullName, query ? findMentionedNames(query) : new Set()];
+			}),
+		),
 		plan: { steps: [], problems: new Map(), notes: new Map(), warnings: new Set(), engines: new Map() },
 	};
 
 	entries.forEach((entry) => {
 		const role = selection.roles.get(entry.fullName) as SandboxRole;
 
-		if (role === 'dictionary') {
+		if (entry.definition.isPartial) {
+			context.plan.problems.set(entry.fullName, unreadableProblem);
+		} else if (role === 'dictionary') {
 			planDictionary(entry, context);
 		} else if (isViewRole(role)) {
 			planView(entry, role, context);
@@ -316,36 +326,49 @@ function kindOfRole(role: SandboxRole): SandboxKind {
 }
 
 function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): void {
-	const { table, fullName } = entry;
-	const declared: string = extractColumnList(table.createCommand) ?? composeColumns(entry.columns);
-	const { sql: isolated, replaced } = isolateColumnList(declared, (expression, element) =>
-		findIsolationProblem(renameIn(expression, table, context), role, context, nameElement(element)),
-	);
-	const renamed: RenamedSql = renameIn(isolated, table, context);
+	const { table, fullName, definition } = entry;
+	const options: RenameOptions = composeRenameOptions(entry, context);
+	const renamed: RenamedColumnList = composeColumnList(
+		table.createCommand,
+		definition,
+		options,
+		(expression, element) => findIsolationProblem(expression, role, context, nameElement(element)),
+	) ?? { ...withoutNames(composeColumns(entry.columns)), replaced: [] };
+	const { replaced }: RenamedColumnList = renamed;
 	const virtualColumns: VirtualColumn[] = role === 'stand-in' ? findVirtualColumns(entry, context) : [];
 	const shardColumns: VirtualColumn[] = findShardColumns(entry, findDistributedTables(entry, context), context);
 	const addedColumns: VirtualColumn[] = [...virtualColumns, ...shardColumns];
 	const columns: string = [renamed.sql, ...addedColumns.map((column) => column.definition)].join(', ');
 	const dictionary: QualifiedName | null = findReadDictionary(entry, context);
 	const bufferTarget: QualifiedName | null = role === 'buffer' ? findBufferTargetCopy(entry, context) : null;
-	const engine: string = dictionary
-		? `Dictionary(${quoteString(`${dictionary.database}.${dictionary.table}`)})`
+	const engine: LocalEngine = dictionary
+		? composeDictionaryEngine(dictionary)
 		: bufferTarget
 			? composeInstantBuffer(bufferTarget)
 			: composeEngine(entry, context);
+	const engineProblem: string | null = findIsolationProblem(engine, role, context, 'Its engine');
 	const linked: QualifiedName | null = dictionary ?? bufferTarget;
-	const engineName: string = (engine.match(/^\w+/) as RegExpMatchArray)[0];
+
+	if (engineProblem !== null) {
+		context.plan.problems.set(fullName, engineProblem);
+
+		return;
+	}
 
 	addStep(context, {
 		object: fullName,
 		kind: 'table',
-		statement: (name) => `CREATE TABLE ${name} (${columns}) ENGINE = ${engine}`,
-		requires: [...findRequirements(renamed, context), ...(linked ? [linked.table] : [])],
+		statement: (name) => `CREATE TABLE ${name} (${columns}) ENGINE = ${engine.sql}`,
+		requires: [
+			...findRequirements(renamed, context),
+			...findRequirements(engine, context),
+			...(linked ? [linked.table] : []),
+		],
 		...(bufferTarget && { writesTo: bufferTarget.table }),
 	});
 
-	if (engineName !== table.engine) {
-		context.plan.engines.set(fullName, engineName);
+	if (engine.name !== table.engine) {
+		context.plan.engines.set(fullName, engine.name);
 	}
 
 	if (role === 'stand-in') {
@@ -360,7 +383,7 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 		const note: string = describeCopy(entry);
 
 		if (isReplacedForDeletes(table.engine, context.target)) {
-			addWarning(context, fullName, describeReplacedForDeletes(table));
+			addWarning(context, fullName, describeReplacedForDeletes(entry));
 		}
 
 		if (note) {
@@ -380,7 +403,7 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 		);
 	}
 
-	const sandboxNames: string[] = pickVirtualColumns(tableNameColumns, entry, findReaderQueries(entry, context))
+	const sandboxNames: string[] = pickVirtualColumns(tableNameColumns, entry, findReaderNames(entry, context))
 		.map((column) => column.name)
 		.filter((name) => !virtualColumns.some((column) => column.name === name));
 
@@ -538,12 +561,27 @@ function findBufferTargetCopy({ definition }: TableEntry, { renames }: PlanConte
 	return renames.get(definition.bufferTarget ?? '') ?? null;
 }
 
-function composeInstantBuffer({ database, table }: QualifiedName): string {
-	return `Buffer(${quoteString(database)}, ${quoteString(table)}, ${instantBufferLimits})`;
+function composeInstantBuffer({ database, table }: QualifiedName): LocalEngine {
+	return {
+		...withoutNames(`Buffer(${quoteString(database)}, ${quoteString(table)}, ${instantBufferLimits})`),
+		name: 'Buffer',
+	};
 }
 
-function describeReplacedForDeletes({ engine, engineFull }: TableEntry['table']): string {
-	const limit: string = memoryLimitRegex.test(engineFull)
+function composeDictionaryEngine({ database, table }: QualifiedName): LocalEngine {
+	return { ...withoutNames(`Dictionary(${quoteString(`${database}.${table}`)})`), name: 'Dictionary' };
+}
+
+function withoutNames(sql: string): RenamedSql {
+	return { sql, references: [], tableFunctions: [], bareNames: [] };
+}
+
+function describeReplacedForDeletes({ table: { engine }, definition }: TableEntry): string {
+	const isLimited: boolean = (definition.storage?.settings?.settings ?? []).some(
+		({ name, value }) =>
+			memoryLimits.includes(name) && value !== null && !(value.kind === 'literal' && Number(value.text) === 0),
+	);
+	const limit: string = isLimited
 		? ' The real table keeps only its newest rows, while this one keeps all of them.'
 		: '';
 
@@ -551,22 +589,28 @@ function describeReplacedForDeletes({ engine, engineFull }: TableEntry['table'])
 }
 
 function describeCopy({ table, definition }: TableEntry): string {
+	const { statement, storage }: ChDefinition = definition;
+	const expires: boolean =
+		(storage?.clauses ?? []).some(({ keyword }) => keyword === 'TTL') ||
+		(statement?.columns?.items ?? []).some(
+			(item) => item.kind === 'column' && item.modifiers.some(({ keyword }) => keyword === 'TTL'),
+		);
+	const hasStorage: boolean = (storage?.settings?.settings ?? []).some(({ name }) => storageSettings.has(name));
+
 	return [
 		table.engine === 'Dictionary'
 			? `It has no rows of its own: it shows the rows of the dictionary ${definition.dictionarySource}.`
 			: '',
 		replicatedEngineRegex.test(table.engine) ? 'The copy is not replicated.' : '',
-		ttlRegex.test(blankQuoted(table.createCommand))
-			? 'Its TTL is removed, so ClickHouse does not delete or move rows while you test.'
-			: '',
-		storagePolicyRegex.test(table.engineFull) ? 'It is stored on the default disk, not with its storage policy.' : '',
+		expires ? 'Its TTL is removed, so ClickHouse does not delete or move rows while you test.' : '',
+		hasStorage ? 'It is stored on the default disk, not with its storage policy.' : '',
 	]
 		.filter(Boolean)
 		.join(' ');
 }
 
 function planDictionary(entry: TableEntry, context: PlanContext): void {
-	const { table, fullName } = entry;
+	const { table, fullName, definition } = entry;
 	const { database, connectionSettings } = context.target;
 	const { username, password, tls } = connectionSettings;
 
@@ -579,6 +623,16 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 		return;
 	}
 
+	const options: RenameOptions = composeRenameOptions(entry, context);
+	const renamed: RenamedSql = renameTables({ sql: table.createCommand, names: definition.names }, options);
+	const problem: string | null = findIsolationProblem(renamed, 'dictionary', context, 'A column of it');
+
+	if (problem !== null) {
+		context.plan.problems.set(fullName, problem);
+
+		return;
+	}
+
 	const source: DictionarySource = findDictionarySourceCopy(entry, context);
 	const location: SourceLocation = source.kind === 'copy' ? source : addStandInSource(entry, context);
 	const parameters: string = [
@@ -587,12 +641,21 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 		...location.parameters,
 	].join(' ');
 
+	const rewrite = (name: string): RenamedSql =>
+		rewriteDictionary(
+			table.createCommand,
+			{ statement: definition.statement as CreateStatement, names: definition.names },
+			options,
+			{ name, source: `CLICKHOUSE(${parameters})` },
+		);
+
 	addStep(context, {
 		object: fullName,
 		kind: 'dictionary',
-		statement: (name) => rewriteDictionary(table.createCommand, { name, source: `SOURCE(CLICKHOUSE(${parameters}))` }),
-		requires: location.requires,
+		statement: (name) => rewrite(name).sql,
+		requires: [...location.requires, ...findRequirements(renamed, context)],
 	});
+
 	if (source.kind === 'copy') {
 		addNote(context, fullName, describeDictionary(entry, source));
 	} else {
@@ -621,15 +684,12 @@ function findDictionarySourceCopy({ table, definition }: TableEntry, context: Pl
 		return standIn(`It takes its source from the named collection ${collection.value}, which ch-flow cannot read.`);
 	}
 
-	const where: SourceParameter | undefined = find('WHERE');
-	const whereReads: RenamedSql | null = where ? rename(`SELECT 1 WHERE ${where.value}`, table.database, context) : null;
-
-	const isReading: boolean =
-		whereReads !== null &&
-		[whereReads.references, whereReads.tableFunctions, whereReads.bareNames].some((names) => names.length > 0);
-
-	if (isReading) {
+	if (loading?.readsInCondition) {
 		return standIn('Its WHERE condition reads other tables.');
+	}
+
+	if (loading?.isPartial) {
+		return standIn('ch-flow cannot read a part of its source.');
 	}
 
 	const kept: string[] = parameters
@@ -655,7 +715,7 @@ function findDictionarySourceCopy({ table, definition }: TableEntry, context: Pl
 		return standIn('ch-flow cannot tell which table it loads from.');
 	}
 
-	const renamed: RenamedSql = rename(loading.queryText, serverDefaultDatabase, context);
+	const renamed: RenamedSql = rename({ sql: loading.queryText, names: loading.names }, serverDefaultDatabase, context);
 	const problem: string | null =
 		describeBareNames(renamed) ?? findIsolationProblem(renamed, 'dictionary', context, 'Its query');
 
@@ -682,7 +742,7 @@ function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocati
 		object: entry.fullName,
 		kind: 'source',
 		statement: (name) =>
-			`CREATE TABLE ${name} (${composeColumns(entry.columns)}) ENGINE = ${composeStandInEngine(context)}`,
+			`CREATE TABLE ${name} (${composeColumns(entry.columns)}) ENGINE = ${composeStandInEngine(context).sql}`,
 		requires: [],
 	});
 
@@ -734,9 +794,20 @@ function describeLifetime(lifetime: DictionaryLifetime | null): string {
 }
 
 function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): void {
-	const { table, fullName } = entry;
+	const { table, fullName, definition } = entry;
 	const { plan, selection, renames } = context;
-	const renamed: RenamedSql = renameIn(table.asSelect ?? '', table, context);
+	const range: Query | null = definition.statement?.query ?? null;
+
+	if (!range) {
+		plan.problems.set(fullName, unreadableProblem);
+
+		return;
+	}
+
+	const renamed: RenamedSql = renameTables(
+		{ sql: table.createCommand, names: definition.names, range },
+		composeRenameOptions(entry, context),
+	);
 	const problem: string | null = findIsolationProblem(renamed, role, context);
 
 	if (problem !== null) {
@@ -849,35 +920,34 @@ function findIsolationProblem(
 	return null;
 }
 
-function rename(
-	sql: string,
-	defaultDatabase: string,
-	{ renames, columnNames }: PlanContext,
-	otherJoinGetDatabases: readonly string[] = [],
-): RenamedSql {
-	return renameTables(sql, { renames, defaultDatabase, otherJoinGetDatabases, columnNames });
+function rename(sql: NamedSql, defaultDatabase: string, { renames, columnNames }: PlanContext): RenamedSql {
+	return renameTables(sql, { renames, defaultDatabase, columnNames });
 }
 
-function renameIn(sql: string, table: TableEntry['table'], context: PlanContext): RenamedSql {
-	const [first, ...others] = findJoinGetDatabases(table);
+function composeRenameOptions({ table }: TableEntry, { renames, columnNames }: PlanContext): RenameOptions {
+	const [defaultDatabase, ...otherJoinGetDatabases] = findJoinGetDatabases(table);
 
-	return rename(sql, first, context, others);
+	return { renames, defaultDatabase, otherJoinGetDatabases, columnNames };
 }
 
 function findRequirements({ references }: RenamedSql, { renames }: PlanContext): string[] {
 	return references.flatMap((name) => renames.get(name)?.table ?? []);
 }
 
-function composeEngine({ table, definition }: TableEntry, context: PlanContext): string {
+function composeEngine(entry: TableEntry, context: PlanContext): LocalEngine {
+	const { table, definition }: TableEntry = entry;
+	const compose = (settings: Record<string, string>): LocalEngine =>
+		composeLocalEngine(table.engineFull || table.engine, definition, composeRenameOptions(entry, context), settings);
+
 	if (table.engine.endsWith('MergeTree')) {
-		return composeLocalEngine(table.engineFull, composeDeleteSettings(definition, context.target));
+		return compose(composeDeleteSettings(definition, context.target));
 	}
 
 	const isKept: boolean =
 		enginesWithOwnBehaviour.has(table.engine) ||
 		(isMemoryOrLog(table.engine) && !isReplacedForDeletes(table.engine, context.target));
 
-	return isKept ? composeLocalEngine(table.engineFull || table.engine, {}) : composeStandInEngine(context);
+	return isKept ? compose({}) : composeStandInEngine(context);
 }
 
 function composeDeleteSettings({ projections }: ChDefinition, target: SandboxTarget): Record<string, string> {
@@ -900,8 +970,12 @@ function isReplacedForDeletes(engine: string, target: SandboxTarget): boolean {
 	return isMemoryOrLog(engine) && isReplaced && target.supportsRowIds;
 }
 
-function composeStandInEngine({ target }: PlanContext): string {
-	return composeLocalEngine('MergeTree ORDER BY tuple()', target.supportsRowIds ? rowIdSettings : {});
+function composeStandInEngine({ target }: PlanContext): LocalEngine {
+	const settings: string = Object.entries(target.supportsRowIds ? rowIdSettings : {})
+		.map(([name, value]) => `${name} = ${value}`)
+		.join(', ');
+
+	return { ...withoutNames(`MergeTree ORDER BY tuple()${settings && ` SETTINGS ${settings}`}`), name: 'MergeTree' };
 }
 
 function composeColumns(columns: readonly ChColumn[]): string {
@@ -916,7 +990,7 @@ function findVirtualColumns(entry: TableEntry, context: PlanContext): VirtualCol
 	const types: Readonly<Record<string, string>> =
 		engineVirtualColumns[engine] ?? (fileEngineRegex.test(engine) ? fileVirtualColumns : {});
 
-	return pickVirtualColumns(types, entry, findReaderQueries(entry, context)).filter(
+	return pickVirtualColumns(types, entry, findReaderNames(entry, context)).filter(
 		({ name }) => !(context.target.reservesTableNameColumns && name in tableNameColumns),
 	);
 }
@@ -926,12 +1000,12 @@ function findShardColumns(entry: TableEntry, distributed: readonly string[], con
 		return [];
 	}
 
-	const queries: string[] = context.model
+	const names: ReadonlySet<string>[] = context.model
 		.getTransitions()
 		.filter(([source]) => distributed.includes(source))
-		.map(([, reader]) => context.queries.get(reader) ?? '');
+		.flatMap(([, reader]) => context.mentionedNames.get(reader) ?? []);
 
-	return pickVirtualColumns(engineVirtualColumns.Distributed, entry, queries);
+	return pickVirtualColumns(engineVirtualColumns.Distributed, entry, names);
 }
 
 function findDistributedTables({ fullName }: TableEntry, { selection }: PlanContext): string[] {
@@ -940,19 +1014,21 @@ function findDistributedTables({ fullName }: TableEntry, { selection }: PlanCont
 		.map(([name]) => name);
 }
 
-function findReaderQueries({ fullName }: TableEntry, { selection, queries }: PlanContext): string[] {
-	return selection.links.filter((link) => link.source === fullName).map((link) => queries.get(link.target) ?? '');
+function findReaderNames({ fullName }: TableEntry, { selection, mentionedNames }: PlanContext): ReadonlySet<string>[] {
+	return selection.links
+		.filter((link) => link.source === fullName)
+		.flatMap((link) => mentionedNames.get(link.target) ?? []);
 }
 
 function pickVirtualColumns(
 	types: Readonly<Record<string, string>>,
 	entry: TableEntry,
-	queries: readonly string[],
+	mentionedNames: readonly ReadonlySet<string>[],
 ): VirtualColumn[] {
 	const declared: Set<string> = new Set(entry.columns.map((column) => column.name));
 
 	return Object.entries(types)
-		.filter(([name]) => !declared.has(name) && queries.some((query) => mentionsName(query, name)))
+		.filter(([name]) => !declared.has(name) && mentionedNames.some((names) => names.has(name)))
 		.map(([name, type]) => ({
 			name,
 			definition: `${quoteIdentifier(name)} ${type} MATERIALIZED defaultValueOfTypeName(${quoteString(type)})`,

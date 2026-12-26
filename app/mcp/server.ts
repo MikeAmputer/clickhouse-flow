@@ -17,6 +17,7 @@ import { loadRemoteClusters } from '@/app/db/clusters';
 import { ChModel, type TableEntry, type UnresolvedReference } from '@/app/schema/ChModel';
 import { findColumnSpans, type ColumnSpan } from '@/app/schema/ChColumnList';
 import { parseEnumType } from '@/app/schema/ChEnum';
+import { isPartlyRead } from '@/app/schema/ChDefinition';
 import { formatSql } from '@/app/schema/ChFormat';
 import { listNestedFields, type NestedField } from '@/app/schema/ChNested';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/ChDiff';
@@ -309,7 +310,11 @@ function findUnresolved(
 }
 
 function findPartlyRead(schema: Schema, names: string[]): string[] {
-	return names.filter((name) => schema.entries.get(name)?.definition.isPartial);
+	return names.filter((name) => {
+		const entry: TableEntry | undefined = schema.entries.get(name);
+
+		return entry !== undefined && isPartlyRead(entry.definition);
+	});
 }
 
 function describeKind(entry: TableEntry): string {
@@ -347,7 +352,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 			.filter((edge) => edge.from === fullName)
 			.map((edge): Neighbor => ({ table: edge.to, type: edge.type })),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
-		...(entry.definition.isPartial && { partlyRead: true }),
+		...(isPartlyRead(entry.definition) && { partlyRead: true }),
 		lineageCaveat: caveat(schema),
 	};
 }

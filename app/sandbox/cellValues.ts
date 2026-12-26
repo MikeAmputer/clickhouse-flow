@@ -10,8 +10,7 @@
  */
 
 import { parseEnumType } from '@/app/schema/ChEnum';
-import { unquote } from '@/app/schema/ChQuoting';
-import { quoteString } from './rewrite';
+import { quoteString, unquote } from '@/app/schema/parser';
 import { parseTupleField, parseType, type ParsedType } from './columnTypes';
 import { isWrittenBare } from './cellText';
 import type { SandboxCell } from './session';

@@ -40,7 +40,9 @@ export function findLookups(names: readonly NameUse[], table: ChTable): [string,
 
 	return names.flatMap((use): [string, ...string[]][] => {
 		if (use.kind === 'dictionary') {
-			return [[qualifyName(use.node.value, table.database)]];
+			const isColumn: boolean = use.node.kind === 'identifier' && use.node.parts.length === 1;
+
+			return isColumn ? [] : [[qualifyName(readName(use.node), table.database)]];
 		}
 
 		if (use.kind !== 'join-table') {
@@ -89,7 +91,14 @@ export function findReads(names: readonly NameUse[], database: string, defaultDa
 
 					return name === null
 						? []
-						: [{ kind: use.isOperator ? 'in' : 'in-function', name, isJoin: true, mayBeColumn: use.mayBeColumn }];
+						: [
+								{
+									kind: use.isOperator ? 'in' : 'in-function',
+									name,
+									isJoin: true,
+									mayBeColumn: !second || use.mayBeColumn,
+								},
+							];
 				}
 				default:
 					return [];

@@ -1,20 +1,32 @@
 import {
-	composeLocalEngine,
-	extractColumnList,
-	mentionsName,
-	quoteIdentifier,
-	quoteString,
+	composeColumnList,
+	composeLocalEngine as composeEngine,
 	renameTables,
 	rewriteDictionary,
 	type RenamedSql,
+	type RenameOptions,
 } from '../app/sandbox/rewrite';
+import { readDefinition, type ChDefinition } from '../app/schema/ChDefinition';
+import { findMentionedNames, findQueryNames } from '../app/schema/ChNames';
+import { parseSelectQuery, quoteIdentifier, quoteString, type CreateStatement } from '../app/schema/parser';
+
+const optionsFor = (names: string[], columns: string[] = []): RenameOptions => ({
+	renames: new Map(names.map((name) => [name, { database: 'box', table: `copy_${name.replace('.', ':')}` }])),
+	defaultDatabase: 'shop',
+	columnNames: new Set(columns),
+});
+
+const define = (createCommand: string, engineFull: string = ''): ChDefinition =>
+	readDefinition({ database: 'shop', engineFull, createCommand });
 
 const rename = (sql: string, names: string[], columns: string[] = []): RenamedSql =>
-	renameTables(sql, {
-		renames: new Map(names.map((name) => [name, { database: 'box', table: `copy_${name.replace('.', ':')}` }])),
-		defaultDatabase: 'shop',
-		columnNames: new Set(columns),
-	});
+	renameTables({ sql, names: findQueryNames(parseSelectQuery(sql)!.value) }, optionsFor(names, columns));
+
+const extractColumnList = (createCommand: string): string | null =>
+	composeColumnList(createCommand, define(createCommand), optionsFor([]), () => null)?.sql ?? null;
+
+const composeLocalEngine = (engineFull: string, settings: Record<string, string>): string =>
+	composeEngine(engineFull, define('', engineFull), optionsFor([]), settings).sql;
 
 const sqlOf = (sql: string, names: string[], columns: string[] = []): string => rename(sql, names, columns).sql;
 
@@ -395,11 +407,15 @@ describe('composeLocalEngine', () => {
 });
 
 describe('rewriteDictionary', () => {
-	const rewrite = (layout: string): string =>
-		rewriteDictionary(
-			`CREATE DICTIONARY shop.d (\`id\` UInt64, \`source\` String) PRIMARY KEY id SOURCE(POSTGRESQL(HOST 'pg' PASSWORD '[HIDDEN]')) LIFETIME(MIN 1 MAX 5) LAYOUT(${layout}) COMMENT 'SOURCE(x)'`,
-			{ name: '`box`.`d`', source: 'SOURCE(NEW())' },
-		);
+	const rewrite = (layout: string): string => {
+		const createCommand = `CREATE DICTIONARY shop.d (\`id\` UInt64, \`source\` String) PRIMARY KEY id SOURCE(POSTGRESQL(HOST 'pg' PASSWORD '[HIDDEN]')) LIFETIME(MIN 1 MAX 5) LAYOUT(${layout}) COMMENT 'SOURCE(x)'`;
+		const { statement, names } = define(createCommand);
+
+		return rewriteDictionary(createCommand, { statement: statement as CreateStatement, names }, optionsFor([]), {
+			name: '`box`.`d`',
+			source: 'NEW()',
+		}).sql;
+	};
 
 	test('replaces the name, the source and the lifetime', () => {
 		expect(rewrite('HASHED()')).toBe(
@@ -421,10 +437,12 @@ describe('quoting', () => {
 	});
 });
 
-describe('mentionsName', () => {
-	test('finds plain and nested names outside of strings', () => {
+describe('names that a query mentions', () => {
+	test('include plain and nested names outside of strings', () => {
 		const sql = "SELECT _topic, _headers.name, '_offset' FROM shop.q";
 
-		expect(['_topic', '_headers.name', '_offset'].map((name) => mentionsName(sql, name))).toEqual([true, true, false]);
+		const names: Set<string> = findMentionedNames(parseSelectQuery(sql)!.value);
+
+		expect(['_topic', '_headers.name', '_offset'].map((name) => names.has(name))).toEqual([true, true, false]);
 	});
 });

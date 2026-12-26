@@ -7,7 +7,8 @@
  *   joinGet*('database.table', ...), where the name may also be an identifier
  *   database.table.column, database.table.*
  *
- * A name after IN may also belong to a column, a common table or an alias. ClickHouse reads it as a table first.
+ * `mayBeColumn` tells that the query declares the first part of a name after IN: such a name may also belong
+ * to a column. ClickHouse reads it as a table first.
  */
 import {
 	walkExpressions,
@@ -31,7 +32,7 @@ export type NameUse =
 	| { kind: 'table-function'; node: FunctionCall }
 	| { kind: 'dictionary-table'; node: StringLiteral | Identifier; join: JoinKind }
 	| { kind: 'set'; node: Identifier; isOperator: boolean; isCommonTable: boolean; mayBeColumn: boolean }
-	| { kind: 'dictionary'; node: StringLiteral }
+	| { kind: 'dictionary'; node: StringLiteral | Identifier }
 	| { kind: 'join-table'; node: StringLiteral | Identifier }
 	| { kind: 'column'; node: Identifier };
 
@@ -54,12 +55,13 @@ export function findExpressionNames(expressions: readonly (Expression | null)[])
 
 function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 	const names: NameUse[] = [];
-	const localNames: Set<string> = new Set();
+	const aliases: Set<string> = new Set();
+	const readTables: Set<string> = new Set();
 
 	walk({
 		visitTable: ({ source, alias }: TableSource, join, commonTables) => {
 			if (alias) {
-				localNames.add(alias.text);
+				aliases.add(alias.text);
 			}
 
 			if (source.kind === 'function') {
@@ -78,16 +80,16 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 				names.push({ kind: 'table', node: source, alias, join, isCommonTable });
 
 				if (source.database) {
-					localNames.add(source.table.text);
+					readTables.add(source.table.text);
 				}
 			}
 		},
 		visitCommonTable: ({ name }) => {
-			localNames.add(name.text);
+			aliases.add(name.text);
 		},
 		visitExpression: (expression, commonTables) => {
 			if (expression.alias) {
-				localNames.add(expression.alias.text);
+				aliases.add(expression.alias.text);
 			}
 
 			if (expression.kind === 'identifier' && expression.parts.length > 2) {
@@ -104,7 +106,7 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 						node: set,
 						isOperator: expression.isOperator,
 						isCommonTable: set.parts.length === 1 && commonTables.has(set.parts[0].text),
-						mayBeColumn: set.parts.length === 1,
+						mayBeColumn: false,
 					});
 				}
 
@@ -115,11 +117,29 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 		},
 	});
 
+	const mayBeColumn = ({ parts: [first, second] }: Identifier): boolean =>
+		aliases.has(first.text) || (second !== undefined && readTables.has(first.text));
+
 	return names
-		.map((use) =>
-			use.kind === 'set' ? { ...use, mayBeColumn: use.mayBeColumn || localNames.has(use.node.parts[0].text) } : use,
-		)
+		.map((use) => (use.kind === 'set' ? { ...use, mayBeColumn: mayBeColumn(use.node) } : use))
 		.sort((a, b) => a.node.start - b.node.start);
+}
+
+export function findMentionedNames(query: Query): Set<string> {
+	const names: Set<string> = new Set();
+
+	walkQuery(query, {
+		visitExpression: (expression) => {
+			if (expression.kind === 'identifier') {
+				expression.parts.forEach(({ text }, index) => {
+					names.add(text);
+					names.add(`${text}.${expression.parts[index + 1]?.text}`);
+				});
+			}
+		},
+	});
+
+	return names;
 }
 
 function findSet({ name, arguments: args }: FunctionCall): Identifier | null {
@@ -131,16 +151,15 @@ function findSet({ name, arguments: args }: FunctionCall): Identifier | null {
 function findLookup({ name, arguments: args }: FunctionCall): NameUse | null {
 	const [target] = args ?? [];
 
-	if (dictionaryFunctionRegex.test(name)) {
-		return target?.kind === 'string' ? { kind: 'dictionary', node: target } : null;
+	if (target?.kind !== 'string' && (target?.kind !== 'identifier' || target.parts.length > 2)) {
+		return null;
 	}
 
-	const isTable: boolean =
-		target?.kind === 'string' || (target?.kind === 'identifier' && (target as Identifier).parts.length <= 2);
+	if (dictionaryFunctionRegex.test(name)) {
+		return { kind: 'dictionary', node: target };
+	}
 
-	return joinFunctionRegex.test(name) && isTable
-		? { kind: 'join-table', node: target as StringLiteral | Identifier }
-		: null;
+	return joinFunctionRegex.test(name) ? { kind: 'join-table', node: target } : null;
 }
 
 function findDictionaryTable({ name, arguments: args }: FunctionCall): StringLiteral | Identifier | null {

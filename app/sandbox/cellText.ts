@@ -1,5 +1,5 @@
 import { parseTupleField, parseType, type ParsedType } from './columnTypes';
-import { quoteString } from './rewrite';
+import { quoteString } from '@/app/schema/parser';
 import type { SandboxCell } from './session';
 
 type JsonObject = Record<string, unknown>;
