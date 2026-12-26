@@ -19,8 +19,8 @@
  */
 import type { ChTable } from '@/app/db/tables';
 import type { ChDefinition } from '@/app/schema/ChDefinition';
-import { findBaseEngine } from '@/app/schema/ChCanonical';
 import type { NameUse } from '@/app/schema/ChNames';
+import { findBaseEngine, removeReplicaArguments } from '@/app/schema/ChReplication';
 import { applyEdits, type Edit } from '@/app/schema/edits';
 import {
 	quoteIdentifier,
@@ -194,7 +194,7 @@ export function composeLocalEngine(
 	const assignments: string = Array.from(settings, ([name, value]) => `${name} = ${value}`).join(', ');
 	const { sql, ...found }: RenamedSql = joinParts(parts, ' ');
 	const name: string = findBaseEngine(engine.name) ?? engine.name;
-	const engineArguments: string = applyEdits(createCommand, removeReplication(engine), {
+	const engineArguments: string = applyEdits(createCommand, removeReplicaArguments(engine), {
 		start: engine.nameRange.end,
 		end: engine.end,
 	});
@@ -361,22 +361,6 @@ function renameArgument(node: SourceRange, reference: string, renames: RenameOpt
 		edits: renamed ? [{ ...rangeOf(node), text: quoteString(`${renamed.database}.${renamed.table}`) }] : [],
 		reference,
 	};
-}
-
-function removeReplication(engine: FunctionCall): Edit[] {
-	const baseEngine: string | null = findBaseEngine(engine.name);
-	const [path, replica, next] = engine.arguments ?? [];
-
-	if (baseEngine === null) {
-		return [];
-	}
-
-	const hasReplicaArguments: boolean = path?.kind === 'string' && replica?.kind === 'string';
-
-	return [
-		{ ...rangeOf(engine.nameRange), text: baseEngine },
-		...(hasReplicaArguments ? [{ start: path.start, end: next?.start ?? engine.end - 1, text: '' }] : []),
-	];
 }
 
 function joinParts(parts: readonly RenamedSql[], separator: string): RenamedSql {

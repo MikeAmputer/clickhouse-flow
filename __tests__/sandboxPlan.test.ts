@@ -83,7 +83,7 @@ describe('tables', () => {
 
 	test('a replicated table becomes a local one without expiry', () => {
 		expect(planTable("ReplicatedMergeTree('/p', '{replica}') ORDER BY id TTL d SETTINGS storage_policy = 'x'")).toBe(
-			`CREATE TABLE ${nameOf('table', 't')} (\`id\` UInt64) ENGINE = MergeTree() ORDER BY id SETTINGS ${rowIds}`,
+			`CREATE TABLE ${nameOf('table', 't')} (\`id\` UInt64) ENGINE = MergeTree ORDER BY id SETTINGS ${rowIds}`,
 		);
 	});
 

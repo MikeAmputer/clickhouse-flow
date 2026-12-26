@@ -5,6 +5,7 @@ import type { ChDefinition, DictionaryLifetime, SourceParameter } from '@/app/sc
 import { findMentionedNames } from '@/app/schema/ChNames';
 import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
 import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/ChReferences';
+import { findBaseEngine } from '@/app/schema/ChReplication';
 import {
 	composeColumnList,
 	composeLocalEngine,
@@ -167,7 +168,6 @@ const fileEngineRegex =
 
 const enginesWithOwnBehaviour: ReadonlySet<string> = new Set(['Null', 'Set', 'Join']);
 const logEngineRegex = /^(?:Log|TinyLog|StripeLog)$/;
-const replicatedEngineRegex = /^(?:Replicated|Shared)/;
 
 const replacedSourceParameters: ReadonlySet<string> = new Set([
 	'HOST',
@@ -601,7 +601,7 @@ function describeCopy({ table, definition }: TableEntry): string {
 		table.engine === 'Dictionary'
 			? `It has no rows of its own: it shows the rows of the dictionary ${definition.dictionarySource}.`
 			: '',
-		replicatedEngineRegex.test(table.engine) ? 'The copy is not replicated.' : '',
+		findBaseEngine(table.engine) !== null ? 'The copy is not replicated.' : '',
 		expires ? 'Its TTL is removed, so ClickHouse does not delete or move rows while you test.' : '',
 		hasStorage ? 'It is stored on the default disk, not with its storage policy.' : '',
 	]

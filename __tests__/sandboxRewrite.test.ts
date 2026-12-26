@@ -387,7 +387,7 @@ describe('extractColumnList', () => {
 
 describe('composeLocalEngine', () => {
 	test.each([
-		["ReplicatedMergeTree('/path/{shard}', '{replica}') ORDER BY id", 'MergeTree() ORDER BY id'],
+		["ReplicatedMergeTree('/path/{shard}', '{replica}') ORDER BY id", 'MergeTree ORDER BY id'],
 		["ReplicatedReplacingMergeTree('/p', '{replica}', ver) ORDER BY id", 'ReplacingMergeTree(ver) ORDER BY id'],
 		['ReplicatedMergeTree ORDER BY id', 'MergeTree ORDER BY id'],
 		["SharedSummingMergeTree('/p', '{replica}', (a, b)) ORDER BY id", 'SummingMergeTree((a, b)) ORDER BY id'],

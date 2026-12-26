@@ -41,6 +41,7 @@
 import type { ChTable } from '@/app/db/tables';
 import type { ChDefinition, DictionaryLoading } from './ChDefinition';
 import { findExpressionNames, type NameUse } from './ChNames';
+import { findBaseEngine, removeReplicaArguments } from './ChReplication';
 import { applyEdits, type Edit } from './edits';
 import {
 	parseExpressions,
@@ -489,22 +490,7 @@ function findReplicationEdits(engine: FunctionCall | null): Edit[] {
 		return [];
 	}
 
-	const args: Expression[] = engine.arguments ?? [];
-	const hasReplicaArguments: boolean = args[0]?.kind === 'string' && args[1]?.kind === 'string';
-	const kept: Expression[] = hasReplicaArguments ? args.slice(2) : args;
-
-	return [
-		{ ...rangeOf(engine.nameRange), text: baseEngine },
-		...(kept.length === 0
-			? removal({ start: engine.nameRange.end, end: engine.end })
-			: hasReplicaArguments
-				? removal({ start: args[0].start, end: kept[0].start })
-				: []),
-	];
-}
-
-export function findBaseEngine(engine: string): string | null {
-	return engine.match(/^(?:Replicated|Shared)(\w*MergeTree)$/)?.[1] ?? null;
+	return [{ ...rangeOf(engine.nameRange), text: baseEngine }, ...removeReplicaArguments(engine)];
 }
 
 function sortSettings(settings: readonly Setting[], renderRange: (range: SourceRange) => string): string {
