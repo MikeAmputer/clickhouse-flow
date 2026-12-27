@@ -26,7 +26,7 @@ Before, three features looked for such names, each with its own rule, and none o
 
 ## How we find the owner
 
-ClickHouse 26.11 does not tell it. We follow the rule of ClickHouse itself, which fills the new column `owner_table` in a later version:
+ClickHouse 26.12 tells it in the new column `owner_table` of `system.tables`. Older servers do not have it, so we follow the rule that ClickHouse uses to fill it:
 
 | Owner | Name of the inner table | In an `Ordinary` database, where tables have no UUID |
 |---|---|---|
@@ -35,7 +35,7 @@ ClickHouse 26.11 does not tell it. We follow the rule of ClickHouse itself, whic
 
 - The UUID is the one of the owner, not of the inner table. `system.tables` has it for every table, and renaming the owner does not change it.
 - The owner is always in the same database.
-- There is no list of kinds. ClickHouse 26.3 has `data`, `tags` and `metrics`, and 26.11 has `samples`, `recentsamples`, `tags`, `metricfamilies` and `timeranges`.
+- There is no list of kinds. ClickHouse 26.3 has `data`, `tags` and `metrics`, 26.11 has `samples`, `recentsamples`, `tags`, `metricfamilies` and `timeranges`, and 26.12 has no `timeranges`.
 - Anyone can create a table named `.inner_id.fake`. Without a matching owner it is a normal table.
 - `.tmp.inner_id.<uuid>` exists only while a view refreshes. The model leaves it out.
 
