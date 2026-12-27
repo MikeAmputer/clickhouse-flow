@@ -1,4 +1,4 @@
-import { formatType, parseNestedType } from '@/app/schema/nestedType';
+import { formatType, parseNestedType, parseTupleType } from '@/app/schema/nestedType';
 
 describe('parseNestedType', () => {
 	test.each(['String', 'Array(String)', 'Tuple(a UInt8, b String)', "Enum8('Nested(a UInt8)' = 1)"])(
@@ -41,6 +41,47 @@ describe('parseNestedType', () => {
 
 	test('leaves a type it cannot split as it is', () => {
 		expect(parseNestedType('Nested(String)')).toBeNull();
+	});
+});
+
+describe('parseTupleType', () => {
+	test('splits the fields of a Tuple', () => {
+		expect(parseTupleType('Tuple(`a, b` String, n Array(Tuple(x UInt8, y UInt8)))')).toEqual({
+			label: 'Tuple(…)',
+			fields: [
+				{ name: 'a, b', type: 'String' },
+				{ name: 'n', type: 'Array(Tuple(x UInt8, y UInt8))' },
+			],
+		});
+	});
+
+	test('numbers the fields that have no names', () => {
+		expect(parseTupleType('Tuple(UInt8, Decimal(10, 2))')?.fields).toEqual([
+			{ name: '1', type: 'UInt8' },
+			{ name: '2', type: 'Decimal(10, 2)' },
+		]);
+	});
+
+	test.each([
+		['Array(Nullable(Tuple(a UInt8)))', 'Array(Nullable(Tuple(…)))'],
+		['Map(String, Tuple(a UInt8))', 'Map(String, Tuple(…))'],
+		[
+			'SimpleAggregateFunction(groupArrayArray, Array(Tuple(a UInt8)))',
+			'SimpleAggregateFunction(groupArrayArray, Array(Tuple(…)))',
+		],
+		['AggregateFunction(quantiles(0.5), Tuple(a UInt8))', 'AggregateFunction(quantiles(0.5), Tuple(…))'],
+	])('finds the Tuple in %s', (type, label) => {
+		expect(parseTupleType(type)).toEqual({ label, fields: [{ name: 'a', type: 'UInt8' }] });
+	});
+
+	test.each([
+		'String',
+		'Tuple()',
+		'Nested(a Tuple(b UInt8))',
+		'Map(Tuple(a UInt8), Tuple(b UInt8))',
+		'Variant(String, Tuple(a UInt8))',
+	])('leaves %s as it is', (type) => {
+		expect(parseTupleType(type)).toBeNull();
 	});
 });
 

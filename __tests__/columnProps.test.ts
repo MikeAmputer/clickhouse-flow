@@ -44,6 +44,29 @@ describe('toColumnProps', () => {
 		expect(describeFields(props)).toEqual(['1 key String same', '2 items Nested(…) same']);
 		expect(describeFields(props.fields?.[1] as ColumnProps)).toEqual(['1 sku String same']);
 	});
+
+	test.each(['Tuple(width UInt16, height UInt16)', 'Array(Tuple(DateTime64(3), Float64))'])(
+		'a short %s keeps its type',
+		(type) => {
+			expect(toColumnProps(column(type), 1)).toEqual({ position: 1, ...column(type) });
+		},
+	);
+
+	test('a Tuple of more than two fields has a short type and a row for each field', () => {
+		const props: ColumnProps = toColumnProps(column('Tuple(UInt8, Date, String)'), 1);
+
+		expect(props.type).toBe('Tuple(…)');
+		expect(props.definition).toBe('Tuple(UInt8, Date, String)');
+		expect(describeFields(props)).toEqual(['1 1 UInt8 same', '2 2 Date same', '3 3 String same']);
+	});
+
+	test('a long Tuple of two fields is shortened, and so is the Enum in it', () => {
+		const props: ColumnProps = toColumnProps(column(`Array(Tuple(state ${longEnum}, note String))`), 1);
+
+		expect(props.type).toBe('Array(Tuple(…))');
+		expect(describeFields(props)).toEqual(['1 state Enum8(…) same', '2 note String same']);
+		expect(props.fields?.[0].fields).toHaveLength(3);
+	});
 });
 
 describe('toRetypedColumnProps', () => {
@@ -84,6 +107,27 @@ describe('toRetypedColumnProps', () => {
 
 		expect(props.diff?.hint).toBe('order of fields changed');
 		expect(describeFields(props)).toEqual(['1 b String same', '2 a String same']);
+	});
+
+	test('marks the fields of a Tuple that differ', () => {
+		const props: ColumnProps = retype('Tuple(a UInt8, b UInt8)', 'Tuple(a UInt8, b UInt16, c String)');
+
+		expect(props.type).toBe('Tuple(…)');
+		expect(props.diff).toEqual({ status: 'changed', previousType: null, hint: null });
+		expect(describeFields(props)).toEqual(['1 a UInt8 same', '2 b UInt8 → UInt16 changed', '3 c String added']);
+	});
+
+	test('shows a change of the type around a Tuple', () => {
+		const props: ColumnProps = retype('Tuple(UInt8, Date, String)', 'Array(Tuple(UInt8, Date, String))');
+
+		expect([props.diff?.previousType, props.type]).toEqual(['Tuple(…)', 'Array(Tuple(…))']);
+	});
+
+	test('shows a tiny change of a Tuple in full', () => {
+		const props: ColumnProps = retype('Tuple(UInt8, UInt8)', 'Tuple(Date, UInt8)');
+
+		expect([props.diff?.previousType, props.type]).toEqual(['Tuple(UInt8, UInt8)', 'Tuple(Date, UInt8)']);
+		expect(props.fields).toBeUndefined();
 	});
 
 	test('shows the previous type of a column that became a Nested', () => {

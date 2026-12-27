@@ -1,8 +1,10 @@
 /**
- * Reads the fields of a Nested column, and writes long types on several lines:
+ * Reads the fields of a Nested or a Tuple column, and writes long types on several lines:
  *
  *   Nested(name String, price Float64)   a column created with flatten_nested = 0
  *   Array(Nested(name String))           a Nested inside another Nested
+ *   Map(String, Tuple(a UInt8, b Date))  a Tuple inside other types, if there is only one
+ *   Tuple(UInt8, Date)                   the fields have no names, so they are 1 and 2, as in `column.1`
  *
  * `formatType` also splits Tuple, Enum, Variant and JSON, because they can be long too.
  */
@@ -23,6 +25,13 @@ export const maxInlineTypeLength = 40;
 
 const definitionIndent = '    ';
 const listTypes: ReadonlySet<string> = new Set(['Nested', 'Tuple', 'Enum8', 'Enum16', 'Variant', 'JSON']);
+const tupleWrappers: ReadonlySet<string> = new Set([
+	'Array',
+	'Nullable',
+	'Map',
+	'SimpleAggregateFunction',
+	'AggregateFunction',
+]);
 const typesWithFields: ReadonlySet<string> = new Set(['Nested', 'Tuple', 'JSON', 'Object']);
 
 export function parseNestedType(type: string): NestedType | null {
@@ -32,9 +41,17 @@ export function parseNestedType(type: string): NestedType | null {
 		member.kind === 'type' && member.name ? [{ name: member.name.text, type: textOf(type, member.type) }] : [],
 	);
 
-	return fields.length > 0 && fields.length === members.length
-		? { label: `${type.slice(0, members[0].start)}…${type.slice(members[members.length - 1].end)}`, fields }
-		: null;
+	return fields.length > 0 && fields.length === members.length ? { label: shortenList(type, members), fields } : null;
+}
+
+export function parseTupleType(type: string): NestedType | null {
+	const parsed: DataType | null = parseDataType(type);
+	const members: TypeArgument[] = (parsed && findTupleMembers(parsed)) ?? [];
+	const fields: NestedField[] = members.flatMap((member, index) =>
+		member.kind === 'type' ? [{ name: member.name?.text ?? String(index + 1), type: textOf(type, member.type) }] : [],
+	);
+
+	return fields.length > 0 && fields.length === members.length ? { label: shortenList(type, members), fields } : null;
 }
 
 export function listNestedFields(column: NestedField): NestedField[] {
@@ -86,6 +103,26 @@ function findNestedMembers({ name, arguments: args }: DataType): TypeArgument[] 
 	}
 
 	return name === 'Array' && first?.kind === 'type' ? findNestedMembers(first.type) : null;
+}
+
+function findTupleMembers({ name, arguments: args }: DataType): TypeArgument[] | null {
+	if (name === 'Tuple') {
+		return args;
+	}
+
+	const found: TypeArgument[][] = tupleWrappers.has(name)
+		? (args ?? []).flatMap((argument) => {
+				const members: TypeArgument[] | null = argument.kind === 'type' ? findTupleMembers(argument.type) : null;
+
+				return members ? [members] : [];
+			})
+		: [];
+
+	return found.length === 1 ? found[0] : null;
+}
+
+function shortenList(type: string, members: TypeArgument[]): string {
+	return `${type.slice(0, members[0].start)}…${type.slice(members[members.length - 1].end)}`;
 }
 
 function containsType({ name, arguments: args }: DataType, names: ReadonlySet<string>): boolean {
