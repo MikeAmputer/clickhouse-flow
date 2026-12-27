@@ -5,7 +5,10 @@
  *   id           `id` UInt64
  *   items        `items` Nested(name String)
  *   items.name   name String
+ *
+ * The fields of a Tuple are found too. They are numbered if they have no names.
  */
+import { findFields } from './nestedType';
 import { parseCreate, type DataType, type ListItem } from './parser';
 
 export type ColumnSpan = {
@@ -27,18 +30,10 @@ export function findColumnSpans(sql: string): ColumnSpan[] {
 	);
 }
 
-function findFieldSpans({ name, arguments: args }: DataType, parent: string): ColumnSpan[] {
-	return (args ?? []).flatMap((argument): ColumnSpan[] => {
-		if (argument.kind !== 'type') {
-			return [];
-		}
+function findFieldSpans(type: DataType, parent: string): ColumnSpan[] {
+	return findFields(type).flatMap(({ name, member }): ColumnSpan[] => {
+		const path = `${parent}.${name}`;
 
-		if (name !== 'Nested' || !argument.name) {
-			return findFieldSpans(argument.type, parent);
-		}
-
-		const path = `${parent}.${argument.name.text}`;
-
-		return [{ path, start: argument.start, end: argument.end }, ...findFieldSpans(argument.type, path)];
+		return [{ path, start: member.start, end: member.end }, ...findFieldSpans(member.type, path)];
 	});
 }

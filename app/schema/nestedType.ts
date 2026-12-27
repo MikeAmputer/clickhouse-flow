@@ -6,6 +6,9 @@
  *   Map(String, Tuple(a UInt8, b Date))  a Tuple inside other types, if there is only one
  *   Tuple(UInt8, Date)                   the fields have no names, so they are 1 and 2, as in `column.1`
  *
+ * `parseNestedType` and `parseTupleType` are for the canvas. `listFields` finds the fields of both kinds anywhere in a
+ * type, also in `Variant(String, Tuple(a UInt8))`, for the search of MCP.
+ *
  * `formatType` also splits Tuple, Enum, Variant and JSON, because they can be long too.
  */
 
@@ -21,6 +24,13 @@ export type NestedType = {
 	fields: NestedField[];
 };
 
+export type TypeField = {
+	name: string;
+	member: TypeMember;
+};
+
+type TypeMember = Extract<TypeArgument, { kind: 'type' }>;
+
 export const maxInlineTypeLength = 40;
 
 const definitionIndent = '    ';
@@ -32,6 +42,7 @@ const tupleWrappers: ReadonlySet<string> = new Set([
 	'SimpleAggregateFunction',
 	'AggregateFunction',
 ]);
+const fieldListTypes: ReadonlySet<string> = new Set(['Nested', 'Tuple']);
 const typesWithFields: ReadonlySet<string> = new Set(['Nested', 'Tuple', 'JSON', 'Object']);
 
 export function parseNestedType(type: string): NestedType | null {
@@ -48,17 +59,29 @@ export function parseTupleType(type: string): NestedType | null {
 	const parsed: DataType | null = parseDataType(type);
 	const members: TypeArgument[] = (parsed && findTupleMembers(parsed)) ?? [];
 	const fields: NestedField[] = members.flatMap((member, index) =>
-		member.kind === 'type' ? [{ name: member.name?.text ?? String(index + 1), type: textOf(type, member.type) }] : [],
+		member.kind === 'type' ? [{ name: nameField(member, index), type: textOf(type, member.type) }] : [],
 	);
 
 	return fields.length > 0 && fields.length === members.length ? { label: shortenList(type, members), fields } : null;
 }
 
-export function listNestedFields(column: NestedField): NestedField[] {
-	return (parseNestedType(column.type)?.fields ?? []).map(({ name, type }) => ({
-		name: `${column.name}.${name}`,
-		type,
+export function listFields({ name, type }: NestedField): NestedField[] {
+	const parsed: DataType | null = parseDataType(type);
+
+	return (parsed ? findFields(parsed) : []).map((field) => ({
+		name: `${name}.${field.name}`,
+		type: textOf(type, field.member.type),
 	}));
+}
+
+export function findFields({ name, arguments: args }: DataType): TypeField[] {
+	return (args ?? []).flatMap((member, index): TypeField[] => {
+		if (member.kind !== 'type') {
+			return [];
+		}
+
+		return fieldListTypes.has(name) ? [{ name: nameField(member, index), member }] : findFields(member.type);
+	});
 }
 
 export function hasFields(type: string): boolean {
@@ -119,6 +142,10 @@ function findTupleMembers({ name, arguments: args }: DataType): TypeArgument[] |
 		: [];
 
 	return found.length === 1 ? found[0] : null;
+}
+
+function nameField({ name }: TypeMember, index: number): string {
+	return name?.text ?? String(index + 1);
 }
 
 function shortenList(type: string, members: TypeArgument[]): string {

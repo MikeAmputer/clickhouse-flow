@@ -38,6 +38,13 @@ describe('findColumnSpans', () => {
 		expect(pathAt(sql, text)).toBeUndefined();
 	});
 
+	test('finds the fields of a Tuple inside other types', () => {
+		const table =
+			'CREATE TABLE db.t (`m` Map(String, Tuple(a UInt8)), `p` Tuple(Date, Tuple(b UInt8))) ENGINE = Memory';
+
+		expect(findColumnSpans(table).map(({ path }) => path)).toEqual(['m', 'm.a', 'p', 'p.1', 'p.2', 'p.2.b']);
+	});
+
 	test('reads the columns of a view and not its query', () => {
 		const view = 'CREATE MATERIALIZED VIEW db.mv TO db.target (`sku` String) AS SELECT l.sku AS sku FROM f(`a`, b)';
 

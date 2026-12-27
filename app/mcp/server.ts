@@ -21,7 +21,7 @@ import { parseEnumType } from '@/app/schema/enumType';
 import { listUnreadable } from '@/app/schema/definition';
 import { warnAboutPartlyRead } from '@/app/schema/partlyRead';
 import { formatSql } from '@/app/schema/format';
-import { listNestedFields, type NestedField } from '@/app/schema/nestedType';
+import { listFields, type NestedField } from '@/app/schema/nestedType';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/diff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type LineageEdgeType, type Walk } from './lineage';
@@ -168,6 +168,7 @@ const table = z.string().describe('Table, view or dictionary, as "database.name"
 const annotations = { readOnlyHint: true, openWorldHint: false };
 
 const plainNameRegex = /^[\p{L}\p{N}_.]+$/u;
+const fieldNumberRegex = /^\d+$/;
 
 const enginesWithoutStorage: Set<string> = new Set([
 	'View',
@@ -471,25 +472,27 @@ function describeUsage(entry: TableEntry, name: string): UsageMatch {
 	};
 }
 
-function listFields({ name, type }: NestedField): NestedField[] {
-	return [{ name, type }, ...listNestedFields({ name, type }).flatMap(listFields)];
+function listFieldsAtAnyDepth(column: NestedField): NestedField[] {
+	return listFields(column).flatMap((field) => [field, ...listFieldsAtAnyDepth(field)]);
 }
 
-function isNestedField(entry: TableEntry, name: string): boolean {
+function findField(entry: TableEntry, name: string): NestedField | null {
 	const wanted: string = name.toLowerCase();
 
-	return entry.columns
-		.flatMap((column) => listNestedFields(column).flatMap(listFields))
-		.some((field) =>
-			[field.name, `${entry.table.name}.${field.name}`, `${entry.fullName}.${field.name}`].some(
-				(path) => path.toLowerCase() === wanted,
-			),
-		);
+	return (
+		entry.columns
+			.flatMap(listFieldsAtAnyDepth)
+			.find((field) =>
+				[field.name, `${entry.table.name}.${field.name}`, `${entry.fullName}.${field.name}`].some(
+					(path) => path.toLowerCase() === wanted,
+				),
+			) ?? null
+	);
 }
 
 function isEnumValue(entry: TableEntry, name: string): boolean {
 	return entry.columns
-		.flatMap(listFields)
+		.flatMap((column) => [column, ...listFieldsAtAnyDepth(column)])
 		.some((field) => parseEnumType(field.type)?.values.some((value) => [name, `'${name}'`].includes(value.name)));
 }
 
@@ -503,18 +506,19 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 
 	const qualifier: string = name.slice(0, dot);
 	const last: string = name.slice(dot + 1);
-	const searchLast = (note: string): UsageSearch => {
+	const searchFor = (text: string, note: string): UsageSearch => {
 		const asWritten: Set<string> = new Set(findUsages(schema, name).map((entry) => entry.fullName));
 
 		return {
-			name: last,
-			searchedFor: last,
+			name: text,
+			searchedFor: text,
 			note,
-			matches: findUsages(schema, last).sort(
+			matches: findUsages(schema, text).sort(
 				(a, b) => Number(asWritten.has(b.fullName)) - Number(asWritten.has(a.fullName)),
 			),
 		};
 	};
+	const searchLast = (note: string): UsageSearch => searchFor(last, note);
 
 	if (schema.entries.has(name)) {
 		return searchLast(
@@ -534,9 +538,20 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 		);
 	}
 
-	if ([...schema.entries.values()].some((entry) => isNestedField(entry, name))) {
+	const field: NestedField | undefined = [...schema.entries.values()].flatMap(
+		(entry) => findField(entry, name) ?? [],
+	)[0];
+
+	if (field && fieldNumberRegex.test(last)) {
+		return searchFor(
+			field.name,
+			`Searched for "${field.name}", because this field of a Tuple has no name. Usages written in another way, such as tupleElement(column, ${last}), are not found, and neither is the definition of the column itself.`,
+		);
+	}
+
+	if (field) {
 		return searchLast(
-			`Searched for "${last}", because the definition of a Nested column names its fields without their path. Matches can include other objects with that name.`,
+			`Searched for "${last}", because the definition of a Nested or Tuple column names its fields without their path. Matches can include other objects with that name.`,
 		);
 	}
 
@@ -597,7 +612,7 @@ function findMatchingColumns({ name, type }: NestedField, query: SearchQuery): M
 	const matchedValues: string[] = (parseEnumType(type)?.values ?? [])
 		.map((value) => value.name.slice(1, -1))
 		.filter((value) => query.matchesValue(value, name));
-	const fields: MatchedColumn[] = listNestedFields({ name, type }).flatMap((field) =>
+	const fields: MatchedColumn[] = listFields({ name, type }).flatMap((field) =>
 		findMatchingColumns(field, isNameMatch ? { ...query, matchesName: () => false } : query),
 	);
 
@@ -937,7 +952,7 @@ export function createChFlowMcpServer(): McpServer {
 		'search',
 		{
 			description:
-				'Find tables, views and dictionaries by their name, by the name of one of their columns or by the values of an Enum column (case-insensitive). A column found by its Enum values lists them in matchedValues; without matchedValues, it was found by its name. Tables found only by Enum values come last. Fields of Nested columns are matched by their path, such as orders.items.sku, and returned with the type they are declared with. When a column itself matches, its fields are not listed separately: they are in its type. Does not look inside definitions: to find what uses a column or an Enum value, use find_usages.',
+				'Find tables, views and dictionaries by their name, by the name of one of their columns or by the values of an Enum column (case-insensitive). A column found by its Enum values lists them in matchedValues; without matchedValues, it was found by its name. Tables found only by Enum values come last. Fields of Nested and Tuple columns are matched by their path, such as orders.items.sku, and returned with the type they are declared with. Fields of a Tuple without names are numbered from 1, such as point.1. When a column itself matches, its fields are not listed separately: they are in its type. Does not look inside definitions: to find what uses a column or an Enum value, use find_usages.',
 			inputSchema: z.object({
 				connection,
 				query: z
@@ -963,7 +978,7 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested column, such as orders.items.sku. An object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. An object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
 				identifier: z.string().trim().min(1).describe('Column, table or other name, or an Enum value, to look for'),

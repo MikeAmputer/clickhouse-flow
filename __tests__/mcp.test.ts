@@ -950,6 +950,60 @@ describe('Nested and Enum columns', () => {
 		});
 	});
 
+	describe('fields of a Tuple', () => {
+		const types: Record<string, string> = {
+			size: 'Tuple(width UInt16, height UInt16)',
+			history: "Map(String, Array(Tuple(at DateTime, reason Enum8('lost' = 1, 'late' = 2))))",
+			pair: "Tuple(String, Nullable(Enum8('cheap' = 1)))",
+			either: 'Variant(String, Tuple(code UInt8))',
+		};
+
+		beforeEach(() => {
+			const columns: string = Object.entries(types)
+				.map(([name, type]) => `\`${name}\` ${type}`)
+				.join(', ');
+
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					makeTable('parcels', 'MergeTree', `CREATE TABLE flow.parcels (${columns}) ENGINE = MergeTree`),
+					makeTable('labels', 'View', 'CREATE VIEW flow.labels AS SELECT p.pair.2 FROM flow.parcels AS p'),
+				]);
+			jest
+				.mocked(getColumns)
+				.mockResolvedValue(Object.entries(types).map(([name, type]) => ({ ...makeColumn('parcels', name), type })));
+		});
+
+		test.each([
+			['WIDTH', 'size.width UInt16'],
+			['parcels.size.width', 'size.width UInt16'],
+			['history.at', 'history.at DateTime'],
+			['reason late', 'history.reason has late'],
+			['cheap', 'pair.2 has cheap'],
+			['pair.1', 'pair.1 String'],
+			['code', 'either.code UInt8'],
+			['size', 'size Tuple(width UInt16, height UInt16)'],
+		])('search finds %s', async (query, expected) => {
+			expect(await search(query)).toEqual({ 'flow.parcels': [expected] });
+		});
+
+		test('find_usages looks for a field without its path, and names it in a line', async () => {
+			expect(await find('parcels.size.width')).toMatchObject({
+				searchedFor: 'width',
+				note: expect.stringContaining('Tuple column'),
+				matches: [{ table: 'flow.parcels', lines: [{ columns: ['size.width'] }] }],
+			});
+		});
+
+		test('find_usages keeps the column of a field without a name', async () => {
+			expect(await find('flow.parcels.pair.2')).toMatchObject({
+				searchedFor: 'pair.2',
+				total: 1,
+				matches: [{ table: 'flow.labels' }],
+			});
+		});
+	});
+
 	test('find_usages names the column or the Nested field of a line', async () => {
 		const lines = async (identifier: string): Promise<(string[] | undefined)[]> => {
 			const { matches } = (await find(identifier)) as { matches: { lines: { columns?: string[] }[] }[] };
@@ -993,7 +1047,7 @@ describe('Nested and Enum columns', () => {
 		async (identifier) => {
 			expect(await find(identifier)).toMatchObject({
 				searchedFor: 'id',
-				note: expect.stringContaining('Nested column'),
+				note: expect.stringContaining('Nested or Tuple column'),
 				matches: expect.arrayContaining([
 					expect.objectContaining({ table: 'flow.flattened' }),
 					expect.objectContaining({ table: 'flow.whole' }),
