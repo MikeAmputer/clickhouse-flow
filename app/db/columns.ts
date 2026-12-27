@@ -1,3 +1,4 @@
+import { composeSandboxFilter } from './sandboxFilter';
 import { sandboxPrefix } from '@/app/sandbox/names';
 import { ClickHouseClient, executeQuery } from '.';
 
@@ -29,5 +30,5 @@ select
     default_kind as defaultKind,
     default_expression as defaultExpression
 from system.columns
-where database in {databases: Array(String)} and not startsWith(table, {sandboxPrefix: String})
+where database in {databases: Array(String)} and ${composeSandboxFilter('table')}
 `;

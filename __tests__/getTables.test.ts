@@ -45,6 +45,7 @@ describe('getTables', () => {
 
 		jest.mocked(executeQuery).mock.calls.forEach(([, query, params]) => {
 			expect(query).toContain('not startsWith(');
+			expect(query).toContain("'.inner'");
 			expect(params).toMatchObject({ sandboxPrefix: 'chflow_sandbox_' });
 		});
 	});

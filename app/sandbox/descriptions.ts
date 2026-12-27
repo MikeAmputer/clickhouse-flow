@@ -130,6 +130,31 @@ export function describeStandIn(
 		: `${real} reads its rows from outside the sandbox. Here it is a MergeTree table that you fill, and views read your rows instead.`;
 }
 
+export function describeReplacedTimeSeries(isSupported: boolean, setting: string | null): string {
+	if (!isSupported) {
+		return 'ch-flow can create a real TimeSeries table only for version 7 and newer, and only if ClickHouse creates all its inner tables.';
+	}
+
+	return setting === null
+		? ''
+		: `To get a real TimeSeries table here, which fills its inner tables, set ${setting} to 1 in clickhouseSettings of sandboxConfig.`;
+}
+
+export function describeTimeSeries(): string {
+	return 'It has no rows of its own: ClickHouse splits the rows written here between its inner tables, and reads them back from there, as in production. Its caches are turned off, so that you can delete tags or metric families and write them again. Because of this, they may appear in the inner tables more than once until ClickHouse merges them.';
+}
+
+export function describeInnerTable(entry: TableEntry): string {
+	const { createdBy } = entry;
+
+	return [
+		`ClickHouse created this table for ${createdBy} and fills it with the rows written there. Rows that you put here do not pass through ${createdBy}.`,
+		describeCopy(entry, true),
+	]
+		.filter(Boolean)
+		.join(' ');
+}
+
 export function describeUnfilledTable({ createdBy }: TableEntry): string {
 	return `${notRealBehavior} In production ${createdBy} fills this table. Here nothing writes into it: put rows here yourself, or import them.`;
 }
@@ -152,7 +177,7 @@ export function describeReplacedForDeletes({ table: { engine }, definition }: Ta
 	return `${notRealBehavior} In production this is a ${engine} table, whose rows cannot be deleted one by one. Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.${limit}`;
 }
 
-export function describeCopy({ table, definition }: TableEntry): string {
+export function describeCopy({ table, definition }: TableEntry, keepsTtl = false): string {
 	const { statement, storage }: ObjectDefinition = definition;
 	const expires: boolean =
 		(storage?.clauses ?? []).some(({ keyword }) => keyword === 'TTL') ||
@@ -166,7 +191,8 @@ export function describeCopy({ table, definition }: TableEntry): string {
 			? `It has no rows of its own: it shows the rows of the dictionary ${definition.dictionarySource}.`
 			: '',
 		findBaseEngine(table.engine) !== null ? 'The copy is not replicated.' : '',
-		expires ? 'Its TTL is removed, so ClickHouse does not delete or move rows while you test.' : '',
+		expires && !keepsTtl ? 'Its TTL is removed, so ClickHouse does not delete or move rows while you test.' : '',
+		expires && keepsTtl ? 'It keeps its TTL, so ClickHouse deletes old rows, as in production.' : '',
 		hasStorage ? 'It is stored on the default disk, not with its storage policy.' : '',
 	]
 		.filter(Boolean)

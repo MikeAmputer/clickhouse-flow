@@ -15,7 +15,8 @@
  * A name that stands for a table and lacks its database is reported as bare, unless it is a column, an alias or a
  * common table expression.
  *
- * `composeLocalEngine` takes the engine of a table and drops its replication, TTL and storage settings.
+ * `composeLocalEngine` takes the engine of a table and drops its replication, storage settings and TTL, unless it must
+ * stay.
  */
 import type { ChTable } from '@/app/db/tables';
 import type { ObjectDefinition } from '@/app/schema/definition';
@@ -192,6 +193,7 @@ export function composeLocalEngine(
 	{ storage, names }: Pick<ObjectDefinition, 'storage' | 'names'>,
 	options: RenameOptions,
 	addedSettings: Readonly<Record<string, string>>,
+	keepsTtl = false,
 ): LocalEngine {
 	const engine: FunctionCall | null = storage?.engine ?? null;
 
@@ -199,7 +201,7 @@ export function composeLocalEngine(
 		return { name: engineName, sql: engineName, references: [], tableFunctions: [], bareNames: [] };
 	}
 
-	const clauses = storage.clauses.filter(({ keyword }) => keyword !== 'TTL');
+	const clauses = storage.clauses.filter(({ keyword }) => keepsTtl || keyword !== 'TTL');
 	const parts: RenamedSql[] = clauses.map(createRenamer({ sql: createCommand, names }, options));
 	const settings: Map<string, string> = new Map(
 		(storage.settings?.settings ?? [])
@@ -381,7 +383,7 @@ function renameArgument(node: SourceRange, reference: string, renames: RenameOpt
 	};
 }
 
-function joinParts(parts: readonly RenamedSql[], separator: string): RenamedSql {
+export function joinParts(parts: readonly RenamedSql[], separator: string): RenamedSql {
 	const unite = (list: (part: RenamedSql) => string[]): string[] => [...new Set(parts.flatMap(list))];
 
 	return {

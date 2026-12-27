@@ -49,6 +49,20 @@ It is also simpler. The name can be in a query, in the arguments of an engine, i
 
 The search is only for the comparison. Edges come from parsed names: a UUID in a comment does not mean that a table is read.
 
+## The copy in the sandbox
+
+The copy of a view writes into the copy of its inner table, which ch-flow creates as any other table.
+
+`TimeSeries` is different: since version 10 of the table, ClickHouse does not let us choose the inner tables. So we create a real `TimeSeries` table, let ClickHouse create its inner tables, and find them by the UUID of the copy. This has three effects:
+
+| Problem | Solution |
+|---|---|
+| Their names have no sandbox prefix, and the sandbox may write only to its own tables | `SandboxSession` also accepts an inner table whose owner has the prefix. It asks the server for them in every request |
+| They could appear on the canvas, when the sandbox shares a database with real data | `getTables` and `getColumns` skip them by their owner |
+| The browser knows only the names of the real inner tables | The copy keeps them in its comment: `shop..inner_id.*.<uuid of the real owner>` |
+
+The user must allow it with `enable_time_series_table` in `clickhouseSettings`. ch-flow never sends this setting itself. Without it, the table is replaced by a `MergeTree` table, with a warning that names the setting.
+
 ## Other options
 
 | Option | Why not |
@@ -69,7 +83,9 @@ The search is only for the comparison. Edges come from parsed names: a UUID in a
 | Matching the tables of two databases | `prepareSide` in `app/schema/diff.ts` |
 | Replacing the UUID in definitions | `ownerNames` in `app/schema/canonical.ts` |
 | `createdBy` in the results of MCP tools | `describeCreation` in `app/mcp/server.ts` |
-| Warnings in the sandbox | `describeStandIn` and `describeUnfilledTable` in `app/sandbox/descriptions.ts` |
+| The copy of a `TimeSeries` table | `app/sandbox/timeSeries.ts` |
+| Finding its inner tables in the sandbox | `findInnerTables` in `app/sandbox/session.ts` |
+| Hiding them from the canvas | `app/db/sandboxFilter.ts` |
 | The rule in ClickHouse | `src/Storages/tryGetOwnerTable.cpp` |
 
 ## Consequences
@@ -79,4 +95,4 @@ The search is only for the comparison. Edges come from parsed names: a UUID in a
 - Two `TimeSeries` tables of different versions can have different kinds. A comparison shows them as added and removed, which is true.
 - A `TimeSeries` table of version 9 or older can use tables that a person created instead of inner ones. They are not linked to it.
 - `WindowView` is not supported. It was removed from ClickHouse, and its inner tables are normal tables for us.
-- **`TimeSeries` in the sandbox is not finished.** The table is replaced by a `MergeTree` table, so its rows do not reach the inner tables, and the panel says so. A real copy fills them, but it needs its own solution: since version 10 of the table, ClickHouse does not let us choose the inner tables, so their names have no sandbox prefix. The user must also allow `enable_time_series_table`.
+- `TimeSeries` tables of version 6 and older are replaced by a `MergeTree` table in the sandbox even if the setting is on: we cannot turn their caches off.

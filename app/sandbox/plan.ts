@@ -2,8 +2,10 @@ import type { ConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
 import type { SchemaModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/SchemaModel';
 import type { ObjectDefinition, SourceParameter } from '@/app/schema/definition';
+import { listPossiblePatterns } from '@/app/schema/innerTables';
 import { findMentionedNames } from '@/app/schema/names';
 import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
+import { findBaseEngine } from '@/app/schema/replication';
 import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
 import {
 	composeColumnList,
@@ -19,16 +21,20 @@ import {
 	type RenameOptions,
 } from './rewrite';
 import { composeSandboxName, type SandboxKind } from './names';
+import { canCopyTimeSeries, composeTimeSeriesEngine, hasInnerProjections } from './timeSeries';
 import {
 	describeBareNames,
 	describeBuffer,
 	describeCopy,
 	describeDictionary,
+	describeInnerTable,
 	describeMissingTarget,
 	describeReplacedElements,
 	describeReplacedForDeletes,
+	describeReplacedTimeSeries,
 	describeSandboxNames,
 	describeStandIn,
+	describeTimeSeries,
 	describeUnfilledTable,
 	describeVirtualColumns,
 	nameElement,
@@ -56,15 +62,18 @@ export type SandboxTarget = {
 	replaceLogTables: boolean;
 	replaceMemoryTables: boolean;
 	reservesTableNameColumns: boolean;
+	allowsTimeSeries: boolean;
+	timeSeriesSetting: string | null;
 };
 
 export type SandboxStep = {
 	object: string;
 	kind: SandboxKind;
 	name: string;
-	statement: string;
+	statement: string | null;
 	requires: string[];
 	writesTo?: string;
+	createdBy?: string;
 };
 
 export type SandboxPlan = {
@@ -77,10 +86,13 @@ export type SandboxPlan = {
 
 export type TriggerLink = [table: string, view: string];
 
+export type WriteLink = [writer: string, target: string];
+
 type PlanContext = {
 	model: SchemaModel;
 	target: SandboxTarget;
 	selection: SandboxSelection;
+	entries: ReadonlyMap<string, TableEntry>;
 	renames: ReadonlyMap<string, QualifiedName>;
 	columnNames: ReadonlySet<string>;
 	mentionedNames: ReadonlyMap<string, ReadonlySet<string>>;
@@ -88,7 +100,7 @@ type PlanContext = {
 };
 
 type StepDraft = Omit<SandboxStep, 'name' | 'statement'> & {
-	statement: (name: string) => string;
+	statement: ((name: string) => string) | null;
 };
 
 const rowIdSettings: Readonly<Record<string, string>> = {
@@ -158,6 +170,7 @@ export function planSandbox(
 		model,
 		target,
 		selection,
+		entries: new Map(entries.map((entry): [string, TableEntry] => [entry.fullName, entry])),
 		renames: composeRenames(selection, lineage, target),
 		columnNames: new Set(entries.flatMap((entry) => entry.columns.map((column) => column.name))),
 		mentionedNames: new Map(
@@ -196,7 +209,7 @@ export function planSandbox(
 	return { ...context.plan, steps: sortByRequirements(context.plan.steps) };
 }
 
-export function findLoopingViews(triggers: readonly TriggerLink[], targets: ReadonlyMap<string, string>): string[] {
+export function findLoopingViews(triggers: readonly TriggerLink[], writes: Iterable<WriteLink>): string[] {
 	const next: Map<string, string[]> = new Map();
 
 	const connect = (source: string, target: string): void => {
@@ -213,7 +226,7 @@ export function findLoopingViews(triggers: readonly TriggerLink[], targets: Read
 		return found.has(end);
 	};
 
-	return Array.from(targets).flatMap(([view, target]) => {
+	return Array.from(writes).flatMap(([view, target]) => {
 		const sources: string[] = triggers.filter((trigger) => trigger[1] === view).map(([table]) => table);
 
 		if (sources.some((source) => reaches(target, source))) {
@@ -256,6 +269,14 @@ function kindOfRole(role: SandboxRole): SandboxKind {
 
 function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): void {
 	const { table, fullName, definition } = entry;
+	const owner: TableEntry | null = findCopiedOwner(entry, context);
+
+	if (owner) {
+		planInnerTable(entry, owner, context);
+
+		return;
+	}
+
 	const options: RenameOptions = composeRenameOptions(entry, context);
 	const renamed: RenamedColumnList = composeColumnList(
 		table.createCommand,
@@ -277,6 +298,8 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 			: composeEngine(entry, context);
 	const engineProblem: string | null = findIsolationProblem(engine, role, context, 'Its engine');
 	const linked: QualifiedName | null = dictionary ?? bufferTarget;
+	const isTimeSeries: boolean = isCopiedTimeSeries(entry, context);
+	const comment: string = isTimeSeries ? ` COMMENT ${quoteString(composeInnerTablePattern(entry, context))}` : '';
 
 	if (engineProblem !== null) {
 		context.plan.problems.set(fullName, engineProblem);
@@ -287,7 +310,7 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	addStep(context, {
 		object: fullName,
 		kind: 'table',
-		statement: (name) => `CREATE TABLE ${name} (${columns}) ENGINE = ${engine.sql}`,
+		statement: (name) => `CREATE TABLE ${name} (${columns}) ENGINE = ${engine.sql}${comment}`,
 		requires: [
 			...findRequirements(renamed, context),
 			...findRequirements(engine, context),
@@ -300,8 +323,19 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 		context.plan.engines.set(fullName, engine.name);
 	}
 
-	if (role === 'stand-in') {
+	if (isTimeSeries) {
+		addNote(context, fullName, describeTimeSeries());
+	} else if (role === 'stand-in') {
 		addWarning(context, fullName, describeStandIn(entry, findUsage(fullName, context.selection), context.renames));
+
+		const advice: string =
+			table.engine === 'TimeSeries'
+				? describeReplacedTimeSeries(canCopyTimeSeries(definition), context.target.timeSeriesSetting)
+				: '';
+
+		if (advice) {
+			addWarning(context, fullName, advice);
+		}
 
 		if (virtualColumns.length > 0) {
 			addWarning(context, fullName, describeVirtualColumns(table, virtualColumns));
@@ -342,6 +376,35 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 
 	if (sandboxNames.length > 0) {
 		addWarning(context, fullName, describeSandboxNames(table, sandboxNames));
+	}
+}
+
+function isCopiedTimeSeries({ definition }: TableEntry, { target }: PlanContext): boolean {
+	return target.allowsTimeSeries && canCopyTimeSeries(definition);
+}
+
+function findCopiedOwner({ createdBy }: TableEntry, context: PlanContext): TableEntry | null {
+	const owner: TableEntry | undefined = context.entries.get(createdBy ?? '');
+
+	return owner && isCopiedTimeSeries(owner, context) ? owner : null;
+}
+
+function composeInnerTablePattern({ table, fullName }: TableEntry, { entries }: PlanContext): string {
+	const inner: TableEntry | undefined = Array.from(entries.values()).find(({ createdBy }) => createdBy === fullName);
+
+	return `${table.database}.${listPossiblePatterns(inner?.table.name ?? '').at(-1)}`;
+}
+
+function planInnerTable(entry: TableEntry, owner: TableEntry, context: PlanContext): void {
+	const { table, fullName } = entry;
+	const { table: createdBy } = context.renames.get(owner.fullName) as QualifiedName;
+	const baseEngine: string | null = findBaseEngine(table.engine);
+
+	addStep(context, { object: fullName, kind: 'table', statement: null, requires: [createdBy], createdBy });
+	addNote(context, fullName, describeInnerTable(entry));
+
+	if (baseEngine !== null) {
+		context.plan.engines.set(fullName, baseEngine);
 	}
 }
 
@@ -677,7 +740,16 @@ function composeEngine(entry: TableEntry, context: PlanContext): LocalEngine {
 		composeLocalEngine(table, definition, composeRenameOptions(entry, context), settings);
 
 	if (table.engine.endsWith('MergeTree')) {
-		return compose(composeDeleteSettings(definition, context.target));
+		return compose(composeDeleteSettings(definition.projections.length > 0, context.target));
+	}
+
+	if (isCopiedTimeSeries(entry, context)) {
+		return composeTimeSeriesEngine(
+			table,
+			definition,
+			composeRenameOptions(entry, context),
+			composeDeleteSettings(hasInnerProjections(definition), context.target),
+		);
 	}
 
 	const isKept: boolean =
@@ -687,9 +759,7 @@ function composeEngine(entry: TableEntry, context: PlanContext): LocalEngine {
 	return isKept ? compose({}) : composeStandInEngine(context);
 }
 
-function composeDeleteSettings({ projections }: ObjectDefinition, target: SandboxTarget): Record<string, string> {
-	const hasProjections: boolean = projections.length > 0;
-
+function composeDeleteSettings(hasProjections: boolean, target: SandboxTarget): Record<string, string> {
 	if (!target.supportsRowIds || (hasProjections && !target.supportsProjectionDeletes)) {
 		return {};
 	}
@@ -775,7 +845,11 @@ function addWarning(context: PlanContext, object: string, text: string): void {
 function addStep({ plan, target }: PlanContext, { statement, ...draft }: StepDraft): string {
 	const name: string = composeSandboxName(target.id, draft.kind, draft.object);
 
-	plan.steps.push({ ...draft, name, statement: statement(quoteTable({ database: target.database, table: name })) });
+	plan.steps.push({
+		...draft,
+		name,
+		statement: statement && statement(quoteTable({ database: target.database, table: name })),
+	});
 
 	return name;
 }

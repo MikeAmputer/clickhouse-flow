@@ -1,3 +1,4 @@
+import { composeSandboxFilter } from './sandboxFilter';
 import { sandboxPrefix } from '@/app/sandbox/names';
 import { withPlainEngineName, type Projection } from '@/app/schema/definition';
 import { ClickHouseClient, executeQuery } from '.';
@@ -47,5 +48,5 @@ select
     primary_key as primaryKey,
     sampling_key as samplingKey
 from system.tables
-where database in {databases: Array(String)} and not is_temporary and not startsWith(name, {sandboxPrefix: String})
+where database in {databases: Array(String)} and not is_temporary and ${composeSandboxFilter('name')}
 `;

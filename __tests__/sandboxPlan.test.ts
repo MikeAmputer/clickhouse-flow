@@ -15,6 +15,8 @@ const target: SandboxTarget = {
 	replaceLogTables: true,
 	replaceMemoryTables: true,
 	reservesTableNameColumns: false,
+	allowsTimeSeries: false,
+	timeSeriesSetting: 'enable_time_series_table',
 };
 
 const nameOf = (kind: string, name: string): string => `\`box\`.\`chflow_sandbox_${id}_${kind}_d:${name}\``;
@@ -72,8 +74,13 @@ const plan = (objects: ChTable[], start: string, overrides: Partial<SandboxTarge
 	return planSandbox(model, selection, selection.lineages.get(`d.${start}`) as string[], { ...target, ...overrides });
 };
 
-const statementOf = (result: SandboxPlan, kind: string, name: string): string | undefined =>
+const statementOf = (result: SandboxPlan, kind: string, name: string): string | null | undefined =>
 	result.steps.find((step) => step.kind === kind && step.object === `d.${name}`)?.statement;
+
+const innerTable = (name: string, engineFull = 'MergeTree ORDER BY id'): ChTable => ({
+	...table(name, engineFull),
+	createCommand: `CREATE TABLE d.\`${name}\` (\`id\` UInt64) ENGINE = ${engineFull}`,
+});
 
 const rowIds = 'enable_block_number_column = 1, enable_block_offset_column = 1';
 
@@ -434,16 +441,13 @@ describe('a replaced object warns that it does not behave as in production', () 
 
 	test('a TimeSeries table and its inner tables', () => {
 		const inner = '.inner_id.samples.uuid-ts';
-		const samples: ChTable = {
-			...table(inner),
-			createCommand: `CREATE TABLE d.\`${inner}\` (\`id\` UInt64) ENGINE = MergeTree ORDER BY id`,
-		};
-		const result = plan([table('ts', 'TimeSeries'), samples], 'ts');
+		const result = plan([table('ts', 'TimeSeries SETTINGS version = 11'), innerTable(inner)], 'ts');
 
 		expect(result.engines.get('d.ts')).toBe('MergeTree');
 		expect(warningOf(result, 'ts')).toBe(
 			'Not the real behavior. In production this TimeSeries table splits the rows written to it between other tables, and reads them back from there. ' +
-				'Here it is a MergeTree table that keeps the rows itself, so they do not reach those tables, and you cannot see how they would be stored.',
+				'Here it is a MergeTree table that keeps the rows itself, so they do not reach those tables, and you cannot see how they would be stored. ' +
+				'To get a real TimeSeries table here, which fills its inner tables, set enable_time_series_table to 1 in clickhouseSettings of sandboxConfig.',
 		);
 		expect(warningOf(result, inner)).toBe(
 			'Not the real behavior. In production d.ts fills this table. Here nothing writes into it: put rows here yourself, or import them.',
@@ -1048,6 +1052,86 @@ describe('a dictionary that loads with a query', () => {
 	});
 });
 
+describe('a TimeSeries table that the sandbox server allows', () => {
+	const samples = '.inner_id.samples.uuid-ts';
+	const tags = '.inner_id.tags.uuid-ts';
+	const copyOf = (name: string): string => `chflow_sandbox_${id}_table_d:${name.replaceAll('.', ':')}`;
+	const targets =
+		"SAMPLES INNER COLUMNS (`id` UInt64) SAMPLES INNER ENGINE = ReplicatedAggregatingMergeTree('/p', '{replica}') ORDER BY id " +
+		"TTL toDateTime(id) SETTINGS index_granularity = 256, storage_policy = 'x' TAGS INNER COLUMNS (`id` UInt64 DEFAULT 1) TAGS INNER ENGINE = MergeTree ORDER BY id";
+	const series = (engineFull: string): ChTable => ({
+		...table('ts', 'TimeSeries'),
+		createCommand: `CREATE TABLE d.ts (\`id\` UInt64) ENGINE = TimeSeries ${engineFull}`,
+	});
+	const planSeries = (engineFull = `SETTINGS version = 11 ${targets}`, others: ChTable[] = []): SandboxPlan =>
+		plan(
+			[
+				series(engineFull),
+				innerTable(samples, "ReplicatedAggregatingMergeTree('/p', '{replica}') ORDER BY id TTL toDateTime(id)"),
+				innerTable(tags),
+				...others,
+			],
+			'ts',
+			{ allowsTimeSeries: true },
+		);
+
+	test('keeps its engine, with local inner tables, no caches and the names of the real inner tables', () => {
+		const result = planSeries();
+
+		expect(statementOf(result, 'table', 'ts')).toBe(
+			`CREATE TABLE ${nameOf('table', 'ts')} (\`id\` UInt64) ENGINE = TimeSeries SETTINGS version = 11, ` +
+				'tags_deduplication_cache_size_bytes = 0, metric_families_deduplication_cache_size_bytes = 0 ' +
+				'SAMPLES INNER COLUMNS (`id` UInt64) SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY id TTL toDateTime(id) ' +
+				`SETTINGS index_granularity = 256, ${rowIds} TAGS INNER COLUMNS (\`id\` UInt64 DEFAULT 1) ` +
+				`TAGS INNER ENGINE = MergeTree ORDER BY id SETTINGS ${rowIds} COMMENT 'd..inner_id.*.uuid-ts'`,
+		);
+		expect(result.engines.has('d.ts')).toBe(false);
+		expect(result.warnings.size).toBe(0);
+	});
+
+	test('its inner tables are left to ClickHouse', () => {
+		const result = planSeries();
+
+		expect(result.steps.map(({ object, statement, requires }) => [object, statement === null, requires])).toEqual([
+			['d.ts', false, []],
+			[`d.${samples}`, true, [copyOf('ts')]],
+			[`d.${tags}`, true, [copyOf('ts')]],
+		]);
+		expect(result.engines.get(`d.${samples}`)).toBe('AggregatingMergeTree');
+		expect(result.notes.get(`d.${samples}`)).toBe(
+			'ClickHouse created this table for d.ts and fills it with the rows written there. Rows that you put here do not pass through d.ts. ' +
+				'The copy is not replicated. It keeps its TTL, so ClickHouse deletes old rows, as in production.',
+		);
+	});
+
+	test('a view that reads an inner table is created after it', () => {
+		const reader = matView('mv', 'd.out', `SELECT id FROM d.\`${tags}\``);
+		const result = planSeries(undefined, [reader, table('out')]);
+
+		expect(result.steps.find(({ object }) => object === 'd.mv')?.requires).toContain(copyOf(tags));
+	});
+
+	test.each([
+		['has no version', targets],
+		['has an older version', `SETTINGS version = 6 ${targets}`],
+		['writes into a table that a person created', 'SETTINGS version = 9 SAMPLES d.real TAGS d.other'],
+	])('becomes a MergeTree table when it %s', (_, engineFull) => {
+		const result = planSeries(engineFull);
+
+		expect(statementOf(result, 'table', 'ts')).toContain('ENGINE = MergeTree ORDER BY tuple()');
+		expect(result.notes.get('d.ts')).toContain('only for version 7 and newer');
+	});
+
+	test('is not created when an inner table reads something outside the sandbox', () => {
+		const result = planSeries(
+			"SETTINGS version = 11 TAGS INNER COLUMNS (`id` UInt64 DEFAULT dictGet('x.outside', 'a', 1)) TAGS INNER ENGINE = MergeTree ORDER BY id",
+		);
+
+		expect(result.problems.get('d.ts')).toBe('Its engine reads x.outside, which is not part of the sandbox.');
+		expect(statementOf(result, 'table', 'ts')).toBeUndefined();
+	});
+});
+
 describe('findLoopingViews', () => {
 	test('finds a view that writes into its own source', () => {
 		expect(findLoopingViews([['a', 'mv']], new Map([['mv', 'a']]))).toEqual(['mv']);
@@ -1075,6 +1159,16 @@ describe('findLoopingViews', () => {
 		]);
 
 		expect(findLoopingViews([['orders', 'mv']], targets)).toEqual(['mv']);
+	});
+
+	test('cuts the view of a loop that goes through an inner table of a TimeSeries table', () => {
+		const writes: [string, string][] = [
+			['ts', 'samples'],
+			['ts', 'tags'],
+			['mv', 'ts'],
+		];
+
+		expect(findLoopingViews([['samples', 'mv']], writes)).toEqual(['mv']);
 	});
 
 	test('accepts a view that only looks its target up', () => {
