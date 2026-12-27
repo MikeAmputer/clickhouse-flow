@@ -165,8 +165,8 @@ const copyTextSettings: ClickHouseSettings = {
 };
 
 export class SandboxSession {
+	public readonly innerTables: Map<string, string> = new Map();
 	private readonly client: ClickHouseClient;
-	private readonly innerTables: Map<string, string> = new Map();
 
 	constructor(private readonly config: SandboxConfig) {
 		const requestTimeout: number = config.requestTimeoutSeconds * 1000;
@@ -384,7 +384,7 @@ export class SandboxSession {
 			}
 
 			console.warn(
-				`Deleting rows of "${original}" in the sandbox ${id} with ALTER TABLE, because DELETE FROM failed: ${describeSandboxError(error)}`,
+				`Deleting rows of "${original}" in the sandbox ${id} with ALTER TABLE, because DELETE FROM failed: ${describeSandboxError(error, this.innerTables)}`,
 			);
 
 			await this.run(id, object.table, (name) => `ALTER TABLE ${name} DELETE WHERE ${condition}`, {
@@ -484,7 +484,7 @@ export class SandboxSession {
 					throw error;
 				}
 
-				return describeSandboxError(error);
+				return describeSandboxError(error, this.innerTables);
 			},
 		);
 
@@ -525,7 +525,7 @@ export class SandboxSession {
 					await this.run(id, step.name, () => statement, createSettings);
 				}
 			} catch (error) {
-				failures.set(step.name, describeSandboxError(error));
+				failures.set(step.name, describeSandboxError(error, this.innerTables));
 			}
 		}
 
@@ -620,7 +620,9 @@ export class SandboxSession {
 		const failures: string[] = [];
 		const report = (subject: string, error: unknown): void => {
 			console.error(`Failed to reload ${subject} in the sandbox ${id}:`, error);
-			failures.push(`Could not reload ${subject}, so it may not have the latest rows. ${describeSandboxError(error)}`);
+			failures.push(
+				`Could not reload ${subject}, so it may not have the latest rows. ${describeSandboxError(error, this.innerTables)}`,
+			);
 		};
 
 		try {
@@ -677,17 +679,11 @@ export class SandboxSession {
 				return [];
 			}
 
-			this.innerTables.set(table.table, owner.id);
+			const original: string = fillInnerTablePattern(owner.comment, table.table);
 
-			return [
-				{
-					...table,
-					id: owner.id,
-					kind: 'table',
-					original: fillInnerTablePattern(owner.comment, table.table),
-					createdBy: owner.original,
-				},
-			];
+			this.innerTables.set(table.table, composeSandboxName(owner.id, 'table', original));
+
+			return [{ ...table, id: owner.id, kind: 'table', original, createdBy: owner.original }];
 		});
 	}
 
@@ -723,7 +719,9 @@ export class SandboxSession {
 	}
 
 	private isOwnTable(id: string, table: string): boolean {
-		return isSandboxId(id) && (table.startsWith(sandboxNamePrefix(id)) || this.innerTables.get(table) === id);
+		const name: string = this.innerTables.get(table) ?? table;
+
+		return isSandboxId(id) && name.startsWith(sandboxNamePrefix(id));
 	}
 
 	private ownTable(id: string, table: string): string {
@@ -743,7 +741,7 @@ function isUnknownIdentifier(error: unknown): boolean {
 	return error instanceof Error && 'type' in error && error.type === 'UNKNOWN_IDENTIFIER';
 }
 
-export function describeSandboxError(error: unknown): string {
+export function describeSandboxError(error: unknown, innerTables: ReadonlyMap<string, string> = new Map()): string {
 	const { code, message, type } = (error ?? {}) as { code?: unknown; message?: unknown; type?: unknown };
 	const isConnectionError: boolean = code !== undefined && type === undefined;
 	const isLoginError: boolean = type === 'AUTHENTICATION_FAILED';
@@ -752,7 +750,8 @@ export function describeSandboxError(error: unknown): string {
 		return describeDatabaseError(error);
 	}
 
-	const text: string = restoreOriginalNames(type === 'ACCESS_DENIED' ? widenGrantTargets(message) : message);
+	const named: string = replaceQuotedNames(message, innerTables);
+	const text: string = restoreOriginalNames(type === 'ACCESS_DENIED' ? widenGrantTargets(named) : named);
 	const view: string | undefined = text.match(/while pushing to view (\S+?)(?:[:.,]?\s|$)/)?.[1];
 	const reason: string = text
 		.replace(/:? while (?:executing|pushing to view|converting source column)\b[\s\S]*$/i, '')
@@ -764,11 +763,11 @@ export function describeSandboxError(error: unknown): string {
 	return view ? `${view} failed: ${reason}` : reason;
 }
 
-function replaceQuotedNames(statement: string, names: ReadonlyMap<string, string>): string {
+function replaceQuotedNames(source: string, names: ReadonlyMap<string, string>): string {
 	return Array.from(names).reduce(
 		(text: string, [name, replacement]) =>
 			["'", '`'].reduce((edited, quote) => edited.replaceAll(name + quote, () => replacement + quote), text),
-		statement,
+		source,
 	);
 }
 

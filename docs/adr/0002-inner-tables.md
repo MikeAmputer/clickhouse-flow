@@ -53,15 +53,22 @@ The search is only for the comparison. Edges come from parsed names: a UUID in a
 
 The copy of a view writes into the copy of its inner table, which ch-flow creates as any other table.
 
-`TimeSeries` is different: since version 10 of the table, ClickHouse does not let us choose the inner tables. So we create a real `TimeSeries` table, let ClickHouse create its inner tables, and find them by the UUID of the copy. This has three effects:
+`TimeSeries` is different: since version 10 of the table, ClickHouse does not let us choose the inner tables. So we create a real `TimeSeries` table, let ClickHouse create its inner tables, and find them by the UUID of the copy. This has four effects:
 
 | Problem | Solution |
 |---|---|
 | Their names have no sandbox prefix, and the sandbox may write only to its own tables | `SandboxSession` also accepts an inner table whose owner has the prefix. It asks the server for them in every request |
 | They could appear on the canvas, when the sandbox shares a database with real data | `getTables` and `getColumns` skip them by their owner |
 | The browser knows only the names of the real inner tables | The copy keeps them in its comment: `shop..inner_id.*.<uuid of the real owner>` |
+| Errors of ClickHouse contain the names of the copies, which are different in every sandbox | `describeSandboxError` shows the name of the real inner table. A missing right is named for the whole sandbox database: `ON flow_sandbox.*` |
 
-The user must allow it with `enable_time_series_table` in `clickhouseSettings`. ch-flow never sends this setting itself. Without it, the table is replaced by a `MergeTree` table, with a warning that names the setting.
+ClickHouse must allow it with `enable_time_series_table`. ch-flow never turns this setting on by itself. It asks the server which value the sandbox user has. Each line wins over the ones above it:
+
+1. The default of ClickHouse, which is off in 26.12.
+2. The profile or the settings of the user.
+3. `clickhouseSettings` in the config of ch-flow. `0` there turns the real copy off.
+
+If the setting is off, the table is replaced by a `MergeTree` table, with a warning that names the setting.
 
 ## Other options
 

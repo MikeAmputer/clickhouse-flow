@@ -215,7 +215,7 @@ async function copyRows(session: SandboxSession, id: string, request: CopyReques
 
 		console.error(`Failed to copy rows of "${table}" into the sandbox "${id}":`, error);
 
-		return [`${table} was not copied. ${describeSandboxError(error)}`];
+		return [`${table} was not copied. ${describeSandboxError(error, session.innerTables)}`];
 	}
 }
 
@@ -254,8 +254,10 @@ async function runInSandbox<T>(
 		return { ok: false, error: 'The sandbox is not enabled.', gone: false };
 	}
 
+	let session: SandboxSession | undefined;
+
 	try {
-		const session = new SandboxSession(sandboxConfig);
+		session = new SandboxSession(sandboxConfig);
 
 		try {
 			return { ok: true, value: await run(session, sandboxConfig) };
@@ -269,7 +271,7 @@ async function runInSandbox<T>(
 			console.error(`Failed to ${description}:`, error);
 		}
 
-		return { ok: false, error: describeSandboxError(error), gone };
+		return { ok: false, error: describeSandboxError(error, session?.innerTables), gone };
 	}
 }
 

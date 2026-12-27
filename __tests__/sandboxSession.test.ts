@@ -170,6 +170,25 @@ describe('inner tables of a TimeSeries copy', () => {
 		expect(queryText.mock.calls[0][0].query).toContain("SELECT CAST(`metric_name`, 'String') AS `metric_name` FROM");
 	});
 
+	test('are named in errors like any other copy, but real inner tables keep their names', async () => {
+		const used: SandboxSession = session();
+		const describeAll = (type: string, message: string): string[] =>
+			[copiedTags, '.inner_id.tags.33333333-3333-3333-3333-333333333333'].map((table) =>
+				describeSandboxError({ code: '1', type, message: message.replace('?', table) }, used.innerTables),
+			);
+
+		await used.clear(id, []);
+
+		expect(describeAll('ACCESS_DENIED', 'u: Not enough privileges. Grant ALTER DELETE ON box.`?`.')).toEqual([
+			'Not enough privileges. Grant ALTER DELETE ON box.*.',
+			'Not enough privileges. Grant ALTER DELETE ON box.`.inner_id.tags.33333333-3333-3333-3333-333333333333`.',
+		]);
+		expect(describeAll('NO_SUCH_COLUMN_IN_TABLE', 'No such column x in table box.`?`')).toEqual([
+			`No such column x in table ${real('11111111-1111-1111-1111-111111111111')}`,
+			'No such column x in table box.`.inner_id.tags.33333333-3333-3333-3333-333333333333`',
+		]);
+	});
+
 	test('are dropped by ClickHouse together with the copy', async () => {
 		await session().drop(id);
 
