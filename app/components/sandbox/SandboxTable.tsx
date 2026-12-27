@@ -91,8 +91,8 @@ type LoadedTable = {
 
 type OpenDialog = 'paste' | 'generate' | 'copy';
 
-const generatedCount: number = 20;
-const copiedCount: number = 100;
+const generatedCount = 20;
+const copiedCount = 100;
 
 const deleteNote = 'Rows that views have already written stay where they are.';
 
@@ -130,7 +130,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 	const isLoading: boolean = loaded?.version !== requested || loaded.isMerged !== isMerged;
 
 	useEffect(() => {
-		let isOutdated: boolean = false;
+		let isOutdated = false;
 
 		readSandboxTable(id, table, isMerged)
 			.catch((error: unknown): ReadSandboxResult => {
@@ -182,7 +182,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 	const canCopy: boolean = rows.length > 0 && (!hasSelection || selectedIds.length > 0);
 
 	const isFull: boolean = drafts.length >= maxRows;
-	const draftLimit: string = `The sandbox allows ${countRows(maxRows)} waiting to be saved. Save or cancel some to add more.`;
+	const draftLimit = `The sandbox allows ${countRows(maxRows)} waiting to be saved. Save or cancel some to add more.`;
 
 	const addRows = (added: readonly SandboxInputRow[], kept: readonly SandboxDraft[] = drafts): void => {
 		const firstKey: number = (drafts[drafts.length - 1]?.key ?? -1) + 1;
@@ -192,7 +192,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 
 	const reportLeftOut = (added: number, wanted: number): void => {
 		if (added < wanted) {
-			const count: string = `${added.toLocaleString('en-US')} of ${countRows(wanted)}`;
+			const count = `${added.toLocaleString('en-US')} of ${countRows(wanted)}`;
 
 			onMessage({ severity: 'warning', paragraphs: [`Only ${count} added. ${draftLimit}`] });
 		}
@@ -291,7 +291,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 
 		const dropped: number = lines.rows.length - sent.length;
 		const left: string = dropped > 0 ? ` ${countRows(dropped)} dropped because of the row limit.` : '';
-		const done: string = `${countRows(sent.length)} inserted.${left}`;
+		const done = `${countRows(sent.length)} inserted.${left}`;
 		const unprocessed: string[] = result.viewFailure ? [`No view processed the rows. ${result.viewFailure}`] : [];
 
 		onMessage(...composeOutcome(done, [...unprocessed, ...result.reloadFailures]));
@@ -641,7 +641,7 @@ function describeCopy(
 	isMerged: boolean,
 	maxRows: number,
 ): string {
-	const format: string = `except computed columns, as\n${transferFormat}`;
+	const format = `except computed columns, as\n${transferFormat}`;
 
 	if (data === null || data.rows.length === 0) {
 		return 'Nothing to copy: no rows were loaded';

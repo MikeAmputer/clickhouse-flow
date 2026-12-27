@@ -57,7 +57,7 @@ const session = {
 	sweep: jest.fn(),
 };
 
-const enable = (enabled: boolean, allowRealData: boolean = true): void => {
+const enable = (enabled: boolean, allowRealData = true): void => {
 	jest.mocked(getConfig).mockReturnValue({
 		sandboxConfig: {
 			enabled,

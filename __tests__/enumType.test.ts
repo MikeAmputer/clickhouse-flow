@@ -14,7 +14,7 @@ describe('parseEnumType', () => {
 
 	test('does not split inside the name of a value', () => {
 		const names = ["'a, (b) = 3'", "'it\\'s'", "'it''s'", "''"];
-		const type: string = `Enum16(${names.map((name, index) => `${name} = ${index}`).join(', ')})`;
+		const type = `Enum16(${names.map((name, index) => `${name} = ${index}`).join(', ')})`;
 
 		expect(parseEnumType(type)?.values.map((value) => value.name)).toEqual(["'a, (b) = 3'", "'it's'", "'it's'", "''"]);
 	});

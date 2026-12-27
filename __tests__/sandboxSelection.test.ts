@@ -26,7 +26,7 @@ const makeObject = (name: string, engine: string, engineFull: string, createComm
 	samplingKey: '',
 });
 
-const table = (name: string, engineFull: string = 'MergeTree ORDER BY id'): ChTable =>
+const table = (name: string, engineFull = 'MergeTree ORDER BY id'): ChTable =>
 	makeObject(
 		name,
 		(engineFull.match(/^\w+/) as RegExpMatchArray)[0],
@@ -34,7 +34,7 @@ const table = (name: string, engineFull: string = 'MergeTree ORDER BY id'): ChTa
 		`CREATE TABLE d.${name} (id UInt64) ENGINE = ${engineFull}`,
 	);
 
-const matView = (name: string, target: string, query: string, refresh: string = ''): ChTable =>
+const matView = (name: string, target: string, query: string, refresh = ''): ChTable =>
 	makeObject(
 		name,
 		'MaterializedView',

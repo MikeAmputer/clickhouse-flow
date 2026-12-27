@@ -15,7 +15,7 @@ export const maxRequestBytes: number = 5000 * 1024;
 
 export type TransferLines = { ok: true; header: string[]; rows: string[] } | { ok: false; error: string };
 
-const headerLength: number = 2;
+const headerLength = 2;
 
 export function splitTransferText(text: string): TransferLines {
 	const lines: string[] = text.split('\n');

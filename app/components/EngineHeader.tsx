@@ -64,19 +64,19 @@ const ExpandButton = styled(
 	},
 }));
 
-const RefreshableIcon = styled(AccessTimeIcon)<EngineStyledProps>(({ hasowndata }) => ({
+const RefreshableIcon = styled(AccessTimeIcon)<EngineStyledProps>({
 	height: 20,
 	width: 20,
 	color: '#ddd',
 	marginRight: 2,
-}));
+});
 
-const DependentIcon = styled(AccountTreeOutlinedIcon)<EngineStyledProps>(({ hasowndata }) => ({
+const DependentIcon = styled(AccountTreeOutlinedIcon)<EngineStyledProps>({
 	height: 20,
 	width: 20,
 	color: '#ddd',
 	marginRight: 2,
-}));
+});
 
 export type RefreshableProps = {
 	description: string;

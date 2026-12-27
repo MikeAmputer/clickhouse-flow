@@ -11,7 +11,7 @@ const getEngineRepresentation = (
 	engineFull: string,
 	style: EngineArgumentsStyle,
 ): EngineRepresentation => {
-	const createCommand: string = `CREATE TABLE db.t (id UInt64) ENGINE = ${engineFull}`;
+	const createCommand = `CREATE TABLE db.t (id UInt64) ENGINE = ${engineFull}`;
 
 	return engines.getEngineRepresentation(
 		{

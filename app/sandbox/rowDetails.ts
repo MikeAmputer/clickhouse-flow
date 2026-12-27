@@ -112,7 +112,7 @@ function composeNested(name: string, group: readonly DetailCell[]): ItemsDetail 
 		type: parseType(column.type).args[0],
 	}));
 	const length: number = Math.max(...values.map((value) => value.length));
-	const nestedType: string = `Array(Tuple(${fields.map((field) => `${quoteIdentifier(field.name)} ${field.type}`).join(', ')}))`;
+	const nestedType = `Array(Tuple(${fields.map((field) => `${quoteIdentifier(field.name)} ${field.type}`).join(', ')}))`;
 	const parts: CellValue[] = Array.from({ length }, (_, index) =>
 		values.map((value, position) => (index < value.length ? value[index] : composeBlankValue(fields[position].type))),
 	);

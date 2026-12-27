@@ -26,14 +26,14 @@ type GrabOffset = {
 	y: number;
 };
 
-const screenMargin: number = 16;
-const defaultWidth: number = 520;
-const minWidth: number = 260;
-const minHeight: number = 90;
-const maxInitialTextHeight: number = 320;
-const minRows: number = 4;
-const maxRows: number = 15;
-const lineHeight: number = 19;
+const screenMargin = 16;
+const defaultWidth = 520;
+const minWidth = 260;
+const minHeight = 90;
+const maxInitialTextHeight = 320;
+const minRows = 4;
+const maxRows = 15;
+const lineHeight = 19;
 
 const boxStyle: CSSProperties = {
 	position: 'absolute',

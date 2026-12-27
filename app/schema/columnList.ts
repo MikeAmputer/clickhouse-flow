@@ -37,7 +37,7 @@ function findFieldSpans({ name, arguments: args }: DataType, parent: string): Co
 			return findFieldSpans(argument.type, parent);
 		}
 
-		const path: string = `${parent}.${argument.name.text}`;
+		const path = `${parent}.${argument.name.text}`;
 
 		return [{ path, start: argument.start, end: argument.end }, ...findFieldSpans(argument.type, path)];
 	});

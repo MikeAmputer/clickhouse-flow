@@ -29,7 +29,7 @@ export const HighlightedText: React.FC<HighlightedTextProps> = ({ text, query })
 	const needle: string = query.toLowerCase();
 	const parts: React.ReactNode[] = [];
 
-	let cursor: number = 0;
+	let cursor = 0;
 	let index: number = lowerText.indexOf(needle);
 
 	while (index !== -1) {

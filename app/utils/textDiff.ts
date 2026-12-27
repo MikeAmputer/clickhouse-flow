@@ -32,8 +32,8 @@ export function diffLines(base: string | null, target: string | null): DiffRow[]
 	const unchanged: IndexPair[] = matchInOrder(baseLines, targetLines, (a, b) => a.key === b.key);
 
 	const rows: DiffRow[] = [];
-	let baseStart: number = 0;
-	let targetStart: number = 0;
+	let baseStart = 0;
+	let targetStart = 0;
 
 	const addDifferingLines = (baseEnd: number, targetEnd: number): void => {
 		rows.push(...alignDiffering(baseLines.slice(baseStart, baseEnd), targetLines.slice(targetStart, targetEnd)));
@@ -69,8 +69,8 @@ function plain(line: SourceLine): DiffLine {
 
 function alignDiffering(base: SourceLine[], target: SourceLine[]): DiffRow[] {
 	const rows: DiffRow[] = [];
-	let baseStart: number = 0;
-	let targetStart: number = 0;
+	let baseStart = 0;
+	let targetStart = 0;
 
 	const addUnpaired = (baseEnd: number, targetEnd: number): void => {
 		base.slice(baseStart, baseEnd).forEach((line) => {
@@ -122,7 +122,7 @@ function toSegments(words: string[], common: Set<number>): DiffSegment[] {
 	const segments: DiffSegment[] = [];
 
 	words.forEach((word, index) => {
-		const changed: boolean = !common.has(index);
+		const changed = !common.has(index);
 		const last: DiffSegment | undefined = segments.at(-1);
 
 		if (last?.changed === changed) {
@@ -147,8 +147,8 @@ function matchInOrder<T>(base: T[], target: T[], matches: (base: T, target: T) =
 	}
 
 	const pairs: IndexPair[] = [];
-	let i: number = 0;
-	let j: number = 0;
+	let i = 0;
+	let j = 0;
 
 	while (i < base.length && j < target.length) {
 		if (matches(base[i], target[j])) {

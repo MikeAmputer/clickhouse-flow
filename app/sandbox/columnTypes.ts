@@ -42,7 +42,7 @@ export function parseType(type: string): ParsedType {
 }
 
 export function parseTupleField(text: string): TupleField {
-	const tuple: string = `Tuple(${text})`;
+	const tuple = `Tuple(${text})`;
 	const field: TypeArgument | undefined = parseDataType(tuple)?.arguments?.[0];
 
 	return field?.kind === 'type' && field.name

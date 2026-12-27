@@ -36,9 +36,9 @@ type ShownMessages = {
 };
 
 const panelTabs: readonly PanelTab[] = ['Data', 'Definition'];
-const initialHeight: number = 320;
-const minHeight: number = 140;
-const reservedForCanvas: number = 140;
+const initialHeight = 320;
+const minHeight = 140;
+const reservedForCanvas = 140;
 const tooLargeToSave = 'These rows are larger than 5 MB, which is too much to save at once. Save them in several parts';
 
 const headerStyle: CSSProperties = {
@@ -244,7 +244,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 
 		if (new Blob([JSON.stringify(serialized)]).size > maxRequestBytes) {
 			onSelect(target);
-			const reason: string = `${tooLargeToSave}${allowsRealData ? ', or copy them from the real table' : ''}.`;
+			const reason = `${tooLargeToSave}${allowsRealData ? ', or copy them from the real table' : ''}.`;
 
 			setShownMessages({ selected: target, messages: [{ severity: 'error', paragraphs: [reason] }] });
 			return;
@@ -264,7 +264,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 		const { viewFailure, reloadFailures } = result;
 
 		if (viewFailure) {
-			const unprocessed: string = `The rows are saved in ${target}, but no view processed them. ${viewFailure}`;
+			const unprocessed = `The rows are saved in ${target}, but no view processed them. ${viewFailure}`;
 
 			onMessage({ severity: 'warning', paragraphs: [unprocessed, ...reloadFailures] });
 		} else if (reloadFailures.length > 0) {
@@ -434,7 +434,7 @@ const Definition: React.FC<DefinitionProps> = ({ table }) => {
 	const [formatted, setFormatted] = useState<string | null>(null);
 
 	useEffect(() => {
-		let isOutdated: boolean = false;
+		let isOutdated = false;
 
 		formatDefinition(source).then((text) => {
 			if (!isOutdated) {

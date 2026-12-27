@@ -3,7 +3,7 @@ import { warnAboutPartlyRead } from '../app/schema/partlyRead';
 
 const hour = 60 * 60 * 1000;
 
-const warn = (createCommand: string, connection: string = 'production'): void =>
+const warn = (createCommand: string, connection = 'production'): void =>
 	warnAboutPartlyRead(connection, [
 		{ fullName: 'shop.v', definition: readDefinition({ database: 'shop', createCommand }) },
 	]);

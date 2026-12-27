@@ -10,7 +10,7 @@ const makeColumn = (name: string, type: string, overrides: Partial<SandboxColumn
 	...overrides,
 });
 
-const compose = (columns: SandboxColumn[], count: number = 50, firstId: number = 1): SandboxInputRow[] =>
+const compose = (columns: SandboxColumn[], count = 50, firstId = 1): SandboxInputRow[] =>
 	composeFakeRows(faker, columns, count, firstId);
 
 const valuesOf = (name: string, type: string): (string | null | undefined)[] =>

@@ -19,7 +19,7 @@ export const getColumns = async (client: ClickHouseClient, databases: string[]):
 	return tables;
 };
 
-const getColumnsSql: string = `
+const getColumnsSql = `
 select
     database,
     table,

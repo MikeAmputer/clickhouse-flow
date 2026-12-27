@@ -21,8 +21,8 @@ export function restoreLineBreaks(edited: string, original: string): string {
 	const units: string[] = original.match(unitRegex) ?? [];
 	const source: string = normalizeLineBreaks(original);
 	const shorter: number = Math.min(source.length, edited.length);
-	let start: number = 0;
-	let end: number = 0;
+	let start = 0;
+	let end = 0;
 
 	while (start < shorter && edited[start] === source[start]) {
 		start++;

@@ -30,7 +30,7 @@ describe('projections of a definition', () => {
 	});
 
 	it('ignores columns and strings that only look like projections', () => {
-		const sql: string =
+		const sql =
 			"CREATE TABLE db.t (`PROJECTION` String DEFAULT 'PROJECTION p (SELECT 1)') ENGINE = MergeTree ORDER BY tuple()";
 
 		expect(extractProjections(sql)).toEqual([]);

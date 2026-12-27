@@ -26,7 +26,7 @@ export type StatsNodeData = {
 
 export type StatsNode = Node<StatsNodeData, 'ch-stats'>;
 
-export const statsInputHandleId: string = 'stats-in';
+export const statsInputHandleId = 'stats-in';
 
 const headerColor = '#455a64';
 const headerHoverColor = '#263238';

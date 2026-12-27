@@ -3,7 +3,7 @@ export type DetailWidth = {
 	width: number;
 };
 
-export const maxDetailWidth: number = 600;
+export const maxDetailWidth = 600;
 
 export function widenColumns(
 	widths: readonly number[],

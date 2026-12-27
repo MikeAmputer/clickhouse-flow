@@ -72,7 +72,7 @@ const joinKeywords: ReadonlySet<string> = new Set(
 	'NATURAL ANY ALL ASOF SEMI ANTI ONLY INNER LEFT RIGHT FULL CROSS PASTE JOIN'.split(' '),
 );
 
-export function parseExpression(cursor: Cursor, aliasMode: AliasMode = 'none', minPriority: number = 0): Expression {
+export function parseExpression(cursor: Cursor, aliasMode: AliasMode = 'none', minPriority = 0): Expression {
 	const start: number = cursor.position;
 	const expression: Expression = continueExpression(cursor, parseOperand(cursor), start, minPriority);
 	const alias: Name | null = aliasMode === 'none' ? null : takeAlias(cursor, aliasMode);
@@ -254,7 +254,7 @@ function isFinalComment(cursor: Cursor): boolean {
 	return cursor.peek(1).kind === 'string' && (cursor.peek(2).kind === 'end' || cursor.isSymbol(';', 2));
 }
 
-function isColumnsMatcher(cursor: Cursor, offset: number = 0): boolean {
+function isColumnsMatcher(cursor: Cursor, offset = 0): boolean {
 	return cursor.isKeyword('COLUMNS', offset) && cursor.isSymbol('(', offset + 1);
 }
 

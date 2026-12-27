@@ -87,7 +87,7 @@ function toUntypedLiteral(value: unknown): string {
 		return quoteString(JSON.stringify(value));
 	}
 
-	const text: string = String(value);
+	const text = String(value);
 
 	return typeof value === 'string' && text === value ? quoteString(text) : text;
 }
@@ -97,7 +97,7 @@ function toScalar(value: unknown, { name }: ParsedType): string {
 		return value ? '1' : '0';
 	}
 
-	const text: string = String(value);
+	const text = String(value);
 
 	return name === 'Date' || name === 'Date32' ? (isoDateRegex.exec(text)?.[0] ?? text) : text;
 }

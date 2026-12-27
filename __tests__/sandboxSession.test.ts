@@ -51,7 +51,7 @@ const rowIdEngine = 'MergeTree ORDER BY id SETTINGS enable_block_number_column =
 const stored = (
 	kind: SandboxKind,
 	original: string,
-	engine: string = 'MergeTree',
+	engine = 'MergeTree',
 	engineFull: string = rowIdEngine,
 ): Stored => ({ table: composeSandboxName(id, kind, original), engine, engineFull });
 
@@ -696,7 +696,7 @@ describe('changes', () => {
 	describe('copying real rows', () => {
 		const realRows = { name: 'stream of the real table' };
 		const readReal: jest.Mock = jest.fn();
-		const source = (limit: number, engine: string = 'MergeTree'): SandboxCopySource => ({
+		const source = (limit: number, engine = 'MergeTree'): SandboxCopySource => ({
 			client: { exec: readReal } as unknown as ClickHouseClient,
 			table: { database: 'real', table: 'a' },
 			engine,

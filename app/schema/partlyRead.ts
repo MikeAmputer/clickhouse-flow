@@ -40,7 +40,7 @@ export function warnAboutPartlyRead(
 			return;
 		}
 
-		const warning: string = `Could not read a part of "${fullName}" in "${connection}", its links and comparison may be incomplete: ${shorten(parts)}`;
+		const warning = `Could not read a part of "${fullName}" in "${connection}", its links and comparison may be incomplete: ${shorten(parts)}`;
 
 		if (!shown.has(warning)) {
 			shown.set(warning, now);

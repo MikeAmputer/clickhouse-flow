@@ -25,7 +25,7 @@ const extractColumnList = (createCommand: string): string | null =>
 	composeColumnList(createCommand, define(createCommand), optionsFor([]), () => null)?.sql ?? null;
 
 const composeLocalEngine = (engineFull: string, settings: Record<string, string>): string => {
-	const createCommand: string = `CREATE TABLE shop.t (id UInt64) ENGINE = ${engineFull}`;
+	const createCommand = `CREATE TABLE shop.t (id UInt64) ENGINE = ${engineFull}`;
 
 	return composeEngine({ engine: '', createCommand }, define(createCommand), optionsFor([]), settings).sql;
 };

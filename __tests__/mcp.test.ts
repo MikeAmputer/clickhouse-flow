@@ -272,7 +272,7 @@ describe('tools', () => {
 		});
 
 		test('finds text whose spacing changes when a definition is formatted', async () => {
-			const dictionary: string = 'CREATE DICTIONARY flow.dict (id UInt64) PRIMARY KEY id LAYOUT(HASHED()) LIFETIME(0)';
+			const dictionary = 'CREATE DICTIONARY flow.dict (id UInt64) PRIMARY KEY id LAYOUT(HASHED()) LIFETIME(0)';
 			jest.mocked(getTables).mockResolvedValue([...tables, makeTable('dict', 'Dictionary', dictionary)]);
 
 			expect(await find('LIFETIME (0)')).toMatchObject({

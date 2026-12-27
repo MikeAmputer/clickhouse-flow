@@ -53,7 +53,7 @@ export function getEdges(model: SchemaModel): Edge[] {
 	return [...edges.values()];
 }
 
-export function walk(edges: Edge[], start: string, direction: Direction, maxDepth: number = Infinity): Walk {
+export function walk(edges: Edge[], start: string, direction: Direction, maxDepth = Infinity): Walk {
 	const [near, far]: ['from' | 'to', 'from' | 'to'] = direction === 'downstream' ? ['from', 'to'] : ['to', 'from'];
 
 	const adjacent: Map<string, Edge[]> = new Map();

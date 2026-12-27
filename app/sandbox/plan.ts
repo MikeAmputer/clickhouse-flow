@@ -587,7 +587,7 @@ function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): v
 	const columns: string = composeColumns(entry.columns);
 	const isRefreshable: boolean = role === 'refreshable-view';
 	const refresh: string = isRefreshable ? ` ${composeRefresh(entry as RefreshableMaterializedViewEntry)}` : '';
-	const suffix: string = `${columns && ` (${columns})`}${isRefreshable ? ' EMPTY' : ''} AS ${renamed.sql}`;
+	const suffix = `${columns && ` (${columns})`}${isRefreshable ? ' EMPTY' : ''} AS ${renamed.sql}`;
 	const written: string = quoteTable(target);
 
 	addStep(context, {

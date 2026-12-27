@@ -155,16 +155,16 @@ const toNumber = (value: string | number | null): number | null => {
 		return null;
 	}
 
-	const parsed: number = Number(value);
+	const parsed = Number(value);
 
 	return Number.isFinite(parsed) ? parsed : null;
 };
 
-const getServerTimeSql: string = `
+const getServerTimeSql = `
 select toString(now(), 'UTC') as now
 `;
 
-const getErrorNameSql: string = `
+const getErrorNameSql = `
 select errorCodeToName({code: Int32}) as name
 `;
 

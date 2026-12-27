@@ -1,7 +1,7 @@
-const unreachableHost: string = 'The database server could not be reached.';
-const unknownHost: string = 'The database server host name could not be resolved.';
-const timedOut: string = 'The database server did not respond in time.';
-const untrustedCertificate: string = "The database server's TLS certificate is not signed by a trusted authority.";
+const unreachableHost = 'The database server could not be reached.';
+const unknownHost = 'The database server host name could not be resolved.';
+const timedOut = 'The database server did not respond in time.';
+const untrustedCertificate = "The database server's TLS certificate is not signed by a trusted authority.";
 
 const descriptionsByCode: Map<string, string> = new Map([
 	['UNABLE_TO_VERIFY_LEAF_SIGNATURE', untrustedCertificate],

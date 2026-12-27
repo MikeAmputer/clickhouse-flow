@@ -4,7 +4,6 @@ import CloseIcon from '@mui/icons-material/Close';
 import OpenInFullIcon from '@mui/icons-material/OpenInFull';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
 import type { SandboxCell } from '../../sandbox/session';
-import { parseType } from '../../sandbox/columnTypes';
 import { canBeLong, isNullWord } from '../../sandbox/cellText';
 import {
 	composeBlankValue,
@@ -34,11 +33,11 @@ export const ReadOnlyContext = createContext<boolean>(false);
 
 export const mutedStyle: CSSProperties = { color: '#9e9e9e', fontStyle: 'italic' };
 
-const shownItemsStep: number = 200;
-const minFieldWidth: number = 140;
-const minResizedWidth: number = 40;
-const itemCellGap: number = 12;
-const maxInputSize: number = 60;
+const shownItemsStep = 200;
+const minFieldWidth = 140;
+const minResizedWidth = 40;
+const itemCellGap = 12;
+const maxInputSize = 60;
 
 const itemCellStyle: CSSProperties = {
 	position: 'relative',
@@ -102,8 +101,8 @@ const inputButtonStyle: CSSProperties = {
 	cursor: 'pointer',
 };
 
-const expandSpace: number = 20;
-const switchSpace: number = 16;
+const expandSpace = 20;
+const switchSpace = 16;
 
 type OpenTextBox = {
 	anchor: DOMRect;

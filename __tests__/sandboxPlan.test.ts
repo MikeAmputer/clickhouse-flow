@@ -36,13 +36,13 @@ const makeObject = (name: string, engine: string, overrides: Partial<ChTable>): 
 	...overrides,
 });
 
-const table = (name: string, engineFull: string = 'MergeTree ORDER BY id', columns: string = '`id` UInt64'): ChTable =>
+const table = (name: string, engineFull = 'MergeTree ORDER BY id', columns = '`id` UInt64'): ChTable =>
 	makeObject(name, (engineFull.match(/^\w+/) as RegExpMatchArray)[0], {
 		engineFull,
 		createCommand: `CREATE TABLE d.${name} (${columns}) ENGINE = ${engineFull}`,
 	});
 
-const matView = (name: string, to: string, asSelect: string, refresh: string = ''): ChTable =>
+const matView = (name: string, to: string, asSelect: string, refresh = ''): ChTable =>
 	makeObject(name, 'MaterializedView', {
 		createCommand: `CREATE MATERIALIZED VIEW d.${name}${refresh} TO ${to} (\`id\` UInt64) AS ${asSelect}`,
 		asSelect,
@@ -102,7 +102,7 @@ describe('tables', () => {
 		['rebuilds them on deletes', true, ` SETTINGS ${rowIds}, lightweight_mutation_projection_mode = 'rebuild'`],
 		['gets no row ids where the server cannot delete from it', false, ''],
 	])('a table with projections keeps them and %s', (_, supportsProjectionDeletes, settings) => {
-		const columns: string = '`id` UInt64, PROJECTION p (SELECT id, count() GROUP BY id)';
+		const columns = '`id` UInt64, PROJECTION p (SELECT id, count() GROUP BY id)';
 		const result: SandboxPlan = plan(
 			[table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')],
 			't',
@@ -585,7 +585,7 @@ describe('dictionaries', () => {
 		);
 	});
 
-	const loadingFrom = (source: string, rest: string = 'LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())'): ChTable =>
+	const loadingFrom = (source: string, rest = 'LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())'): ChTable =>
 		makeObject('dict', 'Dictionary', {
 			createCommand: `CREATE DICTIONARY d.dict (\`id\` UInt64) PRIMARY KEY id SOURCE(${source}) ${rest}`,
 		});
@@ -798,7 +798,7 @@ describe('views', () => {
 });
 
 describe('isolation', () => {
-	const problemOf = (query: string, refresh: string = ''): string | undefined => {
+	const problemOf = (query: string, refresh = ''): string | undefined => {
 		const result = plan([table('a'), table('b'), matView('mv', 'd.b', query, refresh)], 'b');
 
 		expect(result.steps.some((step) => step.object === 'd.mv')).toBe(!result.problems.has('d.mv'));
@@ -905,7 +905,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 	});
 
 	test('expressions that read nothing outside stay as they are', () => {
-		const columns: string =
+		const columns =
 			"`id` UInt64, `x` String DEFAULT concat('joinGet(j)', toString(id)), CONSTRAINT k CHECK id IN (1, 2)";
 		const result = planColumns(columns);
 

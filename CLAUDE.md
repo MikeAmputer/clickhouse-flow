@@ -112,7 +112,7 @@ Every second of `npm test` is paid by each developer and pipeline, so the reposi
 
 - Imports use the `@/` alias (maps to repo root), e.g. `@/app/db`.
 - **Tabs** for indentation in ts/tsx/js/mjs; 2 spaces for json/yml. LF line endings. Prettier: single quotes, semicolons, trailing commas, printWidth 120.
-- ESLint: `no-unused-vars` and `no-explicit-any` are off.
+- ESLint: `no-explicit-any` is off. `no-unused-vars` allows leaving a field out, as in `const { refresh, ...size } = stats`.
 - Processes: never leave dev servers or other long-running processes running after a task. Start them only as tracked background tasks (or the preview tools), never detached with `&`, and confirm the port is free before finishing. `npm run down` only stops Docker containers, not `next dev`.
 - Scope: keep changes limited to what was asked. Don't refactor, reformat, rename, or restyle code unrelated to the task, and don't retrofit existing code to newer conventions, unless asked. Mention such opportunities instead of acting on them. The conventions below apply to code you write or modify.
 - Bugs in reading SQL: find the layer that is wrong before fixing. If the parser, `ObjectDefinition` or `SchemaModel` misreads a definition or lacks a fact, fix it there, so that all features get the fix. Fix a feature only when the facts it gets are right and it uses them wrongly.

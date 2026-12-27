@@ -24,7 +24,7 @@ export class SchemaModel {
 	private distributedEdges: TableEdge[];
 	private unresolvedReferences: Map<string, UnresolvedReference>;
 
-	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed: boolean = true) {
+	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed = true) {
 		this.tables = new Map();
 		this.transitions = [];
 		this.distributedEdges = [];

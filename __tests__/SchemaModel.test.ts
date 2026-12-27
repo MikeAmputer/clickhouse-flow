@@ -48,7 +48,7 @@ const pairsOf = (model: SchemaModel, type?: EdgeType): [source: string, target: 
 		.filter((edge) => type === undefined || edge.type === type)
 		.map(({ source, target }) => [source, target]);
 
-const transitionsOf = (tables: ChTable[], respectJoins: boolean = false): [source: string, target: string][] =>
+const transitionsOf = (tables: ChTable[], respectJoins = false): [source: string, target: string][] =>
 	pairsOf(new SchemaModel(tables, [], respectJoins));
 
 describe('SchemaModel entries', () => {
@@ -581,7 +581,6 @@ describe('SchemaModel regex robustness', () => {
 
 describe('SchemaModel functions with keywords', () => {
 	const source = makeTable('d', 'src');
-	const other = makeTable('d', 'other');
 
 	test('FROM inside a function call such as EXTRACT is not a source', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT extract(DAY FROM d.src ) WHERE 1');
@@ -1152,7 +1151,7 @@ describe('SchemaModel Buffer links', () => {
 });
 
 describe('SchemaModel unresolved references', () => {
-	const referencesOf = (tables: ChTable[], respectJoins: boolean = true): unknown =>
+	const referencesOf = (tables: ChTable[], respectJoins = true): unknown =>
 		new SchemaModel(tables, [], respectJoins).getUnresolvedReferences();
 
 	const view = (createCommand: string): ChTable => makeTable('db', 'v', { engine: 'View', createCommand });

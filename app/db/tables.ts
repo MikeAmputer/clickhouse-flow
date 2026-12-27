@@ -31,7 +31,7 @@ export const getTables = async (client: ClickHouseClient, databases: string[]): 
 	}));
 };
 
-const getTablesSql: string = `
+const getTablesSql = `
 select
     database,
     name,

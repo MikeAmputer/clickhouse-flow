@@ -203,7 +203,7 @@ describe('database name', () => {
 		'SAMPLES prod.d RECENT SAMPLES prod.r TAGS prod.t TIME RANGES prod.i METRIC FAMILIES prod.m',
 		"SAMPLES INNER ENGINE = ReplicatedMergeTree('/tables/prod/d', '{replica}') ORDER BY id TAGS prod.t",
 	])('is ignored in the targets of TimeSeries: %s', (targets) => {
-		const sql: string = `ENGINE = TimeSeries SETTINGS a = 1 ${targets}`;
+		const sql = `ENGINE = TimeSeries SETTINGS a = 1 ${targets}`;
 
 		expectEqual(sql, sql.replaceAll('prod', 'dev'));
 	});

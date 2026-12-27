@@ -37,7 +37,7 @@ type LoadResult = { ok: true; flowProps: FlowCanvasProps } | { ok: false; error:
 const unexpectedError = 'An unexpected error occurred.';
 
 export default function Home() {
-	const [isPending, startTransition] = useTransition();
+	const [, startTransition] = useTransition();
 
 	const [flowProps, setFlowProps] = useState<FlowCanvasProps>({
 		tableNodes: [],

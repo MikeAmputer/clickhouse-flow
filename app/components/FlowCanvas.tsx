@@ -86,7 +86,7 @@ const tableOfNode = (nodeId: string): string =>
 
 const statsEdgeId = (tableId: string): string => `stats-edge:${tableId}`;
 
-const statsNodeGap: number = 40;
+const statsNodeGap = 40;
 
 const statsNodeSize: BoxSize = { width: 260, height: 140 };
 
@@ -286,7 +286,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 			return;
 		}
 
-		let isClosed: boolean = false;
+		let isClosed = false;
 		const viewport = reactFlowInstance.getViewport();
 		const isOutside = (nodeId: string): boolean => !lineage.has(tableOfNode(nodeId));
 

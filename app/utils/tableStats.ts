@@ -30,7 +30,7 @@ const byteUnits: string[] = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
 
 export function formatBytes(bytes: number): string {
 	let value: number = bytes;
-	let unit: number = 0;
+	let unit = 0;
 
 	while (value >= 1024 && unit < byteUnits.length - 1) {
 		value /= 1024;
@@ -104,7 +104,7 @@ export function formatDuration(milliseconds: number): string {
 	return `${minutes} min ${Math.round(seconds - minutes * 60)} s`;
 }
 
-const maxExceptionLength: number = 80;
+const maxExceptionLength = 80;
 
 function formatRefreshStats(refresh: RefreshStats, timeZone?: string): StatLine[] {
 	const lines: StatLine[] = [{ label: 'status', value: refresh.status }];

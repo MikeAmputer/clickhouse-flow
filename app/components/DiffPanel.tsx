@@ -105,7 +105,7 @@ const DiffPanel: React.FC<DiffPanelProps> = ({ table, definitions, names, onClos
 	const [rows, setRows] = useState<DiffRow[] | null>(null);
 
 	useEffect(() => {
-		let outdated: boolean = false;
+		let outdated = false;
 
 		Promise.all([formatDefinition(definitions.base), formatDefinition(definitions.target)]).then(([base, target]) => {
 			if (!outdated) {

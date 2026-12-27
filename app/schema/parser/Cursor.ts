@@ -59,11 +59,11 @@ export class Cursor {
 		return this.tokens[Math.min(this.position + offset, this.tokens.length - 1)];
 	}
 
-	advance(count: number = 1): void {
+	advance(count = 1): void {
 		this.position = Math.min(this.position + count, this.tokens.length - 1);
 	}
 
-	isSymbol(symbol: string, offset: number = 0): boolean {
+	isSymbol(symbol: string, offset = 0): boolean {
 		const token: Token = this.peek(offset);
 
 		return token.kind === 'symbol' && token.text === symbol;
@@ -85,11 +85,11 @@ export class Cursor {
 		}
 	}
 
-	isKeyword(phrase: string, offset: number = 0): boolean {
+	isKeyword(phrase: string, offset = 0): boolean {
 		return splitPhrase(phrase).every((word, index) => this.peek(offset + index).keyword === word);
 	}
 
-	isAnyKeyword(candidates: readonly string[], offset: number = 0): boolean {
+	isAnyKeyword(candidates: readonly string[], offset = 0): boolean {
 		return candidates.some((phrase) => this.isKeyword(phrase, offset));
 	}
 
@@ -117,7 +117,7 @@ export class Cursor {
 		return this.takeAnyKeyword(candidates) ?? fail();
 	}
 
-	isName(offset: number = 0): boolean {
+	isName(offset = 0): boolean {
 		const { kind, end, start }: Token = this.peek(offset);
 
 		return kind === 'word' || (kind === 'quoted' && end - start > 2);

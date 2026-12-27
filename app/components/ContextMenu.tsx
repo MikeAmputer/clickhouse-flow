@@ -31,9 +31,9 @@ type Submenu = {
 	byHover: boolean;
 };
 
-const submenuOpenDelay: number = 300;
+const submenuOpenDelay = 300;
 
-const submenuCloseDelay: number = 250;
+const submenuCloseDelay = 250;
 
 const menuSx = {
 	'& .MuiPaper-root': {

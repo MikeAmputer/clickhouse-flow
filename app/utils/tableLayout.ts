@@ -305,7 +305,7 @@ export function assignHandles(
 	const slots: Map<string, number> = new Map();
 
 	ends.forEach((end) => {
-		const counter: string = `${end.node}\0${end.side}`;
+		const counter = `${end.node}\0${end.side}`;
 		const slot: number = counts.get(counter) ?? 0;
 
 		counts.set(counter, slot + 1);

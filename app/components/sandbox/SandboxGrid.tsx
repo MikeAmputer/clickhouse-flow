@@ -61,16 +61,16 @@ type ColumnWidths = {
 	full: number[];
 };
 
-const rowHeight: number = 26;
-const headerHeight: number = 40;
-const overscan: number = 10;
-const characterWidth: number = 7.9;
-const maxColumnWidth: number = 420;
-const minColumnWidth: number = 50;
-const cellPadding: number = 20;
-const enumArrowLength: number = 3;
-const expandButtonLength: number = 2;
-const rowNumberWidth: number = 76;
+const rowHeight = 26;
+const headerHeight = 40;
+const overscan = 10;
+const characterWidth = 7.9;
+const maxColumnWidth = 420;
+const minColumnWidth = 50;
+const cellPadding = 20;
+const enumArrowLength = 3;
+const expandButtonLength = 2;
+const rowNumberWidth = 76;
 
 const selectedColor = '#d6e6f7';
 const draftColor = '#fff7d6';
@@ -691,7 +691,7 @@ function findRowTop(index: number, openRows: readonly OpenRow[]): number {
 }
 
 function findRowAt(offset: number, openRows: readonly OpenRow[]): number {
-	let detailsAbove: number = 0;
+	let detailsAbove = 0;
 
 	for (const { index, height } of openRows) {
 		const detailsTop: number = (index + 1) * rowHeight + detailsAbove;

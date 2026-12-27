@@ -11,9 +11,9 @@ type NamedValue = {
 
 type Coordinates = [number, number];
 
-const referenceCount: number = 20;
-const recentDays: number = 30;
-const nullProbability: number = 0.1;
+const referenceCount = 20;
+const recentDays = 30;
+const nullProbability = 0.1;
 
 const idNameRegex = /^id$|_id$|[a-z]I[dD]$/;
 const flagNameRegex = /^(?:is|has|can|was)_|^(?:is|has|can|was)[A-Z]|_flag$|deleted$|enabled$|active$/;
@@ -145,7 +145,7 @@ function composeValue(faker: Faker, name: string, type: string, id: number): unk
 }
 
 function composeId(faker: Faker, parsed: ParsedType, id: number): unknown {
-	const digits: string = String(id);
+	const digits = String(id);
 
 	switch (parsed.name) {
 		case 'UUID':
@@ -285,7 +285,7 @@ function composeInteger(faker: Faker, name: string, type: string): number {
 }
 
 function composeDecimal(faker: Faker, args: readonly string[]): string {
-	const scale: number = Number(args[args.length - 1] ?? 0);
+	const scale = Number(args[args.length - 1] ?? 0);
 	const wholeDigits: number = args.length > 1 ? Number(args[0]) - scale : 3;
 	const whole: number = faker.number.int({ min: 0, max: 10 ** Math.min(3, wholeDigits) - 1 });
 

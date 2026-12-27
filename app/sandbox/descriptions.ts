@@ -37,8 +37,8 @@ export function nameElement({ kind, name }: ColumnListElement): string {
 }
 
 export function describeReplacedElements(replaced: readonly ReplacedElement[]): string {
-	const emptyValue: string = 'the empty value of its type, such as 0 or an empty string';
-	const leftOut: string = 'Such an index or projection is left out here.';
+	const emptyValue = 'the empty value of its type, such as 0 or an empty string';
+	const leftOut = 'Such an index or projection is left out here.';
 	const effects: Record<ColumnListElement['kind'], string> = {
 		column: `Here such a column gets ${emptyValue}, unless you set it.`,
 		alias: `Here such an ALIAS column always has ${emptyValue}.`,
@@ -85,7 +85,7 @@ export function describeStandIn(
 	renames: ReadonlyMap<string, QualifiedName>,
 ): string {
 	const { engine } = table;
-	const real: string = `${notRealBehavior} In production this ${engine} table`;
+	const real = `${notRealBehavior} In production this ${engine} table`;
 
 	if (engine === 'Distributed') {
 		const local: string = definition.distributed?.localTable ?? 'its local table';

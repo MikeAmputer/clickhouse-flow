@@ -16,8 +16,7 @@ registerHooks({
 		next(specifier.startsWith('.') && !path.extname(specifier) ? `${specifier}.ts` : specifier, context),
 });
 
-const { parseCreate, parseSelectQuery, tokenize, walkQuery, walkStatement } =
-	await import('../app/schema/parser/index.ts');
+const { parseCreate, parseSelectQuery, tokenize, walkQuery } = await import('../app/schema/parser/index.ts');
 
 const [checkout, every = '10'] = process.argv.slice(2);
 const {
@@ -89,7 +88,7 @@ const request = async (query, texts) => {
 const parseOnServer = async (texts) => {
 	try {
 		return await request('SELECT text, parseQueryToJSON(text) AS tree FROM texts', texts);
-	} catch (error) {
+	} catch {
 		if (texts.length === 1) {
 			return [];
 		}

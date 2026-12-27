@@ -309,7 +309,7 @@ describe('object changes', () => {
 });
 
 describe('changes next to other changes', () => {
-	const create = (database: string, columns: string, tail: string = ''): Partial<ChTable> => ({
+	const create = (database: string, columns: string, tail = ''): Partial<ChTable> => ({
 		createCommand: `CREATE TABLE ${database}.t (${columns}) ENGINE = MergeTree ORDER BY id ${tail}`,
 	});
 	const withAddedColumn = (

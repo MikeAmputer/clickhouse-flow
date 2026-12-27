@@ -314,7 +314,7 @@ function renameSet(
 		return isCommonTable || mayBeColumn || columnNames.has(first) ? { edits: [] } : { edits: [], bareName: first };
 	}
 
-	const reference: string = `${first}.${second.text}`;
+	const reference = `${first}.${second.text}`;
 	const renamed: QualifiedName | undefined = renames.get(reference);
 
 	if (!renamed) {
@@ -331,7 +331,7 @@ function renameQualifier(
 	readTables: ReadonlySet<string>,
 	{ renames }: RenameOptions,
 ): Renaming {
-	const name: string = `${database.text}.${table?.text}`;
+	const name = `${database.text}.${table?.text}`;
 
 	return {
 		edits:

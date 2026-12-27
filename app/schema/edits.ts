@@ -25,7 +25,7 @@ export function applyEdits(
 }
 
 export function findFirstFrom(sorted: readonly SourceRange[], start: number): number {
-	let low: number = 0;
+	let low = 0;
 	let high: number = sorted.length;
 
 	while (low < high) {

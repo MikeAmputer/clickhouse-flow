@@ -415,7 +415,7 @@ function describeUsageLines(entry: TableEntry, usageRegex: RegExp): UsageLine[] 
 	const sql: string = formatSql(entry.table.createCommand);
 	const spans: ColumnSpan[] = findColumnSpans(sql);
 	const lineStarts: number[] = [0, ...Array.from(sql.matchAll(/\n/g)).map((lineBreak) => lineBreak.index + 1)];
-	const allUsagesRegex: RegExp = new RegExp(usageRegex, `${usageRegex.flags}g`);
+	const allUsagesRegex = new RegExp(usageRegex, `${usageRegex.flags}g`);
 
 	return findUsageLines(entry, usageRegex).map((usage): UsageLine => {
 		const start: number = lineStarts[usage.line - 1];

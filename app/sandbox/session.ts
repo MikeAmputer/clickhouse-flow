@@ -212,7 +212,7 @@ export class SandboxSession {
 		const isOrdered: boolean =
 			!isMerged && readEngineSettings(object.engineFull).get('enable_block_number_column') === '1';
 
-		const rowId: string = "concat(_partition_id, '/', toString(_block_number), '/', toString(_block_offset))";
+		const rowId = "concat(_partition_id, '/', toString(_block_number), '/', toString(_block_offset))";
 		const expressions: string[] = [...columns.map(composeDisplayExpression), ...(isOrdered ? [rowId] : [])];
 		const suffix: string = isOrdered ? ' ORDER BY _block_number, _block_offset' : '';
 
@@ -280,7 +280,7 @@ export class SandboxSession {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table', 'view', 'dictionary']);
 		const columns: string = await this.listTransferredColumns(object.table);
 		const filter: string = rowIds ? ` WHERE ${composeRowCondition(rowIds)} ORDER BY _block_number, _block_offset` : '';
-		const query: string = `SELECT ${columns} FROM ${this.ownTable(id, object.table)}${filter} LIMIT ${this.config.maxRows}`;
+		const query = `SELECT ${columns} FROM ${this.ownTable(id, object.table)}${filter} LIMIT ${this.config.maxRows}`;
 		const result = await this.client.query({
 			query,
 			format: transferFormat,
@@ -818,7 +818,7 @@ function toSandboxColumn({ name, type, defaultKind }: StoredColumn, isStored: bo
 	};
 }
 
-const serverFactsSql: string = `
+const serverFactsSql = `
 select
     toUnixTimestamp(now()) as now,
     (select count() from system.databases where name = {database: String}) as databases,
@@ -839,7 +839,7 @@ select
     ) as reservedNameSettings
 `;
 
-const dictionariesSql: string = `
+const dictionariesSql = `
 select
     name,
     loading_dependencies_table as dependencies
@@ -847,7 +847,7 @@ from system.tables
 where database = {database: String} and startsWith(name, {prefix: String})
 `;
 
-const objectsSql: string = `
+const objectsSql = `
 select
     name as table,
     engine,
@@ -856,7 +856,7 @@ from system.tables
 where database = {database: String} and startsWith(name, {prefix: String})
 `;
 
-const columnsSql: string = `
+const columnsSql = `
 select
     name,
     type,
@@ -866,7 +866,7 @@ where database = {database: String} and table = {table: String}
 order by position
 `;
 
-const triggersSql: string = `
+const triggersSql = `
 select
     database,
     name,

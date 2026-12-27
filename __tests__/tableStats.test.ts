@@ -69,7 +69,7 @@ describe('formatTableStats of a refreshable view', () => {
 	});
 
 	test('shows retries and a shortened error with the full text on hover', () => {
-		const exception: string = `Code: 60. ${'x'.repeat(200)}\nsecond line`;
+		const exception = `Code: 60. ${'x'.repeat(200)}\nsecond line`;
 
 		const lines: StatLine[] = formatTableStats({ ...empty, refresh: { ...refresh, retries: 2, exception } });
 		const error: StatLine = lines[lines.length - 1];

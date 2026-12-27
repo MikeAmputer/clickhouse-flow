@@ -153,7 +153,7 @@ export const GenerateDialog: React.FC<GenerateDialogProps> = ({ table, onGenerat
 	const [hasFailed, setFailed] = useState<boolean>(false);
 
 	useEffect(() => {
-		let isClosed: boolean = false;
+		let isClosed = false;
 
 		loadFaker()
 			.then((loaded) => {

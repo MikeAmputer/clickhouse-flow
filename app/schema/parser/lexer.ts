@@ -83,7 +83,7 @@ function skipIgnored(sql: string, start: number): number {
 }
 
 function findCommentEnd(sql: string, start: number): number {
-	const marks: RegExp = new RegExp(blockCommentMarkRegex);
+	const marks = new RegExp(blockCommentMarkRegex);
 	let depth = 0;
 
 	marks.lastIndex = start;
