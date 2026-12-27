@@ -29,7 +29,7 @@ const linkedEngines: ReadonlySet<string> = new Set(['Dictionary', 'Distributed',
 const isEngine = (name: string): boolean => /^[A-Z]/.test(name);
 
 const composeCases = (rule: TableArgumentRule, name: string): Case[] => {
-	const { form, position, separateFrom = 3 }: TableArgumentRule = rule;
+	const { form, position, separateAt = [] }: TableArgumentRule = rule;
 	const compose = (forms: typeof fullNames, count: number): Case[] =>
 		forms.map(([write, readable]) => {
 			const wrap = (names: string): string =>
@@ -43,7 +43,7 @@ const composeCases = (rule: TableArgumentRule, name: string): Case[] => {
 				copied: wrap("'box.copy'"),
 			};
 		});
-	const separate: Case[] = compose(separateNames, separateFrom - 2);
+	const separate: Case[] = compose(separateNames, 1);
 
 	switch (form) {
 		case 'full-name':
@@ -51,7 +51,7 @@ const composeCases = (rule: TableArgumentRule, name: string): Case[] => {
 		case 'separate':
 			return separate;
 		case 'by-count':
-			return [...compose(fullNames, separateFrom - 2), ...separate];
+			return separateAt.flatMap((count) => [...compose(fullNames, count - 2), ...compose(separateNames, count - 2)]);
 		case 'by-dot':
 			return [...compose(fullNames, 0), ...compose(fullNames, 2), ...separate];
 	}
@@ -154,6 +154,8 @@ describe('an argument that is not a full name', () => {
 		['the host of remote()', "remote('DB', 'shop', 'item')"],
 		['a table after its database', "remote('x', 'shop', 'DB')"],
 		['a selector', "timeSeriesSelector(item, 'DB.metric')"],
+		['the only name in timeSeriesSelector()', "timeSeriesSelector(DB, 'up', 1, 2, 'tags')"],
+		['the only name in prometheusQuery()', "prometheusQuery(DB, 'up', now())"],
 		['a name of three parts', 'loop(DB.item.id)'],
 	])('%s is kept', (_, call) => {
 		const read = (database: string): string =>

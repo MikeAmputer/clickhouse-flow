@@ -17,8 +17,11 @@
  *
  *   full-name   one argument
  *   separate    two arguments
- *   by-count    two arguments if there are at least `separateFrom` of them: loop('shop', 'orders'), loop(shop.orders)
+ *   by-count    two arguments if there are `separateAt` of them in total: loop('shop', 'orders'), loop(shop.orders)
  *   by-dot      one argument if it has a dot: remote('host', 'shop.orders', 'user'), remote('host', 'shop', 'orders')
+ *
+ * The counts are those of ClickHouse 26.11 and newer. timeSeriesSelector has two of them: in 26.11 the times and the
+ * columns are arguments too, in 27.1 they have names. Arguments with names are not counted.
  *
  * To support a new function or engine, add it to `tableArgumentRules`. `dictGet*` stands for every name that starts with
  * dictGet. The tests take their cases from this list.
@@ -32,7 +35,7 @@ export type TableArgumentRule = {
 	kind: TableArgumentKind;
 	position: number;
 	form: 'full-name' | 'separate' | 'by-count' | 'by-dot';
-	separateFrom?: number;
+	separateAt?: readonly number[];
 };
 
 export type TableArgument = SourceRange & {
@@ -88,18 +91,20 @@ export const tableArgumentRules: readonly TableArgumentRule[] = [
 			'loop',
 			'Alias',
 			'timeSeriesSamples',
+			'timeSeriesData',
 			'timeSeriesTags',
 			'timeSeriesTimeRanges',
 			'timeSeriesMetricFamilies',
+			'timeSeriesMetrics',
 		],
 		kind: 'other',
 		position: 0,
 		form: 'by-count',
-		separateFrom: 2,
+		separateAt: [2],
 	},
-	{ functions: ['timeSeriesSelector'], kind: 'other', position: 0, form: 'by-count', separateFrom: 3 },
-	{ functions: ['prometheusQuery'], kind: 'other', position: 0, form: 'by-count', separateFrom: 4 },
-	{ functions: ['prometheusQueryRange'], kind: 'other', position: 0, form: 'by-count', separateFrom: 6 },
+	{ functions: ['timeSeriesSelector'], kind: 'other', position: 0, form: 'by-count', separateAt: [3, 6] },
+	{ functions: ['prometheusQuery'], kind: 'other', position: 0, form: 'by-count', separateAt: [4] },
+	{ functions: ['prometheusQueryRange'], kind: 'other', position: 0, form: 'by-count', separateAt: [6] },
 ];
 
 export function findTableArgumentRule(name: string): TableArgumentRule | null {
@@ -163,14 +168,14 @@ export function readArgumentText(argument: Expression | undefined): ArgumentText
 	}
 }
 
-function isSeparate({ form, position, separateFrom = 0 }: TableArgumentRule, count: number, hasDot: boolean): boolean {
+function isSeparate({ form, position, separateAt = [] }: TableArgumentRule, count: number, hasDot: boolean): boolean {
 	switch (form) {
 		case 'full-name':
 			return false;
 		case 'separate':
 			return true;
 		case 'by-count':
-			return count >= separateFrom;
+			return separateAt.includes(count);
 		case 'by-dot':
 			return !hasDot && count > position + 1;
 	}
