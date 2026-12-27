@@ -23,7 +23,7 @@ It is especially useful in local and dev environments, where the schema changes 
 - **Sandbox.** Run test data through an empty copy of a data flow and see what every view does to it. Type, paste, generate or copy rows. Off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Sandbox)
 - **MCP server for AI agents.** Let an agent explore your schema, data lineage, table stats and differences between two databases. Read-only, and off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/MCP-Server)
 - **Search.** Find tables and columns, fields of `Nested` columns and values of `Enum` columns with `Ctrl+F`.
-- **Nested and Enum columns.** Expand them into a row per field or value, at any depth. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-and-enum-columns)
+- **Nested, Tuple and Enum columns.** Expand them into a row per field or value, at any depth. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-tuple-and-enum-columns)
 - **Live table stats.** Check size, rows, parts and last modified on demand, or the refresh state of refreshable materialized views.
 - **Multiple environments.** Switch between several databases, on the same or different servers.
 - **Secure connections.** Connect over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. Optional. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections)
