@@ -9,6 +9,8 @@
  *
  * Options:
  *
+ *   objectNames         new names for tables, from diff.ts: .inner_id.<uuid> becomes .inner.<view>. The UUID makes such a
+ *                       name unique, so it is replaced everywhere: in names and in strings, whatever they are used for
  *   maskEnvironment     also hides values that differ between servers: hosts, users, passwords, clusters, DEFINER
  *   ignoreReplication   ReplicatedMergeTree('/path', 'replica') is the same as MergeTree
  *
@@ -124,7 +126,7 @@ export function canonicalizeDefinition(
 
 	const { columns, storage, dictionary, query, comment } = statement;
 	const context: Context = { options, placeholders: canonicalPlaceholders };
-	const nameEdits: Edit[] = findNameEdits(definition, statement, context);
+	const nameEdits: Edit[] = findNameEdits(tokens, definition, statement, context);
 	const edits: Edit[] = [
 		...nameEdits,
 		...(options.maskEnvironment ? findMasks(statement) : []),
@@ -184,7 +186,9 @@ export function canonicalExpression(sql: string, options: Normalization): string
 	const expressions: Expression[] = parseExpressions(sql)?.value ?? [];
 	const context: Context = { options, placeholders: canonicalPlaceholders };
 
-	return render(tokenize(sql), editNames(findExpressionNames(expressions), context));
+	const tokens: Token[] = tokenize(sql);
+
+	return render(tokens, [...renameObjects(tokens, options), ...editNames(findExpressionNames(expressions), context)]);
 }
 
 export function canonicalText(sql: string): string {
@@ -192,14 +196,19 @@ export function canonicalText(sql: string): string {
 }
 
 export function withoutDatabaseNames({ table, definition }: DefinedTable, options: Normalization): string {
+	const { statement } = definition;
 	const sql: string = table.createCommand;
+	const context: Context = { options, placeholders: readablePlaceholders };
 
-	return definition.statement
-		? applyEdits(sql, findNameEdits(definition, definition.statement, { options, placeholders: readablePlaceholders }))
-		: sql;
+	return statement ? applyEdits(sql, findNameEdits(tokenize(sql), definition, statement, context)) : sql;
 }
 
-function findNameEdits({ names, loading }: ObjectDefinition, statement: CreateStatement, context: Context): Edit[] {
+function findNameEdits(
+	tokens: readonly Token[],
+	{ names, loading }: ObjectDefinition,
+	statement: CreateStatement,
+	context: Context,
+): Edit[] {
 	const { name, target, asTable, refresh, timeSeriesTargets, dictionary } = statement;
 	const tables: (TableName | null)[] = [
 		name,
@@ -210,6 +219,7 @@ function findNameEdits({ names, loading }: ObjectDefinition, statement: CreateSt
 	];
 
 	return [
+		...renameObjects(tokens, context.options),
 		...tables.flatMap((table) => (table ? editTableName(table.database, table.table, context) : [])),
 		...editNames(names, context),
 		...findEngines(statement).flatMap((engine) => editEnginePath(engine, context)),
@@ -217,6 +227,22 @@ function findNameEdits({ names, loading }: ObjectDefinition, statement: CreateSt
 			? editSource(dictionary.source.arguments, loading, context)
 			: []),
 	];
+}
+
+function renameObjects(tokens: readonly Token[], { objectNames }: Normalization): Edit[] {
+	if (objectNames.size === 0) {
+		return [];
+	}
+
+	return tokens.flatMap((token): Edit[] => {
+		const isString: boolean = token.kind === 'string';
+		const renamed: string | undefined =
+			isString || token.kind === 'quoted' ? objectNames.get(unquote(token.text)) : undefined;
+
+		return renamed === undefined
+			? []
+			: [replaceRange(token, isString ? quoteString(renamed) : quoteIdentifier(renamed))];
+	});
 }
 
 function findEngines({ storage, timeSeriesTargets }: CreateStatement): FunctionCall[] {
@@ -261,12 +287,9 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 }
 
 function editTableName(database: Name | null, table: Name, { options, placeholders }: Context): Edit[] {
-	const renamed: string | undefined = options.objectNames.get(table.text);
-	const edits: Edit[] = renamed === undefined ? [] : [replaceRange(table, quoteIdentifier(renamed))];
-
 	return database && options.databases.has(database.text)
-		? [{ start: database.start, end: table.start, text: placeholders.qualifier }, ...edits]
-		: edits;
+		? [{ start: database.start, end: table.start, text: placeholders.qualifier }]
+		: [];
 }
 
 function editTableArgument(argument: TableArgument, context: Context): Edit[] {
@@ -329,10 +352,10 @@ function editSource(
 			return [];
 		}
 
-		const query: string = applyEdits(
-			queryText,
-			editNames(names, { options, placeholders: { ...placeholders, qualifier: `${placeholders.database}.` } }),
-		);
+		const query: string = applyEdits(queryText, [
+			...renameObjects(tokenize(queryText), options),
+			...editNames(names, { options, placeholders: { ...placeholders, qualifier: `${placeholders.database}.` } }),
+		]);
 
 		return query === queryText ? [] : [replaceRange(value, quoteString(query))];
 	});

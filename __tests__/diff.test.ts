@@ -871,6 +871,43 @@ describe('materialized view inner tables', () => {
 		expect(diff.edges).toContainEqual(expect.objectContaining({ from: 'daily', to: '.inner.daily', status: 'same' }));
 	});
 
+	const usesOf = (database: string, inner: string): Record<string, string> => ({
+		Distributed: `CREATE TABLE ${database}.t (id UInt64) ENGINE = Distributed('c', '${database}', '${inner}')`,
+		Buffer: `CREATE TABLE ${database}.t (id UInt64) ENGINE = Buffer('${database}', '${inner}', 1, 1, 1, 1, 1, 1, 1)`,
+		Alias: `CREATE TABLE ${database}.t (id UInt64) ENGINE = Alias('${database}', '${inner}')`,
+		FROM: `CREATE VIEW ${database}.t AS SELECT id FROM ${database}.\`${inner}\``,
+		'remote()': `CREATE VIEW ${database}.t AS SELECT id FROM remote('h', '${database}', '${inner}')`,
+		'cluster()': `CREATE VIEW ${database}.t AS SELECT id FROM cluster('c', '${database}', '${inner}')`,
+		'mergeTreeIndex()': `CREATE VIEW ${database}.t AS SELECT 1 FROM mergeTreeIndex('${database}', '${inner}')`,
+		'a column default': `CREATE TABLE ${database}.t (id UInt64 DEFAULT hasColumnInTable('${database}', '${inner}', 'id')) ENGINE = Memory`,
+		'the TABLE of a dictionary': `CREATE DICTIONARY ${database}.t (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB '${database}' TABLE '${inner}'))`,
+		'the QUERY of a dictionary': `CREATE DICTIONARY ${database}.t (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id FROM ${database}.\`${inner}\`'))`,
+	});
+
+	const compareUses = (use: string, targetInner: string, databases?: string[]): ObjectDiff | undefined => {
+		const withUse = (database: string, uuid: string, inner: string): SchemaSide => {
+			const schema: SchemaSide = withInnerTable(database, uuid);
+			const createCommand: string = usesOf(database, inner)[use];
+			const table: ChTable = makeTable(database, 't', { createCommand });
+
+			return { ...schema, databases: databases ?? schema.databases, tables: [...schema.tables, table] };
+		};
+		const target: string = databases ? 'prod' : 'dev';
+
+		return compare(withUse('prod', 'aaa', '.inner_id.aaa'), withUse(target, 'bbb', targetInner)).objects.find(
+			({ key }) => key.endsWith('t'),
+		);
+	};
+
+	test.each(Object.keys(usesOf('', '')))('have the same name in %s', (use) => {
+		expect(compareUses(use, '.inner_id.bbb')?.status).toBe('same');
+		expect(compareUses(use, '.inner_id.other')?.status).toBe('changed');
+	});
+
+	test.each(Object.keys(usesOf('', '')))('have the same name in %s when several databases are compared', (use) => {
+		expect(compareUses(use, '.inner_id.bbb', ['prod', 'shared'])?.status).toBe('same');
+	});
+
 	test.each(['.tmp.inner_id.ccc', '.tmp.inner.daily'])('a leftover %s of a refresh is left out', (name) => {
 		const target = withInnerTable('dev', 'bbb');
 		const diff = compare(withInnerTable('prod', 'aaa'), {

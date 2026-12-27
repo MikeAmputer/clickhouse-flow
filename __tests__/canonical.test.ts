@@ -470,13 +470,19 @@ describe('withoutDatabaseNames', () => {
 		expect(withoutDatabaseNames(sql, options('prod', { maskEnvironment: true, ignoreReplication: true }))).toBe(sql);
 	});
 
-	test('renames listed identifiers', () => {
+	test('renames listed identifiers and strings', () => {
 		expect(
 			withoutDatabaseNames(
 				'CREATE TABLE prod.`.inner_id.aaa` (x Date)',
 				options('prod', { objectNames: new Map([['.inner_id.aaa', '.inner.daily']]) }),
 			),
 		).toBe('CREATE TABLE `.inner.daily` (x Date)');
+		expect(
+			withoutDatabaseNames(
+				"ENGINE = Distributed('c', 'prod', '.inner_id.aaa')",
+				options('prod', { objectNames: new Map([['.inner_id.aaa', '.inner.daily']]) }),
+			),
+		).toBe("ENGINE = Distributed('c', '{db}', '.inner.daily')");
 	});
 });
 
