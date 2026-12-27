@@ -5,14 +5,14 @@ jest.mock('dom-to-svg', () => ({ elementToSVG: jest.fn() }));
 jest.mock('jspdf', () => jest.fn());
 jest.mock('svg2pdf.js', () => ({ svg2pdf: jest.fn() }));
 
-const canvas: string = `
+const canvas = `
 	<div class="react-flow">
 		<div class="react-flow__viewport"></div>
 		<div aria-live="assertive">Moved selected node up. New position, x: 45, y: -15</div>
 	</div>
 `;
 
-const graph: string = `
+const graph = `
 	<div class="react-flow">
 		<div class="react-flow__viewport"></div>
 		<div class="react-flow__node" data-id="a"></div>

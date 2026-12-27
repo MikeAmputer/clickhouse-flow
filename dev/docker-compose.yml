@@ -2,7 +2,7 @@ name: ch-flow-dev
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:26.11
+    image: clickhouse/clickhouse-server:26.12
     platform: linux/amd64
     container_name: clickhouse-ch-flow-dev
     restart: unless-stopped
@@ -15,7 +15,7 @@ services:
     volumes:
       - ./clickhouse/keeper.xml:/etc/clickhouse-server/config.d/keeper.xml:ro
     healthcheck:
-      test: ['CMD-SHELL', "clickhouse-client --query 'SELECT 1'"]
+      test: ['CMD', 'clickhouse-client', '--query', 'SELECT 1']
       interval: 5s
       timeout: 3s
       retries: 10

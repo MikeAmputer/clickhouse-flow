@@ -1,20 +1,22 @@
-import type { ChColumnDiffProps, ChColumnProps } from '@/app/components/ChColumn';
-import { parseEnumType, type EnumType } from '@/app/schema/ChEnum';
+import type { ColumnDiffProps, ColumnProps } from '@/app/components/ColumnRow';
+import { parseEnumType, type EnumType } from '@/app/schema/enumType';
 import {
 	formatType,
 	maxInlineTypeLength,
 	parseNestedType,
+	parseTupleType,
 	type NestedField,
 	type NestedType,
-} from '@/app/schema/ChNested';
+} from '@/app/schema/nestedType';
 
-type ColumnSource = Pick<ChColumnProps, 'name' | 'type' | 'defaultKind' | 'defaultExpression'>;
+type ColumnSource = Pick<ColumnProps, 'name' | 'type' | 'defaultKind' | 'defaultExpression'>;
 
-type ShortenedType = Pick<ChColumnProps, 'type' | 'definition' | 'fields'>;
+type ShortenedType = Pick<ColumnProps, 'type' | 'definition' | 'fields'>;
 
 const fieldOrderHint = 'order of fields changed';
+const maxInlineTupleFields = 2;
 
-export function toColumnProps(column: ColumnSource, position: number): ChColumnProps {
+export function toColumnProps(column: ColumnSource, position: number): ColumnProps {
 	const { name, type, defaultKind, defaultExpression } = column;
 	const enumType: EnumType | null = parseEnumType(type);
 
@@ -28,28 +30,37 @@ export function toColumnProps(column: ColumnSource, position: number): ChColumnP
 	};
 }
 
-export function toRetypedColumnProps(previousType: string, column: ColumnSource, position: number): ChColumnProps {
-	const props: ChColumnProps = toColumnProps(column, position);
+export function toRetypedColumnProps(previousType: string, column: ColumnSource, position: number): ColumnProps {
+	const props: ColumnProps = toColumnProps(column, position);
 	const previousNested: NestedType | null = parseNestedType(previousType);
 	const currentNested: NestedType | null = parseNestedType(column.type);
 
 	if (previousNested && currentNested) {
-		const fields: ChColumnProps[] = diffFields(previousNested.fields, currentNested.fields);
+		return { ...props, ...diffNested(previousNested, currentNested) };
+	}
 
+	const isShortChange: boolean = `${previousType} → ${column.type}`.length <= maxInlineTypeLength;
+	const previousTuple: NestedType | null = parseTupleType(previousType);
+	const currentTuple: NestedType | null = parseTupleType(column.type);
+
+	if (
+		previousTuple &&
+		currentTuple &&
+		(!isShortChange || [previousTuple, currentTuple].some(({ fields }) => fields.length > maxInlineTupleFields))
+	) {
 		return {
 			...props,
-			fields,
-			diff: toFieldsDiff(previousNested.label, currentNested.label, fields, fieldOrderHint),
+			type: currentTuple.label,
+			definition: formatType(column.type),
+			...diffNested(previousTuple, currentTuple),
 		};
 	}
 
 	const previousEnum: EnumType | null = parseEnumType(previousType);
 	const currentEnum: EnumType | null = parseEnumType(column.type);
 
-	const isShortChange: boolean = `${previousType} → ${column.type}`.length <= maxInlineTypeLength;
-
 	if (previousEnum && currentEnum && !isShortChange) {
-		const fields: ChColumnProps[] = diffEnumValues(toEnumFields(previousEnum), toEnumFields(currentEnum));
+		const fields: ColumnProps[] = diffEnumValues(toEnumFields(previousEnum), toEnumFields(currentEnum));
 
 		return {
 			...props,
@@ -71,8 +82,14 @@ export function toRetypedColumnProps(previousType: string, column: ColumnSource,
 	};
 }
 
+function diffNested(previous: NestedType, current: NestedType): Pick<ColumnProps, 'fields' | 'diff'> {
+	const fields: ColumnProps[] = diffFields(previous.fields, current.fields);
+
+	return { fields, diff: toFieldsDiff(previous.label, current.label, fields, fieldOrderHint) };
+}
+
 function shortenType(type: string): ShortenedType {
-	const nested: NestedType | null = parseNestedType(type);
+	const nested: NestedType | null = parseNestedType(type) ?? parseLongTuple(type);
 
 	if (nested) {
 		return { type: nested.label, definition: formatType(type), fields: nested.fields.map(toFieldProps) };
@@ -89,6 +106,12 @@ function shortenType(type: string): ShortenedType {
 		: { type };
 }
 
+function parseLongTuple(type: string): NestedType | null {
+	const tuple: NestedType | null = parseTupleType(type);
+
+	return tuple && (tuple.fields.length > maxInlineTupleFields || type.length > maxInlineTypeLength) ? tuple : null;
+}
+
 function toEnumFields(enumType: EnumType): NestedField[] {
 	return enumType.values.map(({ name, number }) => ({ name, type: number }));
 }
@@ -96,9 +119,9 @@ function toEnumFields(enumType: EnumType): NestedField[] {
 function toFieldsDiff(
 	previousLabel: string,
 	currentLabel: string,
-	fields: ChColumnProps[],
+	fields: ColumnProps[],
 	orderHint: string | null,
-): ChColumnDiffProps {
+): ColumnDiffProps {
 	const isRelabeled: boolean = previousLabel !== currentLabel;
 
 	return {
@@ -108,15 +131,15 @@ function toFieldsDiff(
 	};
 }
 
-function toFieldProps(field: NestedField, index: number): ChColumnProps {
+function toFieldProps(field: NestedField, index: number): ColumnProps {
 	return toColumnProps({ ...field, defaultKind: '', defaultExpression: '' }, index + 1);
 }
 
-function diffFields(previous: NestedField[], current: NestedField[]): ChColumnProps[] {
+function diffFields(previous: NestedField[], current: NestedField[]): ColumnProps[] {
 	const previousTypes: Map<string, string> = new Map(previous.map((field) => [field.name, field.type]));
 	const currentNames: Set<string> = new Set(current.map((field) => field.name));
 
-	const result: ChColumnProps[] = current.map((field, index): ChColumnProps => {
+	const result: ColumnProps[] = current.map((field, index): ColumnProps => {
 		const previousType: string | undefined = previousTypes.get(field.name);
 
 		if (previousType === undefined) {
@@ -141,7 +164,7 @@ function diffFields(previous: NestedField[], current: NestedField[]): ChColumnPr
 	return result.map((field, index) => ({ ...field, position: index + 1 }));
 }
 
-function diffEnumValues(previous: NestedField[], current: NestedField[]): ChColumnProps[] {
+function diffEnumValues(previous: NestedField[], current: NestedField[]): ColumnProps[] {
 	const previousNames: Set<string> = new Set(previous.map((value) => value.name));
 	const currentNames: Set<string> = new Set(current.map((value) => value.name));
 	const newNames: Map<string, string> = new Map(
@@ -168,7 +191,7 @@ function diffEnumValues(previous: NestedField[], current: NestedField[]): ChColu
 	);
 }
 
-export function withStatus(column: ChColumnProps, status: ChColumnDiffProps['status']): ChColumnProps {
+export function withStatus(column: ColumnProps, status: ColumnDiffProps['status']): ColumnProps {
 	return {
 		...column,
 		diff: { status, previousType: null, hint: null },

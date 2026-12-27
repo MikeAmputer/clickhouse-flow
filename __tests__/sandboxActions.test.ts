@@ -46,6 +46,7 @@ const makeObject = (name: string, engine: string, createCommand: string, asSelec
 });
 
 const session = {
+	innerTables: new Map<string, string>(),
 	open: jest.fn(),
 	close: jest.fn(),
 	read: jest.fn(),
@@ -57,7 +58,7 @@ const session = {
 	sweep: jest.fn(),
 };
 
-const enable = (enabled: boolean, allowRealData: boolean = true): void => {
+const enable = (enabled: boolean, allowRealData = true): void => {
 	jest.mocked(getConfig).mockReturnValue({
 		sandboxConfig: {
 			enabled,
@@ -75,7 +76,7 @@ const enable = (enabled: boolean, allowRealData: boolean = true): void => {
 };
 
 beforeEach(() => {
-	Object.values(session).forEach((mock) => mock.mockReset());
+	Object.values(session).forEach((member) => (member instanceof Map ? member.clear() : member.mockReset()));
 	session.sweep.mockResolvedValue(undefined);
 	jest.mocked(SandboxSession).mockImplementation(() => session as unknown as SandboxSession);
 	jest.mocked(createClient).mockReturnValue({ close: jest.fn() } as unknown as ClickHouseClient);
@@ -236,6 +237,22 @@ describe('failures', () => {
 		expect(await readSandboxTable(id, 'd.a', false)).toMatchObject({ ok: false, gone: true });
 		expect(await readSandboxTable(id, 'd.a', false)).toEqual({ ok: false, gone: false, error: 'Bad column' });
 		expect(session.close).toHaveBeenCalledTimes(2);
+	});
+
+	test('a right that is missing on an inner table of a copy is named for the sandbox database', async () => {
+		const message = 'Not enough privileges. Grant INSERT ON box.`.inner_id.tags.1`.';
+		const failure = 'Not enough privileges. Grant INSERT ON box.*.';
+
+		session.innerTables.set('.inner_id.tags.1', `chflow_sandbox_${id}_table_d::inner_id:tags:2`);
+		session.insert.mockRejectedValue(Object.assign(new Error(message), { code: '497', type: 'ACCESS_DENIED' }));
+		session.copyRows.mockRejectedValue(Object.assign(new Error(message), { code: '497', type: 'ACCESS_DENIED' }));
+		jest.mocked(executeQuery).mockResolvedValue([{ engine: 'MergeTree' }]);
+
+		expect(await insertSandboxRows(id, 'd.a', { rows: '[]' })).toMatchObject({ ok: false, error: failure });
+		expect(await copySandboxRows('shown', id, 'd.a', 1)).toEqual({
+			ok: true,
+			problems: [`d.a was not copied. ${failure}`],
+		});
 	});
 
 	test('nothing is done while the sandbox is off', async () => {

@@ -4,7 +4,7 @@ import { getConfig, getDatabaseConfigs, type DatabaseConfig, type SandboxConfig 
 import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { getColumns } from '@/app/db/columns';
 import { getTables } from '@/app/db/tables';
-import { ChModel } from '@/app/schema/ChModel';
+import { SchemaModel } from '@/app/schema/SchemaModel';
 import type { QualifiedName } from './rewrite';
 import { isSandboxId } from './names';
 import { planSandbox } from './plan';
@@ -55,7 +55,7 @@ export async function openSandbox(configName: string, table: string): Promise<Op
 			console.error('Failed to remove expired sandboxes:', error);
 		});
 
-		const model: ChModel = await loadModel(findDatabaseConfig(configName));
+		const model: SchemaModel = await loadModel(findDatabaseConfig(configName));
 		const selection: SandboxSelection = selectSandboxObjects(model);
 		const lineage: readonly string[] | undefined = selection.lineages.get(table);
 
@@ -215,7 +215,7 @@ async function copyRows(session: SandboxSession, id: string, request: CopyReques
 
 		console.error(`Failed to copy rows of "${table}" into the sandbox "${id}":`, error);
 
-		return [`${table} was not copied. ${describeSandboxError(error)}`];
+		return [`${table} was not copied. ${describeSandboxError(error, session.innerTables)}`];
 	}
 }
 
@@ -229,7 +229,7 @@ function findDatabaseConfig(configName: string): DatabaseConfig {
 	return databaseConfig;
 }
 
-async function loadModel(databaseConfig: DatabaseConfig): Promise<ChModel> {
+async function loadModel(databaseConfig: DatabaseConfig): Promise<SchemaModel> {
 	const client = createClient(databaseConfig.connectionSettings);
 
 	try {
@@ -238,7 +238,7 @@ async function loadModel(databaseConfig: DatabaseConfig): Promise<ChModel> {
 			getColumns(client, databaseConfig.targetDatabases),
 		]);
 
-		return new ChModel(tables, columns, true);
+		return new SchemaModel(tables, columns, true);
 	} finally {
 		await client.close();
 	}
@@ -254,8 +254,10 @@ async function runInSandbox<T>(
 		return { ok: false, error: 'The sandbox is not enabled.', gone: false };
 	}
 
+	let session: SandboxSession | undefined;
+
 	try {
-		const session = new SandboxSession(sandboxConfig);
+		session = new SandboxSession(sandboxConfig);
 
 		try {
 			return { ok: true, value: await run(session, sandboxConfig) };
@@ -269,7 +271,7 @@ async function runInSandbox<T>(
 			console.error(`Failed to ${description}:`, error);
 		}
 
-		return { ok: false, error: describeSandboxError(error), gone };
+		return { ok: false, error: describeSandboxError(error, session?.innerTables), gone };
 	}
 }
 

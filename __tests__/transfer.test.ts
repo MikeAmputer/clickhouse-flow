@@ -1,6 +1,6 @@
 import { composeTransferText, isTransferText, splitTransferText } from '../app/sandbox/transfer';
 
-const header: string = '["id","s"]\n["UInt64","String"]\n';
+const header = '["id","s"]\n["UInt64","String"]\n';
 
 describe('copied and pasted rows', () => {
 	test('are split into the header and rows, keeping every digit', () => {

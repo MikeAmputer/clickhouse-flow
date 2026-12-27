@@ -5,12 +5,12 @@ import { Alert } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import DifferenceOutlinedIcon from '@mui/icons-material/DifferenceOutlined';
 import SwapHorizIcon from '@mui/icons-material/SwapHoriz';
-import { ChTableNodeProps } from './components/ChTableNode';
+import { TableNodeProps } from './components/TableNode';
 import DatabaseSelector from './components/DatabaseSelector';
 import LoadingOverlay from './components/LoadingOverlay';
 import ToolbarButton from './components/ToolbarButton';
-import ChFlowProvider, { ChFlowProps } from './components/ChFlow';
-import { ChModel } from './schema/ChModel';
+import FlowCanvasProvider, { FlowCanvasProps } from './components/FlowCanvas';
+import { SchemaModel } from './schema/SchemaModel';
 import { suppressNativeContextMenu } from './utils/contextMenu';
 import { toTableProps } from './utils/tableProps';
 import { buildComparisonFlow, type ComparisonFlowResult } from './utils/comparison';
@@ -32,18 +32,16 @@ type CanvasSource = {
 	target: string | null;
 };
 
-type LoadResult = { ok: true; flowProps: ChFlowProps } | { ok: false; error: string };
+type LoadResult = { ok: true; flowProps: FlowCanvasProps } | { ok: false; error: string };
 
 const unexpectedError = 'An unexpected error occurred.';
 
 export default function Home() {
-	const [isPending, startTransition] = useTransition();
+	const [, startTransition] = useTransition();
 
-	const [flowProps, setFlowProps] = useState<ChFlowProps>({
+	const [flowProps, setFlowProps] = useState<FlowCanvasProps>({
 		tableNodes: [],
-		transitions: [],
-		joinTransitions: [],
-		distributedTransitions: [],
+		tableEdges: [],
 		appSettings: null,
 		dbConfigName: null,
 	});
@@ -81,9 +79,7 @@ export default function Home() {
 
 				setFlowProps({
 					tableNodes: [],
-					transitions: [],
-					joinTransitions: [],
-					distributedTransitions: [],
+					tableEdges: [],
 					appSettings: aps,
 					dbConfigName: null,
 				});
@@ -107,14 +103,14 @@ export default function Home() {
 		const dbInfo = result.info;
 		const presentationDatabase = dbInfo.presentationDatabase;
 		const { stylingConfig } = settings;
-		const model = new ChModel(
+		const model = new SchemaModel(
 			dbInfo.tables,
 			dbInfo.columns,
 			stylingConfig.joinEdgeStyle !== 'NONE',
 			stylingConfig.distributedEdgeStyle !== 'NONE',
 		);
 
-		const tableNodes = model.getTables<ChTableNodeProps>((entry) => ({
+		const tableNodes = model.getTables<TableNodeProps>((entry) => ({
 			table: toTableProps(entry, {
 				presentationName: presentationDatabase
 					? trimNamePrefix(entry.fullName, `${presentationDatabase}.`)
@@ -127,11 +123,9 @@ export default function Home() {
 			ok: true,
 			flowProps: {
 				tableNodes,
-				transitions: model.getTransitions(),
-				joinTransitions: model.getJoinTransitions(),
-				distributedTransitions: model.getDistributedTransitions(),
+				tableEdges: model.getEdges(),
 				sandboxSelection: settings.sandboxEnabled
-					? selectSandboxObjects(new ChModel(dbInfo.tables, dbInfo.columns, true))
+					? selectSandboxObjects(new SchemaModel(dbInfo.tables, dbInfo.columns, true))
 					: null,
 				appSettings: settings,
 				dbConfigName,
@@ -310,7 +304,7 @@ export default function Home() {
 						</Alert>
 					)}
 
-					<ChFlowProvider
+					<FlowCanvasProvider
 						key={currentDb}
 						{...flowProps}
 						summarySlot={summarySlot}
@@ -331,7 +325,7 @@ export default function Home() {
 	);
 }
 
-function findPresentationName(tableNodes: ChTableNodeProps[], fullName: string): string {
+function findPresentationName(tableNodes: TableNodeProps[], fullName: string): string {
 	return tableNodes.find((node) => node.table.fullName === fullName)?.table.presentationName ?? fullName;
 }
 

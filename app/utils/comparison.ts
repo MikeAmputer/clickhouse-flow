@@ -1,5 +1,5 @@
 import type { ComparisonSideInfo } from '@/app/actions';
-import { withoutDatabaseNames } from '@/app/schema/ChDdl';
+import { withoutDatabaseNames } from '@/app/schema/canonical';
 import {
 	compareSchemas,
 	type ColumnDiff,
@@ -9,30 +9,29 @@ import {
 	type ObjectDiff,
 	type SchemaDiffResult,
 	type SchemaSide,
-} from '@/app/schema/ChDiff';
-import type { TableEntry } from '@/app/schema/ChModel';
-import type { ChTableProps, ChTableDefinitions, ChTableDiffProps } from '@/app/components/ChTable';
-import type { ChColumnProps } from '@/app/components/ChColumn';
-import type { ChTableNodeProps } from '@/app/components/ChTableNode';
+} from '@/app/schema/diff';
+import type { TableEdge, TableEntry } from '@/app/schema/SchemaModel';
+import type { TableProps, TableDefinitions, TableDiffProps } from '@/app/components/TableCard';
+import type { ColumnProps } from '@/app/components/ColumnRow';
+import type { TableNodeProps } from '@/app/components/TableNode';
 import type { StylingConfig } from '@/app/config';
 import { toColumnProps, toRetypedColumnProps, withStatus } from './columnProps';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
 import { toTableProps } from './tableProps';
 
-type Transition = [source: string, target: string];
-
 export type EdgeStatus = EdgeDiff['status'];
+
+export type FlowEdge = TableEdge & {
+	status?: EdgeStatus;
+};
 
 export type ComparisonStatus = Exclude<ObjectDiff['status'], 'same'>;
 
 export type ComparisonSummary = Record<ComparisonStatus, number>;
 
 export type ComparisonFlow = {
-	tableNodes: ChTableNodeProps[];
-	transitions: Transition[];
-	joinTransitions: Transition[];
-	distributedTransitions: Transition[];
-	edgeStatuses: Map<string, EdgeStatus>;
+	tableNodes: TableNodeProps[];
+	tableEdges: FlowEdge[];
 	summary: ComparisonSummary;
 };
 
@@ -75,8 +74,6 @@ export function buildComparisonFlow(
 	}
 
 	const { objects, edges, normalization } = result.diff;
-	const toTransitions = (selected: EdgeDiff[]): Transition[] => selected.map((edge) => [edge.from, edge.to]);
-	const kindOf = (edge: EdgeDiff): EdgeDiff['base'] => edge.target ?? edge.base;
 
 	return {
 		ok: true,
@@ -84,10 +81,12 @@ export function buildComparisonFlow(
 			tableNodes: objects.map((object) => ({
 				table: toComparedTableProps(object, normalization, stylingConfig),
 			})),
-			transitions: toTransitions(edges),
-			joinTransitions: toTransitions(edges.filter((edge) => kindOf(edge) === 'join')),
-			distributedTransitions: toTransitions(edges.filter((edge) => kindOf(edge) === 'distributed')),
-			edgeStatuses: new Map(edges.map((edge) => [JSON.stringify([edge.from, edge.to]), edge.status])),
+			tableEdges: edges.map((edge) => ({
+				source: edge.from,
+				target: edge.to,
+				type: edge.status === 'removed' ? edge.base : edge.target,
+				status: edge.status,
+			})),
 			summary: summarize(objects),
 		},
 	};
@@ -113,9 +112,9 @@ function toComparedTableProps(
 	object: ObjectDiff,
 	normalization: SchemaDiff['normalization'],
 	stylingConfig: StylingConfig,
-): ChTableProps {
+): TableProps {
 	const entry: TableEntry = object.target ?? object.base;
-	const props: ChTableProps = toTableProps(entry, {
+	const props: TableProps = toTableProps(entry, {
 		presentationName: object.key,
 		stylingConfig,
 	});
@@ -130,14 +129,14 @@ function toComparedTableProps(
 	};
 }
 
-function toDefinitions(object: ObjectDiff, normalization: SchemaDiff['normalization']): ChTableDefinitions {
+function toDefinitions(object: ObjectDiff, normalization: SchemaDiff['normalization']): TableDefinitions {
 	return {
-		base: object.base && withoutDatabaseNames(object.base.table.createCommand, normalization.base),
-		target: object.target && withoutDatabaseNames(object.target.table.createCommand, normalization.target),
+		base: object.base && withoutDatabaseNames(object.base, normalization.base),
+		target: object.target && withoutDatabaseNames(object.target, normalization.target),
 	};
 }
 
-function toTableDiff(object: ObjectDiff, normalization: SchemaDiff['normalization']): ChTableDiffProps {
+function toTableDiff(object: ObjectDiff, normalization: SchemaDiff['normalization']): TableDiffProps {
 	switch (object.status) {
 		case 'changed':
 		case 'environment': {
@@ -179,8 +178,7 @@ function findChangedRows(base: TableEntry, target: TableEntry, changes: ObjectCh
 	});
 
 	if (changes.includes('engine')) {
-		const describe = (entry: TableEntry): string =>
-			getEngineRepresentation(entry.table.engine, entry.table.engineFull, 'FULL').label;
+		const describe = (entry: TableEntry): string => getEngineRepresentation(entry, 'FULL').label;
 
 		if (describe(base) !== describe(target)) {
 			result.ENGINE = describeChange(describe(base), describe(target));
@@ -190,15 +188,15 @@ function findChangedRows(base: TableEntry, target: TableEntry, changes: ObjectCh
 	return result;
 }
 
-function toComparedColumn(diff: ColumnDiff, index: number): ChColumnProps {
+function toComparedColumn(diff: ColumnDiff, index: number): ColumnProps {
 	const column = diff.target ?? diff.base;
-	const props: ChColumnProps = toColumnProps(column, index + 1);
+	const props: ColumnProps = toColumnProps(column, index + 1);
 
 	switch (diff.status) {
 		case 'same':
 			return props;
 		case 'changed': {
-			const changed: ChColumnProps = diff.changes.includes('type')
+			const changed: ColumnProps = diff.changes.includes('type')
 				? toRetypedColumnProps(diff.base.type, column, index + 1)
 				: props;
 

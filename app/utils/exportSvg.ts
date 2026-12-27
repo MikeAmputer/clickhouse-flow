@@ -40,7 +40,7 @@ const winAnsiCharacters = '\\x20-\\x7e\\xa0-\\xff€‚ƒ„…†‡ˆ‰Š‹�
 const unsupportedCharacterRegex = new RegExp(`[^\\s${winAnsiCharacters}]`);
 const runRegex = new RegExp(`[\\s${winAnsiCharacters}]+|[^\\s${winAnsiCharacters}]+`, 'g');
 
-const tableContainerSelector: string = '[aria-label="ch-table-container"], [aria-label="ch-stats-container"]';
+const tableContainerSelector = '[aria-label="ch-table-container"], [aria-label="ch-stats-container"]';
 
 export function roundTableCorners(svg: Element): void {
 	svg.querySelectorAll(tableContainerSelector).forEach((table: Element, index: number): void => {

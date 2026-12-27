@@ -1,6 +1,6 @@
-import type { ChTableProps } from '@/app/components/ChTable';
-import type { TableEntry } from '@/app/schema/ChModel';
-import { formatRefreshStrategy } from '@/app/schema/ChRefresh';
+import type { TableProps } from '@/app/components/TableCard';
+import type { TableEntry } from '@/app/schema/SchemaModel';
+import { formatRefreshStrategy } from '@/app/schema/refresh';
 import type { StylingConfig } from '@/app/config';
 import { toColumnProps } from './columnProps';
 import { getEngineRepresentation, stripOuterParentheses } from './engine';
@@ -10,9 +10,9 @@ export type TablePropsOptions = {
 	stylingConfig: StylingConfig;
 };
 
-export function toTableProps(entry: TableEntry, options: TablePropsOptions): ChTableProps {
+export function toTableProps(entry: TableEntry, options: TablePropsOptions): TableProps {
 	const table = entry.table;
-	const engine = getEngineRepresentation(table.engine, table.engineFull, options.stylingConfig.engineArgumentsStyle);
+	const engine = getEngineRepresentation(entry, options.stylingConfig.engineArgumentsStyle);
 
 	return {
 		fullName: entry.fullName,

@@ -3,7 +3,10 @@ import { Readable } from 'stream';
 import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
-import { quoteIdentifier, quoteTable, type QualifiedName } from './rewrite';
+import { readEngineSettings } from '@/app/schema/definition';
+import { fillInnerTablePattern, listInnerTablePatterns, listPossiblePatterns } from '@/app/schema/innerTables';
+import { quoteIdentifier, quoteString } from '@/app/schema/parser';
+import { quoteTable, type QualifiedName } from './rewrite';
 import { composeTransferText, splitTransferText, transferFormat, type TransferLines } from './transfer';
 import { parseCellValue } from './cellValues';
 import { parseType, type ParsedType } from './columnTypes';
@@ -22,12 +25,13 @@ import {
 } from './names';
 import {
 	findLoopingViews,
-	shardNumberColumn,
 	type SandboxPlan,
 	type SandboxStep,
 	type SandboxTarget,
 	type TriggerLink,
+	type WriteLink,
 } from './plan';
+import { shardNumberColumn } from './virtualColumns';
 
 export type SandboxObject = {
 	name: string;
@@ -83,11 +87,18 @@ export class SandboxGoneError extends Error {
 
 type ClickHouseSettings = NonNullable<Parameters<ClickHouseClient['command']>[0]['clickhouse_settings']>;
 
-type StoredObject = SandboxName & {
+type StoredTable = {
 	table: string;
+	uuid: string;
 	engine: string;
 	engineFull: string;
+	comment: string;
 };
+
+type StoredObject = SandboxName &
+	StoredTable & {
+		createdBy: string | null;
+	};
 
 type StoredColumn = {
 	name: string;
@@ -101,6 +112,8 @@ type ServerFacts = {
 	rowIdSettings: number | string;
 	projectionModeSettings: number | string;
 	reservedNameSettings: number | string;
+	timeSeriesSetting: string;
+	timeSeriesSettings: number | string;
 };
 
 type DictionaryRow = {
@@ -130,6 +143,8 @@ const unreadableHints: ReadonlyMap<string, string> = new Map([
 	['Set', 'ClickHouse cannot read rows back from a Set table.'],
 ]);
 
+const innerTablePrefix = '.inner';
+
 const parameterizedHint = 'This view needs parameters, so its rows cannot be shown.';
 
 const createSettings: ClickHouseSettings = { flatten_nested: 0 };
@@ -150,6 +165,7 @@ const copyTextSettings: ClickHouseSettings = {
 };
 
 export class SandboxSession {
+	public readonly innerTables: Map<string, string> = new Map();
 	private readonly client: ClickHouseClient;
 
 	constructor(private readonly config: SandboxConfig) {
@@ -186,6 +202,8 @@ export class SandboxSession {
 			replaceLogTables,
 			replaceMemoryTables,
 			reservesTableNameColumns: Number(facts.reservedNameSettings) === 1,
+			allowsTimeSeries: Number(facts.timeSeriesSettings) > 0,
+			timeSeriesSetting: facts.timeSeriesSetting || null,
 		});
 
 		try {
@@ -213,9 +231,10 @@ export class SandboxSession {
 		const hint: string | null = columns.length === 0 ? parameterizedHint : (unreadableHints.get(object.engine) ?? null);
 		const canMerge: boolean = mergingEngineRegex.test(object.engine);
 		const isMerged: boolean = merged && canMerge;
-		const isOrdered: boolean = !isMerged && /\benable_block_number_column = 1\b/.test(object.engineFull);
+		const isOrdered: boolean =
+			!isMerged && readEngineSettings(object.engineFull).get('enable_block_number_column') === '1';
 
-		const rowId: string = "concat(_partition_id, '/', toString(_block_number), '/', toString(_block_offset))";
+		const rowId = "concat(_partition_id, '/', toString(_block_number), '/', toString(_block_offset))";
 		const expressions: string[] = [...columns.map(composeDisplayExpression), ...(isOrdered ? [rowId] : [])];
 		const suffix: string = isOrdered ? ' ORDER BY _block_number, _block_offset' : '';
 
@@ -281,9 +300,12 @@ export class SandboxSession {
 
 	public async copyText(id: string, original: string, rowIds: readonly string[] | null): Promise<string> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table', 'view', 'dictionary']);
-		const columns: string = await this.listTransferredColumns(object.table);
+		const columns: string = await this.listTransferredColumns(
+			object.table,
+			object.engine === 'TimeSeries' ? composeDeclaredColumn : undefined,
+		);
 		const filter: string = rowIds ? ` WHERE ${composeRowCondition(rowIds)} ORDER BY _block_number, _block_offset` : '';
-		const query: string = `SELECT ${columns} FROM ${this.ownTable(id, object.table)}${filter} LIMIT ${this.config.maxRows}`;
+		const query = `SELECT ${columns} FROM ${this.ownTable(id, object.table)}${filter} LIMIT ${this.config.maxRows}`;
 		const result = await this.client.query({
 			query,
 			format: transferFormat,
@@ -362,7 +384,7 @@ export class SandboxSession {
 			}
 
 			console.warn(
-				`Deleting rows of "${original}" in the sandbox ${id} with ALTER TABLE, because DELETE FROM failed: ${describeSandboxError(error)}`,
+				`Deleting rows of "${original}" in the sandbox ${id} with ALTER TABLE, because DELETE FROM failed: ${describeSandboxError(error, this.innerTables)}`,
 			);
 
 			await this.run(id, object.table, (name) => `ALTER TABLE ${name} DELETE WHERE ${condition}`, {
@@ -396,7 +418,9 @@ export class SandboxSession {
 	}
 
 	public async drop(id: string): Promise<void> {
-		const objects: StoredObject[] = await this.listObjects(sandboxNamePrefix(id));
+		const objects: StoredObject[] = (await this.listObjects(sandboxNamePrefix(id))).filter(
+			({ createdBy }) => createdBy === null,
+		);
 
 		const dropAll = async (type: string, kinds: readonly SandboxKind[]): Promise<void> => {
 			await Promise.all(
@@ -427,10 +451,13 @@ export class SandboxSession {
 		);
 	}
 
-	private async listTransferredColumns(table: string): Promise<string> {
+	private async listTransferredColumns(
+		table: string,
+		compose: (column: StoredColumn) => string = ({ name }) => quoteIdentifier(name),
+	): Promise<string> {
 		const columns: string[] = (await this.loadColumns(table))
 			.filter(({ type, defaultKind }) => !computedKinds.has(defaultKind) && !type.startsWith('AggregateFunction('))
-			.map((column) => quoteIdentifier(column.name));
+			.map(compose);
 
 		if (columns.length === 0) {
 			throw new Error('The table has no columns whose values can be copied or pasted.');
@@ -457,7 +484,7 @@ export class SandboxSession {
 					throw error;
 				}
 
-				return describeSandboxError(error);
+				return describeSandboxError(error, this.innerTables);
 			},
 		);
 
@@ -475,23 +502,34 @@ export class SandboxSession {
 
 	private async createObjects(id: string, plan: SandboxPlan): Promise<SandboxObject[]> {
 		const { steps, problems, notes } = plan;
+		const planned: Set<string> = new Set(steps.map((step) => step.name));
 		const failures: Map<string, string> = new Map();
+		const innerNames: Map<string, string> = new Map();
 
 		for (const step of steps) {
-			const missing: string | undefined = step.requires.find((name) => failures.has(name));
+			const missing: string | undefined = step.requires.find((name) => failures.has(name) || !planned.has(name));
 
 			try {
 				if (missing !== undefined) {
 					throw new Error(`It needs ${originalOf(missing)}, which was not created.`);
 				}
 
-				await this.run(id, step.name, () => step.statement, createSettings);
+				if (step.statement === null) {
+					innerNames.set(
+						step.name,
+						findObject(await this.listObjects(sandboxNamePrefix(id)), step.object, ['table']).table,
+					);
+				} else {
+					const statement: string = replaceQuotedNames(step.statement, innerNames);
+
+					await this.run(id, step.name, () => statement, createSettings);
+				}
 			} catch (error) {
-				failures.set(step.name, describeSandboxError(error));
+				failures.set(step.name, describeSandboxError(error, this.innerTables));
 			}
 		}
 
-		const looping: Set<string> = new Set(await this.findLoops(id, steps, failures));
+		const looping: Set<string> = new Set(await this.findLoops(id, steps, failures, innerNames));
 
 		for (const step of steps.filter(({ name }) => looping.has(name))) {
 			await this.run(id, step.name, (name) => `DROP VIEW ${name}`);
@@ -526,12 +564,13 @@ export class SandboxSession {
 		id: string,
 		steps: readonly SandboxStep[],
 		failures: ReadonlyMap<string, string>,
+		innerNames: ReadonlyMap<string, string>,
 	): Promise<string[]> {
 		const { database } = this.config;
 		const prefix: string = sandboxNamePrefix(id);
 		const triggers: TriggerRow[] = await this.query<TriggerRow>(triggersSql, { database, prefix });
 		const outside: TriggerRow | undefined = triggers.find(
-			(trigger) => trigger.database !== database || !trigger.name.startsWith(prefix),
+			(trigger) => trigger.database !== database || !this.isOwnTable(id, trigger.name),
 		);
 
 		if (outside) {
@@ -541,13 +580,15 @@ export class SandboxSession {
 		}
 
 		const links: TriggerLink[] = triggers.flatMap(({ name, views }) => views.map((view): TriggerLink => [name, view]));
-		const targets: Map<string, string> = new Map(
-			steps
-				.filter((step) => step.writesTo !== undefined && !failures.has(step.name))
-				.map((step): [string, string] => [step.name, step.writesTo as string]),
-		);
+		const nameOf = (name: string): string => innerNames.get(name) ?? name;
+		const writes: WriteLink[] = steps
+			.filter((step) => !failures.has(step.name))
+			.flatMap(({ name, writesTo, createdBy }): WriteLink[] => [
+				...(writesTo === undefined ? [] : [[name, nameOf(writesTo)] as WriteLink]),
+				...(createdBy === undefined ? [] : [[createdBy, nameOf(name)] as WriteLink]),
+			]);
 
-		return findLoopingViews(links, targets);
+		return findLoopingViews(links, writes);
 	}
 
 	private async use(id: string): Promise<StoredObject[]> {
@@ -579,7 +620,9 @@ export class SandboxSession {
 		const failures: string[] = [];
 		const report = (subject: string, error: unknown): void => {
 			console.error(`Failed to reload ${subject} in the sandbox ${id}:`, error);
-			failures.push(`Could not reload ${subject}, so it may not have the latest rows. ${describeSandboxError(error)}`);
+			failures.push(
+				`Could not reload ${subject}, so it may not have the latest rows. ${describeSandboxError(error, this.innerTables)}`,
+			);
 		};
 
 		try {
@@ -601,15 +644,46 @@ export class SandboxSession {
 	}
 
 	private async listObjects(prefix: string): Promise<StoredObject[]> {
-		const rows = await this.query<Pick<StoredObject, 'table' | 'engine' | 'engineFull'>>(objectsSql, {
-			database: this.config.database,
-			prefix,
-		});
-
-		return rows.flatMap((row) => {
+		const objects: StoredObject[] = (await this.listTables(prefix)).flatMap((row) => {
 			const parsed: SandboxName | null = parseSandboxName(row.table);
 
-			return parsed ? [{ ...parsed, ...row }] : [];
+			return parsed ? [{ ...parsed, ...row, createdBy: null }] : [];
+		});
+		const owners: StoredObject[] = objects.filter(({ engine }) => engine === 'TimeSeries');
+
+		return owners.length > 0
+			? [...objects, ...this.findInnerTables(owners, await this.listTables(innerTablePrefix))]
+			: objects;
+	}
+
+	private async listTables(prefix: string): Promise<StoredTable[]> {
+		return this.query<StoredTable>(objectsSql, { database: this.config.database, prefix });
+	}
+
+	private findInnerTables(owners: readonly StoredObject[], tables: readonly StoredTable[]): StoredObject[] {
+		const ownersByPattern: Map<string, StoredObject> = new Map(
+			owners.flatMap((owner) =>
+				listInnerTablePatterns({
+					table: { name: owner.table, uuid: owner.uuid, engine: owner.engine },
+					definition: { statement: null },
+				}).map((pattern): [string, StoredObject] => [pattern, owner]),
+			),
+		);
+
+		return tables.flatMap((table) => {
+			const owner: StoredObject | undefined = listPossiblePatterns(table.table)
+				.map((pattern) => ownersByPattern.get(pattern))
+				.find((found) => found !== undefined);
+
+			if (!owner) {
+				return [];
+			}
+
+			const original: string = fillInnerTablePattern(owner.comment, table.table);
+
+			this.innerTables.set(table.table, composeSandboxName(owner.id, 'table', original));
+
+			return [{ ...table, id: owner.id, kind: 'table', original, createdBy: owner.original }];
 		});
 	}
 
@@ -644,8 +718,14 @@ export class SandboxSession {
 		return { ...settings, ...this.config.clickhouseSettings };
 	}
 
+	private isOwnTable(id: string, table: string): boolean {
+		const name: string = this.innerTables.get(table) ?? table;
+
+		return isSandboxId(id) && name.startsWith(sandboxNamePrefix(id));
+	}
+
 	private ownTable(id: string, table: string): string {
-		if (!isSandboxId(id) || !table.startsWith(sandboxNamePrefix(id))) {
+		if (!this.isOwnTable(id, table)) {
 			throw new Error(`"${table}" does not belong to the sandbox.`);
 		}
 
@@ -661,7 +741,7 @@ function isUnknownIdentifier(error: unknown): boolean {
 	return error instanceof Error && 'type' in error && error.type === 'UNKNOWN_IDENTIFIER';
 }
 
-export function describeSandboxError(error: unknown): string {
+export function describeSandboxError(error: unknown, innerTables: ReadonlyMap<string, string> = new Map()): string {
 	const { code, message, type } = (error ?? {}) as { code?: unknown; message?: unknown; type?: unknown };
 	const isConnectionError: boolean = code !== undefined && type === undefined;
 	const isLoginError: boolean = type === 'AUTHENTICATION_FAILED';
@@ -670,7 +750,8 @@ export function describeSandboxError(error: unknown): string {
 		return describeDatabaseError(error);
 	}
 
-	const text: string = restoreOriginalNames(type === 'ACCESS_DENIED' ? widenGrantTargets(message) : message);
+	const named: string = replaceQuotedNames(message, innerTables);
+	const text: string = restoreOriginalNames(type === 'ACCESS_DENIED' ? widenGrantTargets(named) : named);
 	const view: string | undefined = text.match(/while pushing to view (\S+?)(?:[:.,]?\s|$)/)?.[1];
 	const reason: string = text
 		.replace(/:? while (?:executing|pushing to view|converting source column)\b[\s\S]*$/i, '')
@@ -680,6 +761,14 @@ export function describeSandboxError(error: unknown): string {
 		.trim();
 
 	return view ? `${view} failed: ${reason}` : reason;
+}
+
+function replaceQuotedNames(source: string, names: ReadonlyMap<string, string>): string {
+	return Array.from(names).reduce(
+		(text: string, [name, replacement]) =>
+			["'", '`'].reduce((edited, quote) => edited.replaceAll(name + quote, () => replacement + quote), text),
+		source,
+	);
 }
 
 function originalOf(table: string): string {
@@ -798,6 +887,12 @@ function escapeText(value: string): string {
 	return value.replace(/[\\\t\n\r]/g, (character) => escapes[character]);
 }
 
+function composeDeclaredColumn({ name, type }: StoredColumn): string {
+	const column: string = quoteIdentifier(name);
+
+	return `CAST(${column}, ${quoteString(type)}) AS ${column}`;
+}
+
 function composeDisplayExpression({ name, type, defaultKind }: StoredColumn): string {
 	if (defaultKind === 'EPHEMERAL') {
 		return 'NULL';
@@ -820,7 +915,7 @@ function toSandboxColumn({ name, type, defaultKind }: StoredColumn, isStored: bo
 	};
 }
 
-const serverFactsSql: string = `
+const serverFactsSql = `
 select
     toUnixTimestamp(now()) as now,
     (select count() from system.databases where name = {database: String}) as databases,
@@ -838,10 +933,20 @@ select
         select count()
         from system.settings
         where name = 'allow_reserved_column_names' and value = '0'
-    ) as reservedNameSettings
+    ) as reservedNameSettings,
+    (
+        select max(name)
+        from system.settings
+        where name in ('enable_time_series_table', 'allow_experimental_time_series_table')
+    ) as timeSeriesSetting,
+    (
+        select count()
+        from system.settings
+        where name in ('enable_time_series_table', 'allow_experimental_time_series_table') and value = '1'
+    ) as timeSeriesSettings
 `;
 
-const dictionariesSql: string = `
+const dictionariesSql = `
 select
     name,
     loading_dependencies_table as dependencies
@@ -849,16 +954,18 @@ from system.tables
 where database = {database: String} and startsWith(name, {prefix: String})
 `;
 
-const objectsSql: string = `
+const objectsSql = `
 select
     name as table,
+    toString(uuid) as uuid,
     engine,
-    engine_full as engineFull
+    engine_full as engineFull,
+    comment
 from system.tables
 where database = {database: String} and startsWith(name, {prefix: String})
 `;
 
-const columnsSql: string = `
+const columnsSql = `
 select
     name,
     type,
@@ -868,7 +975,7 @@ where database = {database: String} and table = {table: String}
 order by position
 `;
 
-const triggersSql: string = `
+const triggersSql = `
 select
     database,
     name,

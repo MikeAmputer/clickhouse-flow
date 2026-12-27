@@ -1,5 +1,6 @@
-import type { ChColumnProps } from '@/app/components/ChColumn';
-import type { ChTableProps } from '@/app/components/ChTable';
+import type { ColumnProps } from '@/app/components/ColumnRow';
+import type { TableProps } from '@/app/components/TableCard';
+import type { Link } from './layerOrder';
 
 export type SearchMatches = {
 	tables: Set<string>;
@@ -15,7 +16,7 @@ export function normalizeQuery(query: string): string {
 	return query.trim().toLowerCase();
 }
 
-export function columnMatches(column: ChColumnProps, needle: string): boolean {
+export function columnMatches(column: ColumnProps, needle: string): boolean {
 	return (
 		column.name.toLowerCase().includes(needle) ||
 		enumValueMatches(column, needle) ||
@@ -23,11 +24,11 @@ export function columnMatches(column: ChColumnProps, needle: string): boolean {
 	);
 }
 
-export function enumValueMatches(column: ChColumnProps, needle: string): boolean {
+export function enumValueMatches(column: ColumnProps, needle: string): boolean {
 	return column.enumValues?.some((value) => value.toLowerCase().includes(needle)) ?? false;
 }
 
-export function findMatches(tables: ChTableProps[], query: string): SearchMatches | null {
+export function findMatches(tables: TableProps[], query: string): SearchMatches | null {
 	const needle: string = normalizeQuery(query);
 
 	if (needle === '') {
@@ -60,31 +61,28 @@ export function findMatches(tables: ChTableProps[], query: string): SearchMatche
 	return result;
 }
 
-export type Transition = [source: string, target: string];
-
 type Lineage = {
 	members: string[];
 	top: number;
 	left: number;
 };
 
-export function sortByLineage(
-	ids: Iterable<string>,
-	positions: Map<string, NodePosition>,
-	transitions: Transition[],
-): string[] {
+export function sortByLineage(ids: Iterable<string>, positions: Map<string, NodePosition>, links: Link[]): string[] {
 	const wanted: Set<string> = new Set(ids);
 
-	return traverseLineages(positions, transitions).filter((id) => wanted.has(id));
+	return traverseLineages(positions, links).filter((id) => wanted.has(id));
 }
 
-function traverseLineages(positions: Map<string, NodePosition>, transitions: Transition[]): string[] {
-	const links = transitions.filter(
-		([source, target]) => source !== target && positions.has(source) && positions.has(target),
+function traverseLineages(positions: Map<string, NodePosition>, allLinks: Link[]): string[] {
+	const links = allLinks.filter(
+		({ source, target }) => source !== target && positions.has(source) && positions.has(target),
 	);
 	const downstream = groupTargets(links);
-	const neighbours = groupTargets([...links, ...links.map(([source, target]): Transition => [target, source])]);
-	const hasUpstream: Set<string> = new Set(links.map(([, target]) => target));
+	const neighbours = groupTargets([
+		...links,
+		...links.map(({ source, target }): Link => ({ source: target, target: source })),
+	]);
+	const hasUpstream: Set<string> = new Set(links.map(({ target }) => target));
 
 	const byRow = (a: string, b: string): number => {
 		const first = positions.get(a) as NodePosition;
@@ -116,10 +114,10 @@ function traverseLineages(positions: Map<string, NodePosition>, transitions: Tra
 	return order;
 }
 
-function groupTargets(transitions: Transition[]): Map<string, string[]> {
+function groupTargets(links: Link[]): Map<string, string[]> {
 	const result: Map<string, string[]> = new Map();
 
-	transitions.forEach(([source, target]) => {
+	links.forEach(({ source, target }) => {
 		result.set(source, [...(result.get(source) ?? []), target]);
 	});
 

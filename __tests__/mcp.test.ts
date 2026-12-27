@@ -16,7 +16,7 @@ import { createClient } from '../app/db';
 import { getTables, type ChTable } from '../app/db/tables';
 import { getColumns, type ChColumn } from '../app/db/columns';
 import { loadRemoteClusters } from '../app/db/clusters';
-import { loadAllTableStats, loadErrorName, loadServerTime, loadTableStats, type ChTableStats } from '../app/db/stats';
+import { loadAllTableStats, loadErrorName, loadServerTime, loadTableStats, type TableStats } from '../app/db/stats';
 import { describeRefreshError } from '../app/mcp/stats';
 
 jest.mock('sql-formatter', () => ({ format: jest.fn(jest.requireActual('sql-formatter').format) }));
@@ -239,7 +239,13 @@ describe('tools', () => {
 					{
 						table: 'flow.events',
 						engine: 'MergeTree',
-						lines: [{ line: 1, text: 'CREATE TABLE flow.events (user_agent String) ENGINE = MergeTree' }],
+						lines: [
+							{
+								line: 1,
+								text: 'CREATE TABLE flow.events (user_agent String) ENGINE = MergeTree',
+								columns: ['user_agent'],
+							},
+						],
 					},
 				],
 			});
@@ -266,7 +272,7 @@ describe('tools', () => {
 		});
 
 		test('finds text whose spacing changes when a definition is formatted', async () => {
-			const dictionary: string = 'CREATE DICTIONARY flow.dict (id UInt64) PRIMARY KEY id LAYOUT(HASHED()) LIFETIME(0)';
+			const dictionary = 'CREATE DICTIONARY flow.dict (id UInt64) PRIMARY KEY id LAYOUT(HASHED()) LIFETIME(0)';
 			jest.mocked(getTables).mockResolvedValue([...tables, makeTable('dict', 'Dictionary', dictionary)]);
 
 			expect(await find('LIFETIME (0)')).toMatchObject({
@@ -330,6 +336,28 @@ describe('tools', () => {
 			expect(
 				await callJson('get_lineage', { connection: 'flow', table: 'orphan_mv', direction: 'upstream' }),
 			).toMatchObject({ upstream: { unresolvedReferences: [{ referencedBy, ...accounts }] } });
+		});
+	});
+
+	describe('a definition with unknown syntax', () => {
+		beforeEach(() => {
+			const statement = 'CREATE VIEW flow.odd FANCY CLAUSE AS SELECT id FROM flow.daily';
+
+			jest.mocked(getTables).mockResolvedValue([...tables, makeTable('odd', 'View', statement)]);
+		});
+
+		test('is reported by get_table, with the references that could be read', async () => {
+			expect(await callJson('get_table', { connection: 'flow', table: 'odd' })).toMatchObject({
+				partlyRead: true,
+				readsFrom: [{ table: 'flow.daily', type: 'data' }],
+			});
+			expect(await callJson('get_table', { connection: 'flow', table: 'report' })).not.toHaveProperty('partlyRead');
+		});
+
+		test('is reported by get_lineage', async () => {
+			expect(
+				await callJson('get_lineage', { connection: 'flow', table: 'daily', direction: 'downstream' }),
+			).toMatchObject({ downstream: { partlyRead: ['flow.odd'] } });
 		});
 	});
 
@@ -922,6 +950,60 @@ describe('Nested and Enum columns', () => {
 		});
 	});
 
+	describe('fields of a Tuple', () => {
+		const types: Record<string, string> = {
+			size: 'Tuple(width UInt16, height UInt16)',
+			history: "Map(String, Array(Tuple(at DateTime, reason Enum8('lost' = 1, 'late' = 2))))",
+			pair: "Tuple(String, Nullable(Enum8('cheap' = 1)))",
+			either: 'Variant(String, Tuple(code UInt8))',
+		};
+
+		beforeEach(() => {
+			const columns: string = Object.entries(types)
+				.map(([name, type]) => `\`${name}\` ${type}`)
+				.join(', ');
+
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					makeTable('parcels', 'MergeTree', `CREATE TABLE flow.parcels (${columns}) ENGINE = MergeTree`),
+					makeTable('labels', 'View', 'CREATE VIEW flow.labels AS SELECT p.pair.2 FROM flow.parcels AS p'),
+				]);
+			jest
+				.mocked(getColumns)
+				.mockResolvedValue(Object.entries(types).map(([name, type]) => ({ ...makeColumn('parcels', name), type })));
+		});
+
+		test.each([
+			['WIDTH', 'size.width UInt16'],
+			['parcels.size.width', 'size.width UInt16'],
+			['history.at', 'history.at DateTime'],
+			['reason late', 'history.reason has late'],
+			['cheap', 'pair.2 has cheap'],
+			['pair.1', 'pair.1 String'],
+			['code', 'either.code UInt8'],
+			['size', 'size Tuple(width UInt16, height UInt16)'],
+		])('search finds %s', async (query, expected) => {
+			expect(await search(query)).toEqual({ 'flow.parcels': [expected] });
+		});
+
+		test('find_usages looks for a field without its path, and names it in a line', async () => {
+			expect(await find('parcels.size.width')).toMatchObject({
+				searchedFor: 'width',
+				note: expect.stringContaining('Tuple column'),
+				matches: [{ table: 'flow.parcels', lines: [{ columns: ['size.width'] }] }],
+			});
+		});
+
+		test('find_usages keeps the column of a field without a name', async () => {
+			expect(await find('flow.parcels.pair.2')).toMatchObject({
+				searchedFor: 'pair.2',
+				total: 1,
+				matches: [{ table: 'flow.labels' }],
+			});
+		});
+	});
+
 	test('find_usages names the column or the Nested field of a line', async () => {
 		const lines = async (identifier: string): Promise<(string[] | undefined)[]> => {
 			const { matches } = (await find(identifier)) as { matches: { lines: { columns?: string[] }[] }[] };
@@ -965,7 +1047,7 @@ describe('Nested and Enum columns', () => {
 		async (identifier) => {
 			expect(await find(identifier)).toMatchObject({
 				searchedFor: 'id',
-				note: expect.stringContaining('Nested column'),
+				note: expect.stringContaining('Nested or Tuple column'),
 				matches: expect.arrayContaining([
 					expect.objectContaining({ table: 'flow.flattened' }),
 					expect.objectContaining({ table: 'flow.whole' }),
@@ -1084,6 +1166,45 @@ describe('find_usages with a qualified name', () => {
 	});
 });
 
+describe('createdBy', () => {
+	const inner = 'flow..inner_id.samples.metrics';
+	const created = expect.objectContaining({ table: inner, createdBy: 'flow.metrics' });
+
+	beforeEach(() => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('metrics', 'TimeSeries', 'CREATE TABLE flow.metrics (tags String) ENGINE = TimeSeries'),
+				makeTable('.inner_id.samples.metrics', 'MergeTree', `CREATE TABLE ${inner} (value String) ENGINE = MergeTree`),
+			]);
+		jest.mocked(getColumns).mockResolvedValue([makeColumn('.inner_id.samples.metrics', 'value')]);
+		jest.mocked(loadTableStats).mockResolvedValue({
+			rows: 1,
+			bytesOnDisk: 1,
+			uncompressedBytes: null,
+			activeParts: null,
+			partitions: null,
+			lastModified: null,
+			refresh: null,
+		});
+	});
+
+	test.each([
+		['list_tables', {}, { tables: expect.arrayContaining([created]) }],
+		['search', { query: 'value' }, { matches: [created] }],
+		['find_usages', { identifier: 'value' }, { matches: [created] }],
+		['get_table', { table: inner }, created],
+		['get_table_stats', { table: inner }, created],
+		['get_lineage', { table: 'flow.metrics' }, { downstream: { tables: [created] } }],
+	])('%s names the owner of an inner table', async (tool, args, expected) => {
+		expect(await callJson(tool, { connection: 'flow', ...args })).toMatchObject(expected);
+	});
+
+	test('other tables have none', async () => {
+		expect(await callJson('get_table', { connection: 'flow', table: 'metrics' })).not.toHaveProperty('createdBy');
+	});
+});
+
 describe('list_tables', () => {
 	test('lists every object with its engine, sorted by name', async () => {
 		expect(await callJson('list_tables', { connection: 'flow' })).toEqual({
@@ -1098,26 +1219,18 @@ describe('list_tables', () => {
 		});
 	});
 
-	test.each(['.inner.daily_mv', '.inner_id.0b3c', '.tmp.inner.daily_mv', '.tmp.inner_id.0b3c'])(
-		'leaves out the internal table %s, also from the total',
-		async (name) => {
-			jest.mocked(getTables).mockResolvedValue([...tables, makeTable(name, 'MergeTree', '')]);
+	test('leaves out the table of a running refresh, and lists a table with the name of an inner one', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('.tmp.inner_id.totals_mv', 'MergeTree', ''),
+				makeTable('.inner_id.0b3c', 'MergeTree', ''),
+			]);
 
-			expect(await callJson('list_tables', { connection: 'flow', engine: 'MergeTree' })).toEqual({
-				total: 3,
-				tables: [
-					{ table: 'flow.daily', engine: 'MergeTree' },
-					{ table: 'flow.events', engine: 'MergeTree' },
-					{ table: 'flow.users', engine: 'MergeTree' },
-				],
-			});
-		},
-	);
-
-	test('keeps a table that merely has "inner" in its name', async () => {
-		jest.mocked(getTables).mockResolvedValue([makeTable('inner_events', 'MergeTree', '')]);
-
-		expect(await callJson('list_tables', { connection: 'flow' })).toMatchObject({ total: 1 });
+		expect(await callJson('list_tables', { connection: 'flow' })).toEqual({
+			total: 1,
+			tables: [{ table: 'flow..inner_id.0b3c', engine: 'MergeTree' }],
+		});
 	});
 
 	test('filters by part of the engine name, ignoring case', async () => {
@@ -1142,7 +1255,7 @@ describe('list_tables', () => {
 });
 
 describe('list_tables with stats', () => {
-	const size = (rows: number | null, bytesOnDisk: number | null): ChTableStats => ({
+	const size = (rows: number | null, bytesOnDisk: number | null): TableStats => ({
 		rows,
 		bytesOnDisk,
 		uncompressedBytes: null,
@@ -1216,9 +1329,16 @@ describe('list_tables with stats', () => {
 
 	test('adds rows and size where there are any', async () => {
 		expect(await list({ stats: true, engine: 'MergeTree' })).toEqual({
-			total: 3,
+			total: 4,
 			serverTime: '2026-01-02 03:30:00',
 			tables: [
+				{
+					table: 'flow..inner_id.totals_mv',
+					engine: 'SummingMergeTree',
+					createdBy: 'flow.totals_mv',
+					rows: 5000,
+					bytesOnDisk: 600,
+				},
 				{ table: 'flow.daily', engine: 'MergeTree', rows: 100, bytesOnDisk: 300 },
 				{ table: 'flow.events', engine: 'MergeTree', rows: 1000, bytesOnDisk: 50 },
 				{ table: 'flow.users', engine: 'MergeTree', rows: 10, bytesOnDisk: 900 },
@@ -1226,17 +1346,21 @@ describe('list_tables with stats', () => {
 		});
 	});
 
-	test('counts the hidden inner table as the size of its view, and only names a visible target', async () => {
-		expect(await list({ stats: true, engine: 'MaterializedView' })).toMatchObject({
-			tables: [
-				{ table: 'flow.daily_mv', storedIn: 'flow.daily' },
-				{ table: 'flow.totals_mv', storedIn: 'flow..inner_id.totals_mv', rows: 5000, bytesOnDisk: 600 },
-			],
+	test('shows the size of an inner table once, on the table itself', async () => {
+		const { tables: listed } = (await list({ stats: true })) as { tables: object[] };
+
+		expect(listed).toContainEqual({
+			table: 'flow..inner_id.totals_mv',
+			engine: 'SummingMergeTree',
+			createdBy: 'flow.totals_mv',
+			rows: 5000,
+			bytesOnDisk: 600,
 		});
-
-		const { tables: listed } = (await list({ stats: true, engine: 'MaterializedView' })) as { tables: object[] };
-
-		expect(listed[0]).not.toHaveProperty('bytesOnDisk');
+		expect(listed).toContainEqual({
+			table: 'flow.totals_mv',
+			engine: 'MaterializedView',
+			storedIn: 'flow..inner_id.totals_mv',
+		});
 	});
 
 	test('includes a failing refresh without its message', async () => {
@@ -1252,12 +1376,12 @@ describe('list_tables with stats', () => {
 	});
 
 	test.each([
-		['size', ['flow.users', 'flow.totals_mv', 'flow.daily']],
-		['rows', ['flow.totals_mv', 'flow.events', 'flow.daily']],
+		['size', ['flow.users', 'flow..inner_id.totals_mv', 'flow.daily']],
+		['rows', ['flow..inner_id.totals_mv', 'flow.events', 'flow.daily']],
 	])('sorts by %s, largest first, before paging', async (sortBy, expected) => {
 		const result = (await list({ sortBy, limit: 3 })) as { total: number; tables: { table: string }[] };
 
-		expect(result.total).toBe(6);
+		expect(result.total).toBe(7);
 		expect(result.tables.map((t) => t.table)).toEqual(expected);
 	});
 
@@ -1292,7 +1416,7 @@ describe('list_tables with stats', () => {
 });
 
 describe('get_table_stats', () => {
-	const stats: ChTableStats = {
+	const stats: TableStats = {
 		rows: 42,
 		bytesOnDisk: 1000,
 		uncompressedBytes: 4000,

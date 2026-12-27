@@ -14,9 +14,10 @@ import { createClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import { ChTable, getTables } from '@/app/db/tables';
 import { ChColumn, getColumns } from '@/app/db/columns';
-import { ChTableStats, loadTableStats } from '@/app/db/stats';
-import { formatSql } from '@/app/schema/ChFormat';
-import { extractProjections, type ChProjection } from '@/app/schema/ChProjection';
+import { TableStats, loadTableStats } from '@/app/db/stats';
+import { formatSql } from '@/app/schema/format';
+import { readDefinition, type ObjectDefinition, type Projection } from '@/app/schema/definition';
+import { warnAboutPartlyRead } from '@/app/schema/partlyRead';
 
 export async function getAvailableDatabases(): Promise<string[]> {
 	return getConfig().databaseConfigs.map((c) => c.name);
@@ -50,9 +51,17 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	try {
 		const [tables, columns] = await Promise.all([getTables(client, databases), getColumns(client, databases)]);
 		const { materializedViewStyle } = getConfig().stylingConfig;
+		const definitions: ObjectDefinition[] = tables.map(readDefinition);
+
+		warnAboutPartlyRead(
+			configName,
+			tables.map(({ database, name }, index) => ({ fullName: `${database}.${name}`, definition: definitions[index] })),
+		);
 
 		return {
-			tables: tables.map((table) => formatDisplayedQuery(withProjections(table), materializedViewStyle)),
+			tables: tables.map((table, index) =>
+				formatDisplayedQuery(withProjections(table, definitions[index]), materializedViewStyle),
+			),
 			columns,
 			presentationDatabase: databaseConfig.presentationDatabase,
 		};
@@ -61,8 +70,8 @@ async function loadDatabaseInfo(configName: string): Promise<DatabaseInfo> {
 	}
 }
 
-function withProjections(table: ChTable): ChTable {
-	const projections: ChProjection[] = extractProjections(table.createCommand).map((projection) => ({
+function withProjections(table: ChTable, definition: ObjectDefinition): ChTable {
+	const projections: Projection[] = definition.projections.map((projection) => ({
 		...projection,
 		query: formatSql(projection.query),
 	}));
@@ -128,7 +137,7 @@ async function loadComparisonSide(configName: string): Promise<ComparisonSideRes
 	}
 }
 
-export type TableStatsResult = { ok: true; stats: ChTableStats | null } | { ok: false; error: string };
+export type TableStatsResult = { ok: true; stats: TableStats | null } | { ok: false; error: string };
 
 export async function getTableStats(configName: string, fullName: string): Promise<TableStatsResult> {
 	try {

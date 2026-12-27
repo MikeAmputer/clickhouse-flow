@@ -37,7 +37,7 @@ export function staleNodeIds(nodes: LayoutNode[], root: ParentNode): string[] {
 export async function settleLayout(
 	getNodes: () => LayoutNode[],
 	root: ParentNode = document,
-	maxFrames: number = 60,
+	maxFrames = 60,
 ): Promise<boolean> {
 	for (let frame = 0; frame < maxFrames; frame++) {
 		await nextFrame();

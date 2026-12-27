@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { ChConnectionSettings, ChTlsSettings } from '@/app/db';
+import type { ConnectionSettings, TlsSettings } from '@/app/db';
 import { ENV } from './env';
 
 export interface ConfigFile {
@@ -18,7 +18,7 @@ export interface DatabaseConfigEntry {
 }
 
 export interface DatabaseConfig {
-	connectionSettings: ChConnectionSettings;
+	connectionSettings: ConnectionSettings;
 	targetDatabases: string[];
 	presentationDatabase?: string;
 }
@@ -58,7 +58,7 @@ export type ClickHouseSettingValues = Record<string, string | number | boolean>;
 
 export interface SandboxConfig {
 	enabled: boolean;
-	connectionSettings: ChConnectionSettings;
+	connectionSettings: ConnectionSettings;
 	database: string;
 	lifetimeMinutes: number;
 	requestTimeoutSeconds: number;
@@ -133,7 +133,7 @@ function loadConfigFile(): ConfigFile | null {
 	return null;
 }
 
-function composeTlsSettings(certPath: string | undefined, keyPath: string | undefined): ChTlsSettings | undefined {
+function composeTlsSettings(certPath: string | undefined, keyPath: string | undefined): TlsSettings | undefined {
 	if (!certPath && !keyPath) {
 		return undefined;
 	}
@@ -215,21 +215,21 @@ function setupDbConfigs(config: ConfigFile): void {
 	}
 }
 
-function removeBlankTlsSettings(connectionSettings: ChConnectionSettings | undefined): void {
+function removeBlankTlsSettings(connectionSettings: ConnectionSettings | undefined): void {
 	const tls: unknown = connectionSettings?.tls;
 
 	if (!connectionSettings || !isObject(tls)) {
 		return;
 	}
 
-	const { certPath, keyPath } = tls as Partial<ChTlsSettings>;
+	const { certPath, keyPath } = tls as Partial<TlsSettings>;
 
 	if (!certPath && !keyPath) {
 		delete connectionSettings.tls;
 	}
 }
 
-function findTlsProblems(connectionSettings: ChConnectionSettings): string[] {
+function findTlsProblems(connectionSettings: ConnectionSettings): string[] {
 	const tls: unknown = connectionSettings.tls;
 
 	if (tls == null) {
@@ -240,7 +240,7 @@ function findTlsProblems(connectionSettings: ChConnectionSettings): string[] {
 		return ['connectionSettings.tls is not an object'];
 	}
 
-	const { certPath, keyPath } = tls as Partial<ChTlsSettings>;
+	const { certPath, keyPath } = tls as Partial<TlsSettings>;
 	const problems: string[] = [];
 
 	if (!certPath || typeof certPath !== 'string') {
@@ -259,7 +259,7 @@ function findTlsProblems(connectionSettings: ChConnectionSettings): string[] {
 }
 
 function findDbConfigProblems(entry: DatabaseConfigEntry): string[] {
-	const connectionSettings: ChConnectionSettings | undefined = entry.config?.connectionSettings;
+	const connectionSettings: ConnectionSettings | undefined = entry.config?.connectionSettings;
 	const targetDatabases: string[] | undefined = entry.config?.targetDatabases;
 	const problems: string[] = [];
 
@@ -359,13 +359,13 @@ function substituteEnv(config: ConfigFile) {
 
 function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
 	const defaults: SandboxConfig = defaultConfig.sandboxConfig;
-	const fromFile: Partial<ChConnectionSettings> = isObject(section.connectionSettings)
-		? (section.connectionSettings as ChConnectionSettings)
+	const fromFile: Partial<ConnectionSettings> = isObject(section.connectionSettings)
+		? (section.connectionSettings as ConnectionSettings)
 		: {};
-	const tls: ChTlsSettings | undefined =
+	const tls: TlsSettings | undefined =
 		composeTlsSettings(ENV.CHF_SANDBOX_DB_TLS_CERT_PATH, ENV.CHF_SANDBOX_DB_TLS_KEY_PATH) ?? fromFile.tls;
 
-	const connectionSettings: ChConnectionSettings = {
+	const connectionSettings: ConnectionSettings = {
 		url: ENV.CHF_SANDBOX_DB_URL ?? fromFile.url ?? defaults.connectionSettings.url,
 		username: ENV.CHF_SANDBOX_DB_USERNAME ?? fromFile.username ?? defaults.connectionSettings.username,
 		password: ENV.CHF_SANDBOX_DB_PASSWORD ?? fromFile.password ?? defaults.connectionSettings.password,

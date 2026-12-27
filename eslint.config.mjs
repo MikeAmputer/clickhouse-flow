@@ -9,9 +9,10 @@ export default defineConfig([
 	prettier,
 	{
 		rules: {
-			'@typescript-eslint/no-unused-vars': 'off',
+			'@typescript-eslint/no-unused-vars': ['error', { ignoreRestSiblings: true }],
 			'@typescript-eslint/no-explicit-any': 'off',
+			'@typescript-eslint/no-inferrable-types': 'error',
 		},
 	},
-	globalIgnores(['.next/**', 'out/**', 'build/**', 'next-env.d.ts', '.swc/**']),
+	globalIgnores(['.next/**', 'out/**', 'build/**', 'next-env.d.ts', '.swc/**', '.claude/**']),
 ]);

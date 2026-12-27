@@ -156,6 +156,8 @@ npm run down         # stops and removes the whole dev project: ClickHouse and a
 
 `local:up` and `release:up` use different ports, so both can run at the same time to compare. `dev:up` leaves ClickHouse running after you stop the dev server; `npm run down` removes it.
 
-To test a specific published version, set `CH_FLOW_VERSION` first, e.g. `CH_FLOW_VERSION=0.5.0` (PowerShell: `$env:CH_FLOW_VERSION = '0.5.0'`).
+To test a specific published version, set `CH_FLOW_VERSION` first, e.g. `CH_FLOW_VERSION=1.0.0` (PowerShell: `$env:CH_FLOW_VERSION = '1.0.0'`).
+
+To find your way around the code, start with [One schema model, built by own ClickHouse parser](docs/adr/0001-schema-model.md): it explains how ch-flow reads a schema and where to look for what.
 
 Before opening a PR run `npm test`, `npm run lint` and `npm run typecheck`.

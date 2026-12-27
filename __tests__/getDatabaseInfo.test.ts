@@ -53,6 +53,7 @@ describe('getDatabaseInfo', () => {
 		jest.mocked(getTables).mockResolvedValue([]);
 		jest.mocked(getColumns).mockResolvedValue([]);
 		jest.spyOn(console, 'error').mockImplementation(() => {});
+		jest.spyOn(console, 'warn').mockImplementation(() => {});
 	});
 
 	afterEach(() => {

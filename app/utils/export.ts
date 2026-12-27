@@ -18,7 +18,7 @@ function fetchCSS(): string {
 			for (const rule of Array.from(rules)) {
 				css += rule.cssText + '\n';
 			}
-		} catch (e) {}
+		} catch {}
 	}
 
 	return css;

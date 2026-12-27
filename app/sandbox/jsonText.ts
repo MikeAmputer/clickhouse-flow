@@ -19,7 +19,7 @@ export function isJson(text: string): boolean {
 
 export function formatJson(text: string): string {
 	const tokens: string[] = text.match(tokenRegex) ?? [];
-	let depth: number = 0;
+	let depth = 0;
 
 	return tokens
 		.map((token, index) => {

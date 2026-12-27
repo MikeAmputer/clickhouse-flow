@@ -1,4 +1,4 @@
-import { ChModel } from '../app/schema/ChModel';
+import { SchemaModel } from '../app/schema/SchemaModel';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 import { findLoopingViews, planSandbox, type SandboxPlan, type SandboxTarget } from '../app/sandbox/plan';
@@ -15,6 +15,8 @@ const target: SandboxTarget = {
 	replaceLogTables: true,
 	replaceMemoryTables: true,
 	reservesTableNameColumns: false,
+	allowsTimeSeries: false,
+	timeSeriesSetting: 'enable_time_series_table',
 };
 
 const nameOf = (kind: string, name: string): string => `\`box\`.\`chflow_sandbox_${id}_${kind}_d:${name}\``;
@@ -36,13 +38,13 @@ const makeObject = (name: string, engine: string, overrides: Partial<ChTable>): 
 	...overrides,
 });
 
-const table = (name: string, engineFull: string = 'MergeTree ORDER BY id', columns: string = '`id` UInt64'): ChTable =>
+const table = (name: string, engineFull = 'MergeTree ORDER BY id', columns = '`id` UInt64'): ChTable =>
 	makeObject(name, (engineFull.match(/^\w+/) as RegExpMatchArray)[0], {
 		engineFull,
 		createCommand: `CREATE TABLE d.${name} (${columns}) ENGINE = ${engineFull}`,
 	});
 
-const matView = (name: string, to: string, asSelect: string, refresh: string = ''): ChTable =>
+const matView = (name: string, to: string, asSelect: string, refresh = ''): ChTable =>
 	makeObject(name, 'MaterializedView', {
 		createCommand: `CREATE MATERIALIZED VIEW d.${name}${refresh} TO ${to} (\`id\` UInt64) AS ${asSelect}`,
 		asSelect,
@@ -66,14 +68,19 @@ const plan = (objects: ChTable[], start: string, overrides: Partial<SandboxTarge
 		defaultKind: '',
 		defaultExpression: '',
 	}));
-	const model = new ChModel(objects, columns, true);
+	const model = new SchemaModel(objects, columns, true);
 	const selection = selectSandboxObjects(model);
 
 	return planSandbox(model, selection, selection.lineages.get(`d.${start}`) as string[], { ...target, ...overrides });
 };
 
-const statementOf = (result: SandboxPlan, kind: string, name: string): string | undefined =>
+const statementOf = (result: SandboxPlan, kind: string, name: string): string | null | undefined =>
 	result.steps.find((step) => step.kind === kind && step.object === `d.${name}`)?.statement;
+
+const innerTable = (name: string, engineFull = 'MergeTree ORDER BY id'): ChTable => ({
+	...table(name, engineFull),
+	createCommand: `CREATE TABLE d.\`${name}\` (\`id\` UInt64) ENGINE = ${engineFull}`,
+});
 
 const rowIds = 'enable_block_number_column = 1, enable_block_offset_column = 1';
 
@@ -83,7 +90,7 @@ describe('tables', () => {
 
 	test('a replicated table becomes a local one without expiry', () => {
 		expect(planTable("ReplicatedMergeTree('/p', '{replica}') ORDER BY id TTL d SETTINGS storage_policy = 'x'")).toBe(
-			`CREATE TABLE ${nameOf('table', 't')} (\`id\` UInt64) ENGINE = MergeTree() ORDER BY id SETTINGS ${rowIds}`,
+			`CREATE TABLE ${nameOf('table', 't')} (\`id\` UInt64) ENGINE = MergeTree ORDER BY id SETTINGS ${rowIds}`,
 		);
 	});
 
@@ -102,7 +109,7 @@ describe('tables', () => {
 		['rebuilds them on deletes', true, ` SETTINGS ${rowIds}, lightweight_mutation_projection_mode = 'rebuild'`],
 		['gets no row ids where the server cannot delete from it', false, ''],
 	])('a table with projections keeps them and %s', (_, supportsProjectionDeletes, settings) => {
-		const columns: string = '`id` UInt64, PROJECTION p (SELECT id, count() GROUP BY id)';
+		const columns = '`id` UInt64, PROJECTION p (SELECT id, count() GROUP BY id)';
 		const result: SandboxPlan = plan(
 			[table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')],
 			't',
@@ -432,6 +439,32 @@ describe('a replaced object warns that it does not behave as in production', () 
 		);
 	});
 
+	test('a TimeSeries table and its inner tables', () => {
+		const inner = '.inner_id.samples.uuid-ts';
+		const result = plan([table('ts', 'TimeSeries SETTINGS version = 11'), innerTable(inner)], 'ts');
+
+		expect(result.engines.get('d.ts')).toBe('MergeTree');
+		expect(warningOf(result, 'ts')).toBe(
+			'Not the real behavior. In production this TimeSeries table splits the rows written to it between other tables, and reads them back from there. ' +
+				'Here it is a MergeTree table that keeps the rows itself, so they do not reach those tables, and you cannot see how they would be stored. ' +
+				'To get a real TimeSeries table here, which fills its inner tables, set enable_time_series_table to 1 in clickhouseSettings of sandboxConfig.',
+		);
+		expect(warningOf(result, inner)).toBe(
+			'Not the real behavior. In production d.ts fills this table. Here nothing writes into it: put rows here yourself, or import them.',
+		);
+	});
+
+	test('the inner table of a view, which the view fills, has no warning', () => {
+		const inner = '.inner_id.uuid-mv';
+		const mv = makeObject('mv', 'MaterializedView', {
+			createCommand: 'CREATE MATERIALIZED VIEW d.mv (`id` UInt64) ENGINE = MergeTree ORDER BY id AS SELECT id FROM d.a',
+			asSelect: 'SELECT id FROM d.a',
+		});
+		const result = plan([table('a'), mv, table(inner)], 'a');
+
+		expect(warningOf(result, inner)).toBeUndefined();
+	});
+
 	test('an external table that views write to', () => {
 		const result = plan([table('a'), table('f', "File('CSV')"), matView('mv', 'd.f', 'SELECT id FROM d.a')], 'a');
 
@@ -585,7 +618,7 @@ describe('dictionaries', () => {
 		);
 	});
 
-	const loadingFrom = (source: string, rest: string = 'LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())'): ChTable =>
+	const loadingFrom = (source: string, rest = 'LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())'): ChTable =>
 		makeObject('dict', 'Dictionary', {
 			createCommand: `CREATE DICTIONARY d.dict (\`id\` UInt64) PRIMARY KEY id SOURCE(${source}) ${rest}`,
 		});
@@ -778,13 +811,13 @@ describe('views', () => {
 				table('local'),
 				table('all', "Distributed('c', 'd', 'local')"),
 				matView('mv', 'd.all', 'SELECT id FROM d.a'),
-				view('v', 'SELECT all.id FROM d.all'),
+				view('v', 'SELECT `all`.id FROM d.`all`'),
 			],
 			'a',
 		);
 
 		expect(statementOf(result, 'view', 'mv')).toContain(`TO ${nameOf('table', 'local')}`);
-		expect(statementOf(result, 'view', 'v')).toContain(`SELECT all.id FROM ${nameOf('table', 'local')} AS \`all\``);
+		expect(statementOf(result, 'view', 'v')).toContain(`SELECT \`all\`.id FROM ${nameOf('table', 'local')} AS \`all\``);
 	});
 
 	test('a view over a view is created after it', () => {
@@ -798,7 +831,7 @@ describe('views', () => {
 });
 
 describe('isolation', () => {
-	const problemOf = (query: string, refresh: string = ''): string | undefined => {
+	const problemOf = (query: string, refresh = ''): string | undefined => {
 		const result = plan([table('a'), table('b'), matView('mv', 'd.b', query, refresh)], 'b');
 
 		expect(result.steps.some((step) => step.object === 'd.mv')).toBe(!result.problems.has('d.mv'));
@@ -905,7 +938,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 	});
 
 	test('expressions that read nothing outside stay as they are', () => {
-		const columns: string =
+		const columns =
 			"`id` UInt64, `x` String DEFAULT concat('joinGet(j)', toString(id)), CONSTRAINT k CHECK id IN (1, 2)";
 		const result = planColumns(columns);
 
@@ -925,6 +958,54 @@ describe('expressions of a table that read outside the sandbox', () => {
 
 		expect(statementOf(result, 'table', 't')).toContain(`DEFAULT in(id, ${nameOf('table', 's')})`);
 		expect(result.warnings.has('d.t')).toBe(false);
+	});
+});
+
+describe('an engine and a dictionary that read other objects', () => {
+	const partitioned = (name: string): string => `MergeTree PARTITION BY dictGet('${name}', 'id', id) ORDER BY id`;
+
+	test('a key reads the copy of a dictionary', () => {
+		const result = plan([table('t', partitioned('d.dict')), dictionary, table('feed')], 't');
+
+		expect(statementOf(result, 'table', 't')).toContain(
+			`PARTITION BY dictGet('box.chflow_sandbox_${id}_dictionary_d:dict', 'id', id)`,
+		);
+		expect(result.steps.findIndex((step) => step.object === 'd.dict' && step.kind === 'dictionary')).toBeLessThan(
+			result.steps.findIndex((step) => step.object === 'd.t'),
+		);
+	});
+
+	test('a table is not created when its key reads outside the sandbox', () => {
+		const result = plan([table('t', partitioned('other.dict')), view('v', 'SELECT id FROM d.t')], 't');
+
+		expect(result.problems.get('d.t')).toBe('Its engine reads other.dict, which is not part of the sandbox.');
+		expect(result.steps.some((step) => step.object === 'd.t')).toBe(false);
+	});
+
+	test('a dictionary is not created when a column of it reads outside the sandbox', () => {
+		const createCommand: string = dictionary.createCommand.replace(
+			'(`id` UInt64)',
+			"(`id` UInt64, `n` String EXPRESSION dictGet('other.dict', 'n', id))",
+		);
+		const result = plan([{ ...dictionary, createCommand }, table('feed')], 'feed');
+
+		expect(result.problems.get('d.dict')).toBe('A column of it reads other.dict, which is not part of the sandbox.');
+		expect(result.steps.some((step) => step.object === 'd.dict')).toBe(false);
+	});
+});
+
+describe('a definition with unknown syntax', () => {
+	const odd = 'ch-flow cannot read a part of its definition, so it is not created here.';
+
+	test.each([
+		['a view', view('v', 'SELECT id FROM d.t FANCY CLAUSE url()'), 'd.v'],
+		['a table', table('u', 'MergeTree ORDER BY id FANCY 1'), 'd.u'],
+	])('%s is not created, and says why', (_, object, name) => {
+		const reader: ChTable = view('reader', `SELECT id FROM ${name}`);
+		const result = plan([table('t'), object, reader], name.slice(2));
+
+		expect(result.problems.get(name)).toBe(odd);
+		expect(result.steps.some((step) => step.object === name)).toBe(false);
 	});
 });
 
@@ -971,6 +1052,86 @@ describe('a dictionary that loads with a query', () => {
 	});
 });
 
+describe('a TimeSeries table that the sandbox server allows', () => {
+	const samples = '.inner_id.samples.uuid-ts';
+	const tags = '.inner_id.tags.uuid-ts';
+	const copyOf = (name: string): string => `chflow_sandbox_${id}_table_d:${name.replaceAll('.', ':')}`;
+	const targets =
+		"SAMPLES INNER COLUMNS (`id` UInt64) SAMPLES INNER ENGINE = ReplicatedAggregatingMergeTree('/p', '{replica}') ORDER BY id " +
+		"TTL toDateTime(id) SETTINGS index_granularity = 256, storage_policy = 'x' TAGS INNER COLUMNS (`id` UInt64 DEFAULT 1) TAGS INNER ENGINE = MergeTree ORDER BY id";
+	const series = (engineFull: string): ChTable => ({
+		...table('ts', 'TimeSeries'),
+		createCommand: `CREATE TABLE d.ts (\`id\` UInt64) ENGINE = TimeSeries ${engineFull}`,
+	});
+	const planSeries = (engineFull = `SETTINGS version = 11 ${targets}`, others: ChTable[] = []): SandboxPlan =>
+		plan(
+			[
+				series(engineFull),
+				innerTable(samples, "ReplicatedAggregatingMergeTree('/p', '{replica}') ORDER BY id TTL toDateTime(id)"),
+				innerTable(tags),
+				...others,
+			],
+			'ts',
+			{ allowsTimeSeries: true },
+		);
+
+	test('keeps its engine, with local inner tables, no caches and the names of the real inner tables', () => {
+		const result = planSeries();
+
+		expect(statementOf(result, 'table', 'ts')).toBe(
+			`CREATE TABLE ${nameOf('table', 'ts')} (\`id\` UInt64) ENGINE = TimeSeries SETTINGS version = 11, ` +
+				'tags_deduplication_cache_size_bytes = 0, metric_families_deduplication_cache_size_bytes = 0 ' +
+				'SAMPLES INNER COLUMNS (`id` UInt64) SAMPLES INNER ENGINE = AggregatingMergeTree ORDER BY id TTL toDateTime(id) ' +
+				`SETTINGS index_granularity = 256, ${rowIds} TAGS INNER COLUMNS (\`id\` UInt64 DEFAULT 1) ` +
+				`TAGS INNER ENGINE = MergeTree ORDER BY id SETTINGS ${rowIds} COMMENT 'd..inner_id.*.uuid-ts'`,
+		);
+		expect(result.engines.has('d.ts')).toBe(false);
+		expect(result.warnings.size).toBe(0);
+	});
+
+	test('its inner tables are left to ClickHouse', () => {
+		const result = planSeries();
+
+		expect(result.steps.map(({ object, statement, requires }) => [object, statement === null, requires])).toEqual([
+			['d.ts', false, []],
+			[`d.${samples}`, true, [copyOf('ts')]],
+			[`d.${tags}`, true, [copyOf('ts')]],
+		]);
+		expect(result.engines.get(`d.${samples}`)).toBe('AggregatingMergeTree');
+		expect(result.notes.get(`d.${samples}`)).toBe(
+			'ClickHouse created this table for d.ts and fills it with the rows written there. Rows that you put here do not pass through d.ts. ' +
+				'The copy is not replicated. It keeps its TTL, so ClickHouse deletes old rows, as in production.',
+		);
+	});
+
+	test('a view that reads an inner table is created after it', () => {
+		const reader = matView('mv', 'd.out', `SELECT id FROM d.\`${tags}\``);
+		const result = planSeries(undefined, [reader, table('out')]);
+
+		expect(result.steps.find(({ object }) => object === 'd.mv')?.requires).toContain(copyOf(tags));
+	});
+
+	test.each([
+		['has no version', targets],
+		['has an older version', `SETTINGS version = 6 ${targets}`],
+		['writes into a table that a person created', 'SETTINGS version = 9 SAMPLES d.real TAGS d.other'],
+	])('becomes a MergeTree table when it %s', (_, engineFull) => {
+		const result = planSeries(engineFull);
+
+		expect(statementOf(result, 'table', 'ts')).toContain('ENGINE = MergeTree ORDER BY tuple()');
+		expect(result.notes.get('d.ts')).toContain('only for version 7 and newer');
+	});
+
+	test('is not created when an inner table reads something outside the sandbox', () => {
+		const result = planSeries(
+			"SETTINGS version = 11 TAGS INNER COLUMNS (`id` UInt64 DEFAULT dictGet('x.outside', 'a', 1)) TAGS INNER ENGINE = MergeTree ORDER BY id",
+		);
+
+		expect(result.problems.get('d.ts')).toBe('Its engine reads x.outside, which is not part of the sandbox.');
+		expect(statementOf(result, 'table', 'ts')).toBeUndefined();
+	});
+});
+
 describe('findLoopingViews', () => {
 	test('finds a view that writes into its own source', () => {
 		expect(findLoopingViews([['a', 'mv']], new Map([['mv', 'a']]))).toEqual(['mv']);
@@ -998,6 +1159,16 @@ describe('findLoopingViews', () => {
 		]);
 
 		expect(findLoopingViews([['orders', 'mv']], targets)).toEqual(['mv']);
+	});
+
+	test('cuts the view of a loop that goes through an inner table of a TimeSeries table', () => {
+		const writes: [string, string][] = [
+			['ts', 'samples'],
+			['ts', 'tags'],
+			['mv', 'ts'],
+		];
+
+		expect(findLoopingViews([['samples', 'mv']], writes)).toEqual(['mv']);
 	});
 
 	test('accepts a view that only looks its target up', () => {

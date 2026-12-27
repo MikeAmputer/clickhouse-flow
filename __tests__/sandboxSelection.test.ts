@@ -1,4 +1,4 @@
-import { ChModel } from '../app/schema/ChModel';
+import { SchemaModel } from '../app/schema/SchemaModel';
 import type { ChTable } from '../app/db/tables';
 import {
 	canCopyRows,
@@ -26,7 +26,7 @@ const makeObject = (name: string, engine: string, engineFull: string, createComm
 	samplingKey: '',
 });
 
-const table = (name: string, engineFull: string = 'MergeTree ORDER BY id'): ChTable =>
+const table = (name: string, engineFull = 'MergeTree ORDER BY id'): ChTable =>
 	makeObject(
 		name,
 		(engineFull.match(/^\w+/) as RegExpMatchArray)[0],
@@ -34,7 +34,7 @@ const table = (name: string, engineFull: string = 'MergeTree ORDER BY id'): ChTa
 		`CREATE TABLE d.${name} (id UInt64) ENGINE = ${engineFull}`,
 	);
 
-const matView = (name: string, target: string, query: string, refresh: string = ''): ChTable =>
+const matView = (name: string, target: string, query: string, refresh = ''): ChTable =>
 	makeObject(
 		name,
 		'MaterializedView',
@@ -62,7 +62,7 @@ const distributed = (name: string, database: string, local: string): ChTable =>
 const buffer = (name: string, target: string): ChTable =>
 	table(name, `Buffer('d', '${target}', 1, 10, 100, 10000, 1000000, 10000000, 100000000)`);
 
-const select = (...objects: ChTable[]): SandboxSelection => selectSandboxObjects(new ChModel(objects, [], true));
+const select = (...objects: ChTable[]): SandboxSelection => selectSandboxObjects(new SchemaModel(objects, [], true));
 
 const roleOf = (selection: SandboxSelection, name: string): SandboxRole | undefined => selection.roles.get(`d.${name}`);
 

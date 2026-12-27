@@ -1,0 +1,333 @@
+/**
+ * The whole schema: all tables, views and dictionaries of the configured databases, and the edges between them. An edge
+ * goes where the data goes:
+ *
+ *   data          from a table to the view that reads it, from a view or a Buffer to the table it writes to, and from a
+ *                 view or a TimeSeries table to its inner tables
+ *   join          the same, but the table is only looked up: JOIN, IN, dictGet, joinGet
+ *   distributed   between a Distributed table and its local table. It starts at the Distributed table if a view or a
+ *                 Buffer writes there, and at the local table otherwise
+ *
+ * If a view reads one table in both ways, the edge is `data`. If a table is not loaded, there is no edge to it, but an
+ * unresolved reference. There is none if the name may mean something else: a column, a table on another server, or a
+ * dictionary from the config of the server.
+ */
+import { ChTable } from '@/app/db/tables';
+import { ChColumn } from '@/app/db/columns';
+import type { RefreshStrategy } from './refresh';
+import { readDefinition, type ObjectDefinition } from './definition';
+import { isTemporaryInnerTable, listInnerTablePatterns, listPossiblePatterns } from './innerTables';
+import type { CreateStatement } from './parser';
+import { findLookups, findReads, serverDefaultDatabase, type TableRead } from './references';
+
+export class SchemaModel {
+	private tables: Map<string, TableEntry>;
+	private transitions: TableTransition[];
+	private distributedEdges: TableEdge[];
+	private unresolvedReferences: Map<string, UnresolvedReference>;
+
+	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed = true) {
+		this.tables = new Map();
+		this.transitions = [];
+		this.distributedEdges = [];
+		this.unresolvedReferences = new Map();
+
+		const owners: Map<string, string> = new Map();
+
+		tables.forEach((table) => {
+			if (isTemporaryInnerTable(table.name)) {
+				return;
+			}
+
+			const fullName = composeFullTableName(table.database, table.name);
+
+			const entry: TableEntry = createEntry(fullName, table);
+
+			this.tables.set(fullName, entry);
+			listInnerTablePatterns(entry).forEach((pattern) => {
+				owners.set(composeFullTableName(table.database, pattern), fullName);
+			});
+		});
+
+		this.tables.forEach((entry) => {
+			entry.createdBy = findOwner(entry.table, owners);
+		});
+
+		columns.forEach((column) => {
+			const key = composeFullTableName(column.database, column.table);
+			const entry = this.tables.get(key);
+
+			if (entry) {
+				entry.columns.push(column);
+			}
+		});
+
+		const seenTransitions: Map<string, TableTransition> = new Map();
+
+		this.tables.forEach((entry, key) => {
+			entry.columns.sort((a, b) => a.position - b.position);
+			const declaredTransitions: TableTransition[] = [
+				...composeStatementTransitions(entry, respectJoins),
+				...composeReferenceTransitions(entry, respectJoins, this.tables),
+			];
+			const tableTransitions: TableTransition[] = entry.createdBy
+				? [...declaredTransitions, { source: entry.createdBy, target: key, isJoin: false }]
+				: declaredTransitions;
+
+			declaredTransitions.forEach((transition) => {
+				if (transition.mayBeColumn || transition.mayBeRemote || transition.mayBeInConfig) {
+					return;
+				}
+
+				const writes: boolean = transition.source === key;
+
+				this.addUnresolvedReference({
+					table: key,
+					reference: writes ? transition.target : transition.source,
+					direction: writes ? 'writes' : 'reads',
+					type: transition.isJoin ? 'join' : 'data',
+				});
+			});
+
+			const { distributed }: ObjectDefinition = entry.definition;
+
+			if (distributed) {
+				this.addUnresolvedReference({
+					table: key,
+					reference: distributed.localTable,
+					direction: 'reads',
+					type: 'distributed',
+				});
+			}
+
+			if (entry.kind === 'refreshable-materialized-view') {
+				entry.refresh.dependsOn.forEach((dependency) => {
+					this.addUnresolvedReference({ table: key, reference: dependency, direction: 'reads', type: 'refresh' });
+				});
+			}
+
+			tableTransitions.forEach((transition) => {
+				const transitionKey = JSON.stringify([transition.source, transition.target]);
+
+				if (!this.tables.has(transition.source) || !this.tables.has(transition.target)) {
+					return;
+				}
+
+				const seen: TableTransition | undefined = seenTransitions.get(transitionKey);
+
+				if (seen) {
+					seen.isJoin &&= transition.isJoin;
+					return;
+				}
+
+				seenTransitions.set(transitionKey, transition);
+				this.transitions.push(transition);
+			});
+		});
+
+		if (linkDistributed) {
+			this.distributedEdges = this.composeDistributedEdges();
+		}
+	}
+
+	public getTables<T>(mapper: (entry: TableEntry) => T): T[] {
+		return Array.from(this.tables.values()).map(mapper);
+	}
+
+	public getEdges(): TableEdge[] {
+		return [
+			...this.transitions.map(({ source, target, isJoin }): TableEdge => ({
+				source,
+				target,
+				type: isJoin ? 'join' : 'data',
+			})),
+			...this.distributedEdges,
+		];
+	}
+
+	public getUnresolvedReferences(): UnresolvedReference[] {
+		return Array.from(this.unresolvedReferences.values());
+	}
+
+	private addUnresolvedReference(reference: UnresolvedReference): void {
+		if (this.tables.has(reference.reference)) {
+			return;
+		}
+
+		const key = JSON.stringify([reference.table, reference.reference, reference.direction]);
+
+		if (this.unresolvedReferences.get(key)?.type === 'data') {
+			return;
+		}
+
+		this.unresolvedReferences.set(key, reference);
+	}
+
+	private composeDistributedEdges(): TableEdge[] {
+		const written: Set<string> = new Set(
+			this.transitions
+				.filter((t) => writingEngines.has(this.tables.get(t.source)?.table.engine ?? ''))
+				.map((t) => t.target),
+		);
+
+		return Array.from(this.tables.values()).flatMap(({ fullName, definition }): TableEdge[] => {
+			const localName: string | undefined = definition.distributed?.localTable;
+
+			if (!localName || localName === fullName || !this.tables.has(localName)) {
+				return [];
+			}
+
+			return written.has(fullName)
+				? [{ source: fullName, target: localName, type: 'distributed' }]
+				: [{ source: localName, target: fullName, type: 'distributed' }];
+		});
+	}
+}
+
+export type EdgeType = 'data' | 'join' | 'distributed';
+
+export type TableEdge = {
+	source: string;
+	target: string;
+	type: EdgeType;
+};
+
+export type UnresolvedReference = {
+	table: string;
+	reference: string;
+	direction: 'reads' | 'writes';
+	type: EdgeType | 'refresh';
+};
+
+type TableEntryBase = {
+	fullName: string;
+	table: ChTable;
+	definition: ObjectDefinition;
+	columns: ChColumn[];
+	createdBy: string | null;
+};
+
+export type PlainTableEntry = TableEntryBase & { kind: 'table' };
+
+export type MaterializedViewEntry = TableEntryBase & { kind: 'materialized-view' };
+
+export type RefreshableMaterializedViewEntry = TableEntryBase & {
+	kind: 'refreshable-materialized-view';
+	refresh: RefreshStrategy;
+};
+
+export type TableEntry = PlainTableEntry | MaterializedViewEntry | RefreshableMaterializedViewEntry;
+
+function createEntry(fullName: string, table: ChTable): TableEntry {
+	const definition: ObjectDefinition = readDefinition(table);
+	const base: TableEntryBase = { fullName, table, definition, columns: [], createdBy: null };
+
+	if (table.engine !== 'MaterializedView') {
+		return { ...base, kind: 'table' };
+	}
+
+	const { refresh }: ObjectDefinition = definition;
+
+	return refresh ? { ...base, kind: 'refreshable-materialized-view', refresh } : { ...base, kind: 'materialized-view' };
+}
+
+type TableTransition = {
+	source: string;
+	target: string;
+	isJoin: boolean;
+	mayBeColumn?: boolean;
+	mayBeRemote?: boolean;
+	mayBeInConfig?: boolean;
+};
+
+const writingEngines: ReadonlySet<string> = new Set(['MaterializedView', 'Buffer']);
+
+function composeFullTableName(database: string, table: string): string {
+	return `${database}.${table}`;
+}
+
+function composeStatementTransitions(
+	{ fullName, table, definition }: TableEntry,
+	respectJoins: boolean,
+): TableTransition[] {
+	const { statement, names }: ObjectDefinition = definition;
+
+	if (!statement) {
+		return [];
+	}
+
+	const { target }: CreateStatement = statement;
+	const targets: TableTransition[] = target
+		? [
+				{
+					source: fullName,
+					target: composeFullTableName(target.database?.text ?? table.database, target.table.text),
+					isJoin: false,
+				},
+			]
+		: [];
+
+	return [...targets, ...composeReadTransitions(findReads(names, table.database, null), fullName, respectJoins)];
+}
+
+function composeReadTransitions(reads: TableRead[], fullName: string, respectJoins: boolean): TableTransition[] {
+	return reads
+		.filter(({ isJoin }) => respectJoins || !isJoin)
+		.map(({ name, isJoin, mayBeColumn, mayBeInConfig }) => ({
+			source: name,
+			target: fullName,
+			isJoin,
+			mayBeColumn,
+			mayBeInConfig,
+		}));
+}
+
+function composeReferenceTransitions(
+	{ fullName, table, definition }: TableEntry,
+	respectJoins: boolean,
+	tables: ReadonlyMap<string, TableEntry>,
+): TableTransition[] {
+	const { names, bufferTarget, dictionarySource, mayBeInConfig, loading }: ObjectDefinition = definition;
+	const mayBeRemote: boolean = loading?.isRemote ?? false;
+	const result: TableTransition[] = dictionarySource
+		? [{ source: dictionarySource, target: fullName, isJoin: false, mayBeRemote, mayBeInConfig }]
+		: [];
+
+	if (bufferTarget && bufferTarget !== fullName) {
+		result.push({ source: fullName, target: bufferTarget, isJoin: false });
+	}
+
+	if (loading?.query) {
+		const reads: TableRead[] = findReads(
+			loading.names,
+			table.database,
+			serverDefaultDatabase,
+			(name, column) => tables.get(name)?.columns.some((known) => known.name === column) ?? false,
+		);
+
+		result.push(
+			...composeReadTransitions(reads, fullName, respectJoins).map((transition) => ({ ...transition, mayBeRemote })),
+		);
+	}
+
+	if (respectJoins) {
+		findLookups(names, table).forEach(({ candidates, mayBeInConfig }) => {
+			result.push({
+				source: candidates.find((name) => tables.has(name)) ?? candidates[0],
+				target: fullName,
+				isJoin: true,
+				mayBeInConfig,
+			});
+		});
+	}
+
+	return result;
+}
+
+function findOwner({ database, name }: ChTable, owners: ReadonlyMap<string, string>): string | null {
+	return (
+		listPossiblePatterns(name)
+			.map((pattern) => owners.get(composeFullTableName(database, pattern)))
+			.find((owner) => owner !== undefined) ?? null
+	);
+}

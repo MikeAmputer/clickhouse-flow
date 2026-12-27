@@ -1,17 +1,21 @@
 import { buildComparisonFlow, type ComparisonFlow } from '../app/utils/comparison';
 import type { ComparisonSideInfo } from '../app/actions';
-import type { ChTableProps } from '../app/components/ChTable';
+import type { TableProps } from '../app/components/TableCard';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 import type { StylingConfig } from '../app/config';
 
-const makeTable = (database: string, name: string, overrides: Partial<ChTable> = {}): ChTable => ({
+const makeTable = (
+	database: string,
+	name: string,
+	{ engineFull = 'MergeTree ORDER BY id', ...overrides }: Partial<ChTable> = {},
+): ChTable => ({
 	database,
 	name,
 	uuid: '',
 	engine: 'MergeTree',
-	engineFull: 'MergeTree ORDER BY id',
-	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = MergeTree ORDER BY id`,
+	engineFull,
+	createCommand: `CREATE TABLE ${database}.${name} (id UInt64) ENGINE = ${engineFull}`,
 	asSelect: null,
 	hasOwnData: true,
 	hasStats: true,
@@ -70,10 +74,10 @@ const build = (base: ComparisonSideInfo, target: ComparisonSideInfo): Comparison
 	return result.flow;
 };
 
-const tableOf = (flow: ComparisonFlow, name: string): ChTableProps =>
-	flow.tableNodes.find((node) => node.table.fullName === name)?.table as ChTableProps;
+const tableOf = (flow: ComparisonFlow, name: string): TableProps =>
+	flow.tableNodes.find((node) => node.table.fullName === name)?.table as TableProps;
 
-const compareTable = (base: Partial<ChTable>, target: Partial<ChTable>): ChTableProps =>
+const compareTable = (base: Partial<ChTable>, target: Partial<ChTable>): TableProps =>
 	tableOf(build(side('prod', [makeTable('prod', 't', base)]), side('dev', [makeTable('dev', 't', target)])), 't');
 
 describe('buildComparisonFlow', () => {
@@ -222,7 +226,7 @@ describe('changed rows', () => {
 });
 
 describe('columns', () => {
-	const compareColumns = (base: ChColumn[], target: ChColumn[]): ChTableProps =>
+	const compareColumns = (base: ChColumn[], target: ChColumn[]): TableProps =>
 		tableOf(build(side('prod', [makeTable('prod', 't')], base), side('dev', [makeTable('dev', 't')], target)), 't');
 
 	test('lists added, removed and retyped columns in one table', () => {
@@ -285,14 +289,10 @@ describe('edges', () => {
 	test('carry their status', () => {
 		const flow = build(schema('prod', 'SELECT * FROM prod.events'), schema('dev', 'SELECT * FROM dev.clicks'));
 
-		expect(flow.transitions).toEqual([
-			['clicks', 'v'],
-			['events', 'v'],
+		expect(flow.tableEdges).toEqual([
+			{ source: 'clicks', target: 'v', type: 'data', status: 'added' },
+			{ source: 'events', target: 'v', type: 'data', status: 'removed' },
 		]);
-		expect(Object.fromEntries(flow.edgeStatuses)).toEqual({
-			'["clicks","v"]': 'added',
-			'["events","v"]': 'removed',
-		});
 	});
 
 	test('keep their join kind', () => {
@@ -301,7 +301,10 @@ describe('edges', () => {
 			schema('dev', 'SELECT * FROM dev.events JOIN dev.users USING id'),
 		);
 
-		expect(flow.joinTransitions).toEqual([['users', 'v']]);
+		expect(flow.tableEdges).toEqual([
+			{ source: 'events', target: 'v', type: 'data', status: 'same' },
+			{ source: 'users', target: 'v', type: 'join', status: 'same' },
+		]);
 	});
 
 	test('keep their distributed kind', () => {
@@ -314,6 +317,8 @@ describe('edges', () => {
 				}),
 			]);
 
-		expect(build(distributed('prod'), distributed('dev')).distributedTransitions).toEqual([['events_local', 'events']]);
+		expect(build(distributed('prod'), distributed('dev')).tableEdges).toEqual([
+			{ source: 'events_local', target: 'events', type: 'distributed', status: 'same' },
+		]);
 	});
 });

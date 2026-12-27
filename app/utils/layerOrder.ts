@@ -1,6 +1,9 @@
-export type LayerLink = {
+export type Link = {
 	source: string;
 	target: string;
+};
+
+export type LayerLink = Link & {
 	isJoin: boolean;
 };
 
@@ -216,7 +219,7 @@ function orderLayers(initial: string[][], upstream: Neighbours, downstream: Neig
 	layers.forEach(number);
 
 	let best: string[][] = layers;
-	let fewestCrossings: number = Infinity;
+	let fewestCrossings = Infinity;
 
 	for (let sweep = 0; sweep < sweepCount; sweep++) {
 		const isForward: boolean = sweep % 2 === 0;

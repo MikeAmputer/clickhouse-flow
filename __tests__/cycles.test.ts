@@ -63,7 +63,7 @@ describe('findCycles', () => {
 	});
 
 	test('handles a long chain that closes on itself', () => {
-		const size: number = 50000;
+		const size = 50000;
 		const links: CycleLink[] = Array.from({ length: size }, (_, index): CycleLink => [
 			`t${index}`,
 			`t${(index + 1) % size}`,

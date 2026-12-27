@@ -1,5 +1,26 @@
-import { getEngineRepresentation, stripOuterParentheses, type EngineRepresentation } from '@/app/utils/engine';
+import * as engines from '@/app/utils/engine';
+import type { EngineRepresentation } from '@/app/utils/engine';
 import type { EngineArgumentsStyle } from '@/app/config';
+import type { ChTable } from '@/app/db/tables';
+import { readDefinition } from '@/app/schema/definition';
+
+const { stripOuterParentheses } = engines;
+
+const getEngineRepresentation = (
+	engine: string,
+	engineFull: string,
+	style: EngineArgumentsStyle,
+): EngineRepresentation => {
+	const createCommand = `CREATE TABLE db.t (id UInt64) ENGINE = ${engineFull}`;
+
+	return engines.getEngineRepresentation(
+		{
+			table: { engine, createCommand } as ChTable,
+			definition: readDefinition({ database: 'db', createCommand }),
+		},
+		style,
+	);
+};
 
 const styles: EngineArgumentsStyle[] = ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS'];
 
@@ -71,6 +92,20 @@ describe('getEngineRepresentation', () => {
 		styles.forEach((style) => {
 			expect(getEngineRepresentation(engine, engineFull, style)).toEqual(representation(engine));
 		});
+	});
+
+	it.each([
+		['S3', "GCS('https://bucket/events.csv', 'CSV')"],
+		['Azure', "AzureBlobStorage('connection', 'container')"],
+		['Distributed', "Remote('host', 'db', 'table')"],
+	])('shows arguments after the name in the definition when ClickHouse reports %s', (engine, engineFull) => {
+		expect(getEngineRepresentation(engine, engineFull, 'FULL')).toEqual(representation(engineFull));
+	});
+
+	it('shows a quoted engine name without quotes', () => {
+		expect(getEngineRepresentation('Dictionary', "`Dictionary`('db.name')", 'FULL')).toEqual(
+			representation("Dictionary('db.name')"),
+		);
 	});
 
 	const distributed = "Distributed('default', 'db', 'table', rand())";

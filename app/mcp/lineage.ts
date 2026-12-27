@@ -1,12 +1,11 @@
-import { ChModel, type TableEntry } from '@/app/schema/ChModel';
-import { findDistributedLocalTable } from '@/app/schema/ChReferences';
+import type { SchemaModel, EdgeType, TableEdge, TableEntry } from '@/app/schema/SchemaModel';
 
-export type EdgeType = 'data' | 'join' | 'distributed' | 'refresh';
+export type LineageEdgeType = EdgeType | 'refresh';
 
 export type Edge = {
 	from: string;
 	to: string;
-	type: EdgeType;
+	type: LineageEdgeType;
 };
 
 export type Direction = 'upstream' | 'downstream';
@@ -23,42 +22,25 @@ export type Walk = {
 	waitedOn: Set<string>;
 };
 
-export function getEdges(model: ChModel): Edge[] {
-	const keyOf = ([source, target]: [string, string]): string => JSON.stringify([source, target]);
-
-	const joins: Set<string> = new Set(model.getJoinTransitions().map(keyOf));
-	const distributed: Set<string> = new Set(model.getDistributedTransitions().map(keyOf));
+export function getEdges(model: SchemaModel): Edge[] {
+	const tableEdges: TableEdge[] = model.getEdges();
 	const edges: Map<string, Edge> = new Map();
-
-	model.getTransitions().forEach((transition) => {
-		const key = keyOf(transition);
-		const [from, to] = transition;
-
-		if (from === to || edges.has(key)) {
-			return;
-		}
-
-		const type: EdgeType = joins.has(key) ? 'join' : distributed.has(key) ? 'distributed' : 'data';
-
-		edges.set(key, { from, to, type });
-	});
-
 	const entries: Map<string, TableEntry> = new Map(
 		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
 	);
-	const add = (from: string, to: string, type: EdgeType): void => {
-		const key = keyOf([from, to]);
+	const add = (from: string, to: string, type: LineageEdgeType): void => {
+		const key: string = JSON.stringify([from, to]);
 
 		if (from !== to && entries.has(from) && entries.has(to) && !edges.has(key)) {
 			edges.set(key, { from, to, type });
 		}
 	};
 
-	model.getDistributedTransitions().forEach(([source, target]) => {
-		const entry: TableEntry | undefined = entries.get(source);
+	tableEdges.forEach(({ source, target, type }) => add(source, target, type));
 
-		if (entry && findDistributedLocalTable(entry.table) === target) {
-			add(target, source, 'distributed');
+	tableEdges.forEach(({ source, target, type }) => {
+		if (type === 'distributed' && entries.get(source)?.definition.distributed?.localTable === target) {
+			add(target, source, type);
 		}
 	});
 
@@ -71,7 +53,7 @@ export function getEdges(model: ChModel): Edge[] {
 	return [...edges.values()];
 }
 
-export function walk(edges: Edge[], start: string, direction: Direction, maxDepth: number = Infinity): Walk {
+export function walk(edges: Edge[], start: string, direction: Direction, maxDepth = Infinity): Walk {
 	const [near, far]: ['from' | 'to', 'from' | 'to'] = direction === 'downstream' ? ['from', 'to'] : ['to', 'from'];
 
 	const adjacent: Map<string, Edge[]> = new Map();

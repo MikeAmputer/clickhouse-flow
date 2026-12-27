@@ -35,7 +35,7 @@ const sameEnd = (a: EdgeEnd, b: EdgeEnd): boolean => a.side === b.side && a.slot
 
 export const toSidePoint = ({ side, slot, total }: EdgeEnd): SidePoint => ({ side, ratio: (slot + 1) / (total + 1) });
 
-export function placeOnSide(box: EdgeBox, { side, ratio }: SidePoint, outset: number = 0): EdgePoint {
+export function placeOnSide(box: EdgeBox, { side, ratio }: SidePoint, outset = 0): EdgePoint {
 	switch (side) {
 		case 'left':
 			return { x: box.x - outset, y: box.y + box.height * ratio };

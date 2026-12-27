@@ -1,6 +1,6 @@
 import { ClickHouseClient, executeQuery } from '.';
 
-export type ChRefreshStats = {
+export type RefreshStats = {
 	status: string;
 	lastSuccess: string | null;
 	durationMs: number | null;
@@ -11,18 +11,18 @@ export type ChRefreshStats = {
 	exception: string | null;
 };
 
-export type ChTableStats = {
+export type TableStats = {
 	rows: number | null;
 	bytesOnDisk: number | null;
 	uncompressedBytes: number | null;
 	activeParts: number | null;
 	partitions: number | null;
 	lastModified: string | null;
-	refresh: ChRefreshStats | null;
+	refresh: RefreshStats | null;
 };
 
 export type AllTableStats = {
-	tables: Map<string, ChTableStats>;
+	tables: Map<string, TableStats>;
 	refreshAvailable: boolean;
 };
 
@@ -55,7 +55,7 @@ export const loadTableStats = async (
 	databases: string[],
 	fullName: string,
 	onRefreshError?: (error: unknown) => void,
-): Promise<ChTableStats | null> => {
+): Promise<TableStats | null> => {
 	const params = { databases: databases, fullName: fullName };
 
 	const [row] = await executeQuery<ChTableStatsRow>(client, getTableStatsSql, params);
@@ -64,7 +64,7 @@ export const loadTableStats = async (
 		return null;
 	}
 
-	let refresh: ChRefreshStats | null = null;
+	let refresh: RefreshStats | null = null;
 
 	if (row.engine === 'MaterializedView') {
 		try {
@@ -97,7 +97,7 @@ export const loadAllTableStats = async (client: ClickHouseClient, databases: str
 		}
 	}
 
-	const refreshes: Map<string, ChRefreshStats> = new Map(refreshRows.map((row) => [row.fullName, toRefreshStats(row)]));
+	const refreshes: Map<string, RefreshStats> = new Map(refreshRows.map((row) => [row.fullName, toRefreshStats(row)]));
 
 	return {
 		tables: new Map(rows.map((row) => [row.fullName, toTableStats(row, refreshes.get(row.fullName) ?? null)])),
@@ -121,7 +121,7 @@ const loadRefreshStats = async (
 	client: ClickHouseClient,
 	databases: string[],
 	fullName: string,
-): Promise<ChRefreshStats | null> => {
+): Promise<RefreshStats | null> => {
 	const params = { databases: databases, fullName: fullName };
 
 	const [row] = await executeQuery<ChRefreshStatsRow>(client, getRefreshStatsSql, params);
@@ -129,7 +129,7 @@ const loadRefreshStats = async (
 	return row ? toRefreshStats(row) : null;
 };
 
-const toTableStats = (row: ChTableStatsRow, refresh: ChRefreshStats | null): ChTableStats => ({
+const toTableStats = (row: ChTableStatsRow, refresh: RefreshStats | null): TableStats => ({
 	rows: toNumber(row.totalRows),
 	bytesOnDisk: toNumber(row.compressedBytes ?? row.totalBytes),
 	uncompressedBytes: toNumber(row.uncompressedBytes),
@@ -139,7 +139,7 @@ const toTableStats = (row: ChTableStatsRow, refresh: ChRefreshStats | null): ChT
 	refresh,
 });
 
-const toRefreshStats = (row: ChRefreshStatsRow): ChRefreshStats => ({
+const toRefreshStats = (row: ChRefreshStatsRow): RefreshStats => ({
 	status: row.status,
 	lastSuccess: row.lastSuccess,
 	durationMs: toNumber(row.durationMs),
@@ -155,16 +155,16 @@ const toNumber = (value: string | number | null): number | null => {
 		return null;
 	}
 
-	const parsed: number = Number(value);
+	const parsed = Number(value);
 
 	return Number.isFinite(parsed) ? parsed : null;
 };
 
-const getServerTimeSql: string = `
+const getServerTimeSql = `
 select toString(now(), 'UTC') as now
 `;
 
-const getErrorNameSql: string = `
+const getErrorNameSql = `
 select errorCodeToName({code: Int32}) as name
 `;
 

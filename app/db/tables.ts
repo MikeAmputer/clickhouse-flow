@@ -1,5 +1,6 @@
+import { composeSandboxFilter } from './sandboxFilter';
 import { sandboxPrefix } from '@/app/sandbox/names';
-import type { ChProjection } from '@/app/schema/ChProjection';
+import { withPlainEngineName, type Projection } from '@/app/schema/definition';
 import { ClickHouseClient, executeQuery } from '.';
 
 export type ChTable = {
@@ -16,10 +17,8 @@ export type ChTable = {
 	sortingKey: string;
 	primaryKey: string;
 	samplingKey: string;
-	projections?: ChProjection[];
+	projections?: Projection[];
 };
-
-const quotedEngineRegex = /^`(\w+)`/;
 
 export const getTables = async (client: ClickHouseClient, databases: string[]): Promise<ChTable[]> => {
 	const params = { databases: databases, sandboxPrefix };
@@ -28,12 +27,12 @@ export const getTables = async (client: ClickHouseClient, databases: string[]): 
 
 	return tables.map((table) => ({
 		...table,
-		engineFull: table.engineFull.replace(quotedEngineRegex, '$1'),
+		engineFull: withPlainEngineName(table.engineFull),
 		asSelect: table.asSelect || null,
 	}));
 };
 
-const getTablesSql: string = `
+const getTablesSql = `
 select
     database,
     name,
@@ -49,5 +48,5 @@ select
     primary_key as primaryKey,
     sampling_key as samplingKey
 from system.tables
-where database in {databases: Array(String)} and not is_temporary and not startsWith(name, {sandboxPrefix: String})
+where database in {databases: Array(String)} and not is_temporary and ${composeSandboxFilter('name')}
 `;

@@ -2,21 +2,21 @@ import https from 'https';
 import { getCACertificates } from 'tls';
 import { ClickHouseClient, createClient as createChClient } from '@clickhouse/client';
 import type { ClickHouseClientConfigOptions, Row } from '@clickhouse/client';
-import { loadClientCertificate, type ChTlsSettings } from './clientCertificate';
+import { loadClientCertificate, type TlsSettings } from './clientCertificate';
 
 export { ClickHouseClient };
-export type { ChTlsSettings };
+export type { TlsSettings };
 
-export type ChConnectionSettings = {
+export type ConnectionSettings = {
 	url: string;
 	username: string;
 	password: string;
-	tls?: ChTlsSettings;
+	tls?: TlsSettings;
 };
 
-export type ChClientOptions = Partial<Pick<ClickHouseClientConfigOptions, 'request_timeout' | 'clickhouse_settings'>>;
+export type ClientOptions = Partial<Pick<ClickHouseClientConfigOptions, 'request_timeout' | 'clickhouse_settings'>>;
 
-export const createClient = (settings: ChConnectionSettings, options: ChClientOptions = {}): ClickHouseClient => {
+export const createClient = (settings: ConnectionSettings, options: ClientOptions = {}): ClickHouseClient => {
 	const { url, username, password, tls } = settings;
 	const database = 'system';
 

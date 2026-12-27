@@ -10,7 +10,7 @@ export const loadRemoteClusters = async (client: ClickHouseClient): Promise<Set<
 	return new Set(rows.map((row) => row.cluster));
 };
 
-const getRemoteClustersSql: string = `
+const getRemoteClustersSql = `
 select cluster
 from system.clusters
 group by cluster

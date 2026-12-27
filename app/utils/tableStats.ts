@@ -1,4 +1,4 @@
-import type { ChRefreshStats, ChTableStats } from '../db/stats';
+import type { RefreshStats, TableStats } from '../db/stats';
 
 export type StatLine = {
 	label: string;
@@ -30,7 +30,7 @@ const byteUnits: string[] = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
 
 export function formatBytes(bytes: number): string {
 	let value: number = bytes;
-	let unit: number = 0;
+	let unit = 0;
 
 	while (value >= 1024 && unit < byteUnits.length - 1) {
 		value /= 1024;
@@ -44,7 +44,7 @@ export function formatBytes(bytes: number): string {
 
 const formatCount = (value: number): string => value.toLocaleString('en-US');
 
-export function formatTableStats(stats: ChTableStats, timeZone?: string): StatLine[] {
+export function formatTableStats(stats: TableStats, timeZone?: string): StatLine[] {
 	const lines: StatLine[] = [];
 
 	if (stats.rows != null) {
@@ -104,9 +104,9 @@ export function formatDuration(milliseconds: number): string {
 	return `${minutes} min ${Math.round(seconds - minutes * 60)} s`;
 }
 
-const maxExceptionLength: number = 80;
+const maxExceptionLength = 80;
 
-function formatRefreshStats(refresh: ChRefreshStats, timeZone?: string): StatLine[] {
+function formatRefreshStats(refresh: RefreshStats, timeZone?: string): StatLine[] {
 	const lines: StatLine[] = [{ label: 'status', value: refresh.status }];
 
 	if (refresh.lastSuccess != null) {

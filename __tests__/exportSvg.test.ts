@@ -7,8 +7,8 @@ const measure: TextMeasure = {
 	width: (_, text) => text.length * 10,
 };
 
-function adaptedRuns(lines: string, family: string = 'Arial'): TextRun[] {
-	const text: string = `<text dominant-baseline="text-after-edge" font-size="14px" font-family="${family}">${lines}</text>`;
+function adaptedRuns(lines: string, family = 'Arial'): TextRun[] {
+	const text = `<text dominant-baseline="text-after-edge" font-size="14px" font-family="${family}">${lines}</text>`;
 	const svg: Element = new DOMParser().parseFromString(
 		`<svg xmlns="http://www.w3.org/2000/svg">${text}</svg>`,
 		'image/svg+xml',

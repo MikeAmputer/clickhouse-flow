@@ -31,9 +31,10 @@ const config: SandboxConfig = {
 	clickhouseSettings: {},
 };
 
-type Stored = { table: string; engine: string; engineFull: string };
+type Stored = { table: string; uuid?: string; engine: string; engineFull: string; comment?: string };
 type Responses = {
 	objects?: Stored[];
+	innerTables?: Stored[];
 	columns?: { name: string; type: string; defaultKind: string }[];
 	triggers?: { database: string; name: string; views: string[] }[];
 	dictionaries?: { name: string; dependencies: string[] }[];
@@ -51,14 +52,21 @@ const rowIdEngine = 'MergeTree ORDER BY id SETTINGS enable_block_number_column =
 const stored = (
 	kind: SandboxKind,
 	original: string,
-	engine: string = 'MergeTree',
+	engine = 'MergeTree',
 	engineFull: string = rowIdEngine,
 ): Stored => ({ table: composeSandboxName(id, kind, original), engine, engineFull });
 
 const marker: Stored = stored('marker', '');
 
-const respond = ({ objects = [marker], columns = [], triggers = [], dictionaries = [], expiry }: Responses): void => {
-	jest.mocked(executeQuery).mockImplementation(async (_, query): Promise<never[]> => {
+const respond = ({
+	objects = [marker],
+	innerTables = [],
+	columns = [],
+	triggers = [],
+	dictionaries = [],
+	expiry,
+}: Responses): void => {
+	jest.mocked(executeQuery).mockImplementation(async (_, query, params): Promise<never[]> => {
 		const find = (): unknown[] => {
 			if (query.includes('rowIdSettings')) {
 				return [{ now: 1797781524, databases: 1, rowIdSettings: 2 }];
@@ -76,12 +84,27 @@ const respond = ({ objects = [marker], columns = [], triggers = [], dictionaries
 				return triggers;
 			}
 
-			return query.includes('system.columns') ? columns : objects;
+			if (query.includes('system.columns')) {
+				return columns;
+			}
+
+			return params?.prefix === '.inner' ? innerTables : objects;
 		};
 
 		return find() as never[];
 	});
 };
+
+const copiedTags = '.inner_id.tags.22222222-2222-2222-2222-222222222222';
+const copiedSeries: Stored = {
+	...stored('table', 'd.ts', 'TimeSeries', 'TimeSeries'),
+	uuid: '22222222-2222-2222-2222-222222222222',
+	comment: 'd..inner_id.*.11111111-1111-1111-1111-111111111111',
+};
+const copiedInnerTables: Stored[] = [
+	{ table: copiedTags, engine: 'MergeTree', engineFull: rowIdEngine },
+	{ table: '.inner_id.tags.33333333-3333-3333-3333-333333333333', engine: 'MergeTree', engineFull: rowIdEngine },
+];
 
 const statements = (): string[] =>
 	command.mock.calls
@@ -117,6 +140,61 @@ beforeEach(() => {
 
 afterEach(() => {
 	jest.restoreAllMocks();
+});
+
+describe('inner tables of a TimeSeries copy', () => {
+	const real = (uuid: string): string => `d..inner_id.tags.${uuid}`;
+
+	beforeEach(() => respond({ objects: [marker, copiedSeries], innerTables: copiedInnerTables }));
+
+	test('are found by the UUID of the copy, under the name of the real table', async () => {
+		await session().clear(id, [real('11111111-1111-1111-1111-111111111111')]);
+
+		expect(statements()).toEqual([`TRUNCATE TABLE \`box\`.\`${copiedTags}\``]);
+	});
+
+	test('of another table are never touched', async () => {
+		await expect(session().read(id, real('33333333-3333-3333-3333-333333333333'), false)).rejects.toThrow(
+			'is not part of this sandbox',
+		);
+	});
+
+	test('the copy itself is copied as text with its declared types, because ClickHouse reads it with others', async () => {
+		respond({
+			objects: [marker, copiedSeries],
+			columns: [{ name: 'metric_name', type: 'String', defaultKind: '' }],
+		});
+		queryText.mockResolvedValue('');
+		await session().copyText(id, 'd.ts', null);
+
+		expect(queryText.mock.calls[0][0].query).toContain("SELECT CAST(`metric_name`, 'String') AS `metric_name` FROM");
+	});
+
+	test('are named in errors like any other copy, but real inner tables keep their names', async () => {
+		const used: SandboxSession = session();
+		const describeAll = (type: string, message: string): string[] =>
+			[copiedTags, '.inner_id.tags.33333333-3333-3333-3333-333333333333'].map((table) =>
+				describeSandboxError({ code: '1', type, message: message.replace('?', table) }, used.innerTables),
+			);
+
+		await used.clear(id, []);
+
+		expect(describeAll('ACCESS_DENIED', 'u: Not enough privileges. Grant ALTER DELETE ON box.`?`.')).toEqual([
+			'Not enough privileges. Grant ALTER DELETE ON box.*.',
+			'Not enough privileges. Grant ALTER DELETE ON box.`.inner_id.tags.33333333-3333-3333-3333-333333333333`.',
+		]);
+		expect(describeAll('NO_SUCH_COLUMN_IN_TABLE', 'No such column x in table box.`?`')).toEqual([
+			`No such column x in table ${real('11111111-1111-1111-1111-111111111111')}`,
+			'No such column x in table box.`.inner_id.tags.33333333-3333-3333-3333-333333333333`',
+		]);
+	});
+
+	test('are dropped by ClickHouse together with the copy', async () => {
+		await session().drop(id);
+
+		expect(statements().filter((query) => query.includes('.inner'))).toEqual([]);
+		expect(statements()).toContain(`DROP TABLE IF EXISTS \`box\`.\`${copiedSeries.table}\``);
+	});
 });
 
 describe('ClickHouse settings', () => {
@@ -240,6 +318,20 @@ describe('open', () => {
 			{ name: 'd.b', problem: null, note: null, isWarning: false, engine: null },
 		]);
 		expect(statements()).not.toContain(view.statement);
+	});
+
+	test('a view reads the inner table that ClickHouse created for the copy', async () => {
+		const real = 'd..inner_id.tags.11111111-1111-1111-1111-111111111111';
+		const series = step('table', 'd.ts');
+		const inner = step('table', real, { statement: null, requires: [series.name], createdBy: series.name });
+		const view = step('view', 'd.v', { statement: `SELECT FROM \`${inner.name}\``, requires: [inner.name] });
+
+		respond({ objects: [marker, copiedSeries], innerTables: copiedInnerTables });
+
+		const { objects } = await open([series, inner, view]);
+
+		expect(statements()).toContain(`SELECT FROM \`${copiedTags}\``);
+		expect(objects.map(({ problem }) => problem)).toEqual([null, null, null]);
 	});
 
 	test('a view that would feed itself is dropped, with a warning', async () => {
@@ -696,7 +788,7 @@ describe('changes', () => {
 	describe('copying real rows', () => {
 		const realRows = { name: 'stream of the real table' };
 		const readReal: jest.Mock = jest.fn();
-		const source = (limit: number, engine: string = 'MergeTree'): SandboxCopySource => ({
+		const source = (limit: number, engine = 'MergeTree'): SandboxCopySource => ({
 			client: { exec: readReal } as unknown as ClickHouseClient,
 			table: { database: 'real', table: 'a' },
 			engine,

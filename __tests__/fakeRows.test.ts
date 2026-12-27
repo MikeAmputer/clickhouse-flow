@@ -10,7 +10,7 @@ const makeColumn = (name: string, type: string, overrides: Partial<SandboxColumn
 	...overrides,
 });
 
-const compose = (columns: SandboxColumn[], count: number = 50, firstId: number = 1): SandboxInputRow[] =>
+const compose = (columns: SandboxColumn[], count = 50, firstId = 1): SandboxInputRow[] =>
 	composeFakeRows(faker, columns, count, firstId);
 
 const valuesOf = (name: string, type: string): (string | null | undefined)[] =>
@@ -110,6 +110,13 @@ describe('types', () => {
 
 	test('a column of an unknown type keeps its default', () => {
 		expect(compose([makeColumn('thing', 'Tuple(String, Object)')], 1)).toEqual([{}]);
+	});
+
+	test.each([
+		"Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8('unknown' = 0), schema Int8))",
+		"SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8('unknown' = 0))))",
+	])('native histograms stay empty: %s', (type) => {
+		expect(new Set(valuesOf('histograms', type))).toEqual(new Set(['[]']));
 	});
 });
 
