@@ -111,6 +111,13 @@ describe('types', () => {
 	test('a column of an unknown type keeps its default', () => {
 		expect(compose([makeColumn('thing', 'Tuple(String, Object)')], 1)).toEqual([{}]);
 	});
+
+	test.each([
+		"Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8('unknown' = 0), schema Int8))",
+		"SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8('unknown' = 0))))",
+	])('native histograms stay empty: %s', (type) => {
+		expect(new Set(valuesOf('histograms', type))).toEqual(new Set(['[]']));
+	});
 });
 
 describe('names', () => {

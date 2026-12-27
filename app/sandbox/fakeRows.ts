@@ -1,5 +1,12 @@
+/**
+ * Rows with fake values for a sandbox table, chosen by the name and the type of each column. A value that cannot be
+ * composed is left out, so the column gets its default.
+ *
+ * Native histograms of TimeSeries tables stay empty: ClickHouse rejects a histogram whose buckets do not match its counts.
+ * They are tuples with the field `counter_reset_hint`.
+ */
 import type { Faker } from '@faker-js/faker';
-import { parseTupleField, parseType, type ParsedType } from './columnTypes';
+import { parseTupleField, parseType, type ParsedType, type TupleField } from './columnTypes';
 import type { SandboxCell, SandboxColumn, SandboxInputRow } from './session';
 import { listEnumNames } from './cellValues';
 import { toCell } from './cellText';
@@ -14,6 +21,7 @@ type Coordinates = [number, number];
 const referenceCount = 20;
 const recentDays = 30;
 const nullProbability = 0.1;
+const histogramField = 'counter_reset_hint';
 
 const idNameRegex = /^id$|_id$|[a-z]I[dD]$/;
 const flagNameRegex = /^(?:is|has|can|was)_|^(?:is|has|can|was)[A-Z]|_flag$|deleted$|enabled$|active$/;
@@ -221,9 +229,11 @@ function composeByType(faker: Faker, name: string, { name: type, args }: ParsedT
 				Array.from({ length: composeLength(faker) }, () => [nested('key', args[0]), nested('', args[1])]),
 			);
 		case 'Tuple': {
-			const fields: unknown[] = args.map(parseTupleField).map((field) => nested(field.name ?? '', field.type));
+			const fields: TupleField[] = args.map(parseTupleField);
+			const isHistogram: boolean = fields.some((field) => field.name === histogramField);
+			const values: unknown[] = isHistogram ? [undefined] : fields.map((field) => nested(field.name ?? '', field.type));
 
-			return fields.includes(undefined) ? undefined : fields;
+			return values.includes(undefined) ? undefined : values;
 		}
 		default:
 			return undefined;
