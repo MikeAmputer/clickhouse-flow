@@ -302,8 +302,9 @@ export type Security = {
 	mode: (SourceRange & { name: 'DEFINER' | 'INVOKER' | 'NONE' }) | null;
 };
 
-export type TimeSeriesTarget = {
+export type TimeSeriesTarget = SourceRange & {
 	table: TableName | null;
+	columns: ItemList | null;
 	storage: Storage | null;
 };
 

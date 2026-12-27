@@ -23,7 +23,7 @@ type PossibleOwner = {
 };
 
 const temporaryNameRegex = /^\.tmp\.inner(?:_id)?\./;
-const kindRegex = /^(\.inner(?:_id)?\.)[^.]+\./;
+const kindRegex = /^(\.inner(?:_id)?\.)([^.]+)\./;
 const uuidNameRegex = /(\.inner_id\.(?:\w+\.)?)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/g;
 
 export function isTemporaryInnerTable(name: string): boolean {
@@ -43,6 +43,10 @@ export function listInnerTablePatterns(owner: PossibleOwner): string[] {
 
 export function listPossiblePatterns(name: string): string[] {
 	return [name, name.replace(kindRegex, '$1*.')];
+}
+
+export function fillInnerTablePattern(pattern: string, name: string): string {
+	return pattern.replace('*', () => name.match(kindRegex)?.[2] ?? '*');
 }
 
 export function nameInnerTablesByOwner(text: string, ownerNames: ReadonlyMap<string, string>): string {

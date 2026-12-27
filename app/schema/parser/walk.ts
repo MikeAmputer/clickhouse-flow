@@ -9,11 +9,13 @@ import type {
 	CommonTable,
 	CreateStatement,
 	Expression,
+	ItemList,
 	JoinKind,
 	ListItem,
 	Pipe,
 	Query,
 	Select,
+	Storage,
 	TableElement,
 	TableSource,
 } from './ast';
@@ -29,23 +31,32 @@ export type Visitor = {
 const noNames: CommonTableNames = new Set();
 
 export function walkStatement(statement: CreateStatement, visitor: Visitor): void {
-	const { columns, storage, asFunction, query }: CreateStatement = statement;
+	const { columns, storage, timeSeriesTargets, asFunction, query }: CreateStatement = statement;
 
-	columns?.items.forEach((item) => walkExpressions(listItemExpressions(item), visitor, noNames));
-	columns?.items.forEach((item) => {
-		if (item.kind === 'projection' && item.query) {
-			walkSelect(item.query, visitor, noNames);
-		}
+	[{ columns, storage }, ...timeSeriesTargets].forEach((part) => {
+		walkItems(part.columns, visitor);
+		walkStorage(part.storage, visitor);
 	});
-
-	if (storage) {
-		walkExpressions([storage.engine, ...storage.clauses.flatMap(({ expressions }) => expressions)], visitor, noNames);
-	}
 
 	walkExpressions([asFunction], visitor, noNames);
 
 	if (query) {
 		walkQuery(query, visitor);
+	}
+}
+
+function walkItems(list: ItemList | null, visitor: Visitor): void {
+	list?.items.forEach((item) => walkExpressions(listItemExpressions(item), visitor, noNames));
+	list?.items.forEach((item) => {
+		if (item.kind === 'projection' && item.query) {
+			walkSelect(item.query, visitor, noNames);
+		}
+	});
+}
+
+function walkStorage(storage: Storage | null, visitor: Visitor): void {
+	if (storage) {
+		walkExpressions([storage.engine, ...storage.clauses.flatMap(({ expressions }) => expressions)], visitor, noNames);
 	}
 }
 

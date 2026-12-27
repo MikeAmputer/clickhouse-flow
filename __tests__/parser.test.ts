@@ -318,12 +318,11 @@ describe('CREATE statements', () => {
 				"RECENT SAMPLES INNER ENGINE = ReplicatedMergeTree('/p', 'r') ORDER BY id TAGS t METRIC FAMILIES d.m",
 		);
 
-		expect(timeSeriesTargets.map(({ table, storage }) => (table ? nameOf(table) : print(storage!.engine!)))).toEqual([
-			'd.s',
-			"ReplicatedMergeTree('/p', 'r')",
-			't',
-			'd.m',
-		]);
+		expect(
+			timeSeriesTargets.map(({ table, columns, storage }) =>
+				table ? nameOf(table) : columns ? itemNames(columns.items) : print(storage!.engine!),
+			),
+		).toEqual(['d.s', ['column id'], "ReplicatedMergeTree('/p', 'r')", 't', 'd.m']);
 	});
 
 	it('reads a value of a dictionary source in the same way with any quotes', () => {

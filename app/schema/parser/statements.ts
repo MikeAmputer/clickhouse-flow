@@ -14,7 +14,8 @@
  *              CONSTRAINT name CHECK | ASSUME expression
  *              PROJECTION name (query) [WITH SETTINGS (...)] | PROJECTION name INDEX list TYPE type
  *   storage    ENGINE = name[(...)] [PARTITION BY] [PRIMARY KEY] [ORDER BY] [UNIQUE KEY] [SAMPLE BY] [TTL] [SETTINGS]
- *              After ENGINE = TimeSeries: SAMPLES | TAGS | METRICS | ... table, or SAMPLES INNER ENGINE = name ...
+ *              After ENGINE = TimeSeries: SAMPLES | TAGS | METRICS | ... table, or SAMPLES INNER COLUMNS (list) and
+ *              SAMPLES INNER ENGINE = name ... Each of them is one item of `timeSeriesTargets`
  *   REFRESH    AFTER | EVERY interval [OFFSET interval] [RANDOMIZE FOR interval] [DEPENDS ON table, ...]
  *              [SETTINGS ...] [APPEND [INCREMENTAL]]
  *   source     SOURCE(name(key value key value key (key value) ...)), without commas. A name means the same as a string:
@@ -50,6 +51,7 @@ import type {
 	StorageClause,
 	StorageKeyword,
 	TableName,
+	TimeSeriesTarget,
 } from './ast';
 import { Cursor, fail } from './Cursor';
 import { parseDataType } from './dataTypes';
@@ -284,6 +286,19 @@ function parseStatementSource(cursor: Cursor, statement: CreateStatement): boole
 }
 
 function parseTimeSeriesTarget(cursor: Cursor, statement: CreateStatement): boolean {
+	const start: number = cursor.position;
+	const add = (target: Partial<TimeSeriesTarget>): boolean => {
+		statement.timeSeriesTargets.push({
+			table: null,
+			columns: null,
+			storage: null,
+			...target,
+			...cursor.rangeFrom(start),
+		});
+
+		return true;
+	};
+
 	if (statement.storage?.engine?.name !== 'TimeSeries' || !cursor.takeAnyKeyword(timeSeriesTargetKeywords)) {
 		return false;
 	}
@@ -293,7 +308,7 @@ function parseTimeSeriesTarget(cursor: Cursor, statement: CreateStatement): bool
 	}
 
 	if (cursor.takeKeyword('INNER COLUMNS')) {
-		return parseItemList(cursor) !== null;
+		return add({ columns: parseItemList(cursor) });
 	}
 
 	if (cursor.isKeyword('INNER ENGINE') || cursor.isKeyword('ENGINE')) {
@@ -301,14 +316,10 @@ function parseTimeSeriesTarget(cursor: Cursor, statement: CreateStatement): bool
 		cursor.advance();
 		cursor.takeSymbol('=');
 
-		statement.timeSeriesTargets.push({ table: null, storage: parseStorage(cursor) });
-
-		return true;
+		return add({ storage: parseStorage(cursor) });
 	}
 
-	statement.timeSeriesTargets.push({ table: parseTableName(cursor), storage: null });
-
-	return true;
+	return add({ table: parseTableName(cursor) });
 }
 
 function parseSecurity(cursor: Cursor, security: Security): boolean {
