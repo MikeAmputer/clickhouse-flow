@@ -8,7 +8,8 @@
  *                 Buffer writes there, and at the local table otherwise
  *
  * If a view reads one table in both ways, the edge is `data`. If a table is not loaded, there is no edge to it, but an
- * unresolved reference.
+ * unresolved reference. There is none if the name may mean something else: a column, a table on another server, or a
+ * dictionary from the config of the server.
  */
 import { ChTable } from '@/app/db/tables';
 import { ChColumn } from '@/app/db/columns';
@@ -55,7 +56,7 @@ export class SchemaModel {
 			const tableTransitions = [...declaredTransitions, ...composeInnerTableTransitions(entry.table, key)];
 
 			declaredTransitions.forEach((transition) => {
-				if (transition.mayBeColumn || transition.mayBeRemote) {
+				if (transition.mayBeColumn || transition.mayBeRemote || transition.mayBeInConfig) {
 					return;
 				}
 
@@ -216,6 +217,7 @@ type TableTransition = {
 	isJoin: boolean;
 	mayBeColumn?: boolean;
 	mayBeRemote?: boolean;
+	mayBeInConfig?: boolean;
 };
 
 const writingEngines: ReadonlySet<string> = new Set(['MaterializedView', 'Buffer']);
@@ -251,7 +253,13 @@ function composeStatementTransitions(
 function composeReadTransitions(reads: TableRead[], fullName: string, respectJoins: boolean): TableTransition[] {
 	return reads
 		.filter(({ isJoin }) => respectJoins || !isJoin)
-		.map(({ name, isJoin, mayBeColumn }) => ({ source: name, target: fullName, isJoin, mayBeColumn }));
+		.map(({ name, isJoin, mayBeColumn, mayBeInConfig }) => ({
+			source: name,
+			target: fullName,
+			isJoin,
+			mayBeColumn,
+			mayBeInConfig,
+		}));
 }
 
 function composeReferenceTransitions(
@@ -259,10 +267,10 @@ function composeReferenceTransitions(
 	respectJoins: boolean,
 	tables: ReadonlyMap<string, TableEntry>,
 ): TableTransition[] {
-	const { names, bufferTarget, dictionarySource, loading }: ObjectDefinition = definition;
+	const { names, bufferTarget, dictionarySource, mayBeInConfig, loading }: ObjectDefinition = definition;
 	const mayBeRemote: boolean = loading?.isRemote ?? false;
 	const result: TableTransition[] = dictionarySource
-		? [{ source: dictionarySource, target: fullName, isJoin: false, mayBeRemote }]
+		? [{ source: dictionarySource, target: fullName, isJoin: false, mayBeRemote, mayBeInConfig }]
 		: [];
 
 	if (bufferTarget && bufferTarget !== fullName) {
@@ -283,11 +291,12 @@ function composeReferenceTransitions(
 	}
 
 	if (respectJoins) {
-		findLookups(names, table).forEach((candidates) => {
+		findLookups(names, table).forEach(({ candidates, mayBeInConfig }) => {
 			result.push({
 				source: candidates.find((name) => tables.has(name)) ?? candidates[0],
 				target: fullName,
 				isJoin: true,
+				mayBeInConfig,
 			});
 		});
 	}

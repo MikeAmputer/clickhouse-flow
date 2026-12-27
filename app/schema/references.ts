@@ -11,6 +11,9 @@
  *
  * In that QUERY, `x IN ids` and in(x, ids) may also mean a column, and ClickHouse looks for a column first. So
  * `mayBeColumn` is true if a table that the query reads has a column `ids`.
+ *
+ * A dictionary may also come from the config of the server. Such dictionaries have no database, and we don't load them. So
+ * `mayBeInConfig` is true if the name of a dictionary has no database: if we don't find it, it isn't a broken reference.
  */
 import type { ChTable } from '@/app/db/tables';
 import type { NameUse } from './names';
@@ -21,14 +24,21 @@ export type TableRead = {
 	name: string;
 	isJoin: boolean;
 	mayBeColumn: boolean;
+	mayBeInConfig: boolean;
+};
+
+export type Lookup = {
+	candidates: [string, ...string[]];
+	mayBeInConfig: boolean;
 };
 
 export type HasColumn = (table: string, column: string) => boolean;
 
 type ReadKind = (typeof readOrder)[number];
 
-type FoundRead = TableRead & {
+type FoundRead = Omit<TableRead, 'mayBeInConfig'> & {
 	kind: ReadKind;
+	mayBeInConfig?: boolean;
 	bareSet?: string;
 };
 
@@ -44,14 +54,21 @@ export function findJoinGetDatabases({ engine, database }: ChTable): [string, ..
 	return engine === 'View' || database === serverDefaultDatabase ? [database] : [serverDefaultDatabase, database];
 }
 
-export function findLookups(names: readonly NameUse[], table: ChTable): [string, ...string[]][] {
+export function findLookups(names: readonly NameUse[], table: ChTable): Lookup[] {
 	const [first, ...others] = findJoinGetDatabases(table);
 
-	return names.flatMap((use): [string, ...string[]][] => {
+	return names.flatMap((use): Lookup[] => {
 		if (use.kind === 'dictionary') {
 			const isColumn: boolean = use.node.form === 'names' && use.node.names.length === 1;
 
-			return isColumn ? [] : [[resolveArgument(use.node, table.database)]];
+			return isColumn
+				? []
+				: [
+						{
+							candidates: [resolveArgument(use.node, table.database)],
+							mayBeInConfig: use.node.database === null,
+						},
+					];
 		}
 
 		if (use.kind !== 'join-table') {
@@ -60,7 +77,12 @@ export function findLookups(names: readonly NameUse[], table: ChTable): [string,
 
 		const resolve = (database: string): string => resolveArgument(use.node, database);
 
-		return [use.node.database === null ? [resolve(first), ...others.map(resolve)] : [resolve(first)]];
+		return [
+			{
+				candidates: use.node.database === null ? [resolve(first), ...others.map(resolve)] : [resolve(first)],
+				mayBeInConfig: false,
+			},
+		];
 	});
 }
 
@@ -97,6 +119,7 @@ export function findReads(
 							name: resolveArgument(use.node, database),
 							isJoin: use.join !== 'first',
 							mayBeColumn: false,
+							mayBeInConfig: use.node.database === null,
 						},
 					];
 				case 'set': {
@@ -122,9 +145,10 @@ export function findReads(
 		.sort((a, b) => readOrder.indexOf(a.kind) - readOrder.indexOf(b.kind));
 	const sources: FoundRead[] = reads.filter(({ kind }) => kind !== 'in' && kind !== 'in-function');
 
-	return reads.map(({ name, isJoin, mayBeColumn, bareSet }) => ({
+	return reads.map(({ name, isJoin, mayBeColumn, mayBeInConfig = false, bareSet }) => ({
 		name,
 		isJoin,
 		mayBeColumn: mayBeColumn || (bareSet !== undefined && sources.some((source) => hasColumn(source.name, bareSet))),
+		mayBeInConfig,
 	}));
 }

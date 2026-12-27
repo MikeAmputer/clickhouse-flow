@@ -64,7 +64,7 @@ The model has three methods:
 |---|---|
 | `getTables(mapper)` | Every object: its row from `system.tables`, its columns and its `ObjectDefinition` |
 | `getEdges()` | `{ source, target, type }`, where the type is `data`, `join` or `distributed` |
-| `getUnresolvedReferences()` | Names that point to tables we did not load |
+| `getUnresolvedReferences()` | Names that point to tables we did not load. A dictionary without a database is not one of them: it may come from the server config |
 
 The schema is not cached. Each load of the canvas, each opened sandbox and each MCP call that needs the schema reads it again and builds a new model. For the canvas and the comparison, this happens in the browser. For MCP and the sandbox, it happens on the server.
 

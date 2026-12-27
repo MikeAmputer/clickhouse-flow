@@ -1248,6 +1248,36 @@ describe('SchemaModel unresolved references', () => {
 		]);
 	});
 
+	describe('a dictionary', () => {
+		const usesOf = (name: string): [string, ChTable][] => [
+			['dictGet()', view(`CREATE VIEW db.v AS SELECT dictGet('${name}', 'x', id) FROM db.src`)],
+			['dictHas()', view(`CREATE VIEW db.v AS SELECT dictHas('${name}', id) FROM db.src`)],
+			['naiveBayesClassifier()', view(`CREATE VIEW db.v AS SELECT naiveBayesClassifier('${name}', text) FROM db.src`)],
+			['dictionary()', view(`CREATE VIEW db.v AS SELECT * FROM dictionary('${name}')`)],
+			['JOIN dictionary()', view(`CREATE VIEW db.v AS SELECT * FROM db.src JOIN dictionary('${name}') AS d USING id`)],
+			[
+				'a column default',
+				makeTable('db', 'v', {
+					createCommand: `CREATE TABLE db.v (id UInt64, x String DEFAULT dictGet('${name}', 'x', id)) ENGINE = MergeTree`,
+				}),
+			],
+			['ENGINE = Dictionary', makeTable('db', 'v', { engine: 'Dictionary', engineFull: `Dictionary('${name}')` })],
+		];
+		const source: ChTable = makeTable('db', 'src');
+
+		test.each(usesOf('gone'))('without a database may be in the config of the server: %s', (_, table) => {
+			expect(referencesOf([source, table])).toEqual([]);
+		});
+
+		test.each(usesOf('found'))('without a database is linked when it exists: %s', (_, table) => {
+			expect(transitionsOf([source, makeTable('db', 'found'), table], true)).toContainEqual(['db.found', 'db.v']);
+		});
+
+		test.each(usesOf('db.gone'))('with a database is reported when it is missing: %s', (_, table) => {
+			expect(referencesOf([source, table])).toEqual([expect.objectContaining({ reference: 'db.gone' })]);
+		});
+	});
+
 	describe('a name without a database after IN in the query of a dictionary', () => {
 		const readMissing = (query: string, tables: ChTable[] = [makeTable('db', 'src')]): string[] =>
 			new SchemaModel(

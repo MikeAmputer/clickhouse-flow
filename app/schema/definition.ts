@@ -9,6 +9,7 @@
  *   distributed       cluster and local table of ENGINE = Distributed('cluster', 'database', 'table', ...)
  *   bufferTarget      table that ENGINE = Buffer('database', 'table', ...) writes to
  *   dictionarySource  the dictionary of ENGINE = Dictionary('database.name'), or the TABLE that a dictionary loads
+ *   mayBeInConfig     true if that dictionary has no database, so it may come from the config of the server
  *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...)
  *   projections       projections of a table, as text
  *   unreadable        parts of the statement that the parser could not read, usually none
@@ -93,6 +94,7 @@ export type ObjectDefinition = {
 	bufferTarget: string | null;
 	loading: DictionaryLoading | null;
 	dictionarySource: string | null;
+	mayBeInConfig: boolean;
 	projections: Projection[];
 	unreadable: string[];
 };
@@ -138,6 +140,7 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		bufferTarget: engine?.name === 'Buffer' ? linkedTable : null,
 		loading,
 		dictionarySource: engine?.name === 'Dictionary' ? linkedTable : (loading?.table ?? null),
+		mayBeInConfig: engine?.name === 'Dictionary' && linked?.database === null,
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
 		unreadable: findUnreadable(createCommand, parsed),
 	};
