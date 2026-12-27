@@ -664,6 +664,16 @@ describe('SchemaModel clauses that look like table references', () => {
 		]);
 	});
 
+	test('a window named rows does not hide the tables of the query', () => {
+		const query = 'SELECT sum(id) OVER x FROM d.events JOIN d.users USING id WINDOW rows AS (ORDER BY id), x AS (rows)';
+		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
+
+		expect(transitionsOf([events, users, view], true)).toEqual([
+			['d.events', 'd.mv'],
+			['d.users', 'd.mv'],
+		]);
+	});
+
 	test('a JOIN after an ARRAY JOIN is still a reference', () => {
 		const view = makeView(
 			'd',

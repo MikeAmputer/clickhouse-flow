@@ -235,11 +235,7 @@ function parseWithElements(cursor: Cursor): (CommonTable | Expression)[] {
 			element ??
 				parseItemOrSkip(
 					cursor,
-					() => {
-						const expression: Expression = parseExpression(cursor, 'explicit');
-
-						return expression.alias ? expression : fail();
-					},
+					() => parseExpression(cursor, 'explicit'),
 					() => cursor.isAnyKeyword(['SELECT', 'FROM']),
 				),
 		);

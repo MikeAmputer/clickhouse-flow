@@ -12,6 +12,9 @@
  *   SUBSTRING(x FROM 1 FOR 2), OVERLAY(...)         DATE '2020-01-01', TIMESTAMP '...'
  *   EXISTS(SELECT ...), view(SELECT ...)            *, t.*, COLUMNS('regexp') APPLY f EXCEPT a REPLACE (1 AS a)
  *   f(parameters)(DISTINCT arguments) FILTER (WHERE x) RESPECT NULLS OVER (PARTITION BY a ORDER BY b ROWS ...)
+ *
+ * The brackets after `OVER` may start with the name of another window, and it may be a keyword: in `OVER (rows)` it is
+ * a name, in `OVER (rows 1 PRECEDING)` it is not. As ClickHouse, we first read the brackets without a name.
  */
 
 import type {
@@ -351,7 +354,7 @@ function parseMember(cursor: Cursor, left: Expression, start: number, nameRange:
 	const name: Name | null = cursor.takeName();
 	const member: Expression = name
 		? { kind: 'string', value: name.text, ...cursor.rangeFrom(memberStart) }
-		: parseNumber(cursor);
+		: parseOperand(cursor);
 
 	return createCall('tupleElement', nameRange, [left, member], cursor.rangeFrom(start), true);
 }
@@ -868,15 +871,22 @@ function parseFilter(cursor: Cursor): Expression {
 }
 
 export function parseWindow(cursor: Cursor): WindowDefinition {
+	return (
+		cursor.attempt(() => parseWindowDefinition(cursor, false)) ??
+		cursor.attempt(() => parseWindowDefinition(cursor, true)) ??
+		fail()
+	);
+}
+
+function parseWindowDefinition(cursor: Cursor, hasParent: boolean): WindowDefinition {
 	const start: number = cursor.position;
 	const expressions: Expression[] = [];
-	const isClause = (): boolean =>
-		cursor.isAnyKeyword(['PARTITION BY', 'ORDER BY']) || cursor.isSymbol(')') || isFrame();
 	const isFrame = (): boolean => cursor.isAnyKeyword(['ROWS', 'RANGE', 'GROUPS']);
+	const isClause = (): boolean => cursor.isKeyword('ORDER BY') || isFrame();
 
 	cursor.expectSymbol('(');
 
-	if (!isClause()) {
+	if (hasParent) {
 		cursor.expectName();
 	}
 

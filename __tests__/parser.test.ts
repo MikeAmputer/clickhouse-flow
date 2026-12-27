@@ -116,6 +116,9 @@ describe('expressions', () => {
 		['a IS NOT NULL', 'isNotNull(a)'],
 		['-a.1', 'negate(tupleElement(a, 1))'],
 		['a[1].b', "tupleElement(arrayElement(a, 1), 'b')"],
+		['a.(1 AS b)', 'tupleElement(a, 1 as b)'],
+		['(a AS t).(1 AS b).c', "tupleElement(tupleElement(a as t, 1 as b), 'c')"],
+		["a.('x')", "tupleElement(a, 'x')"],
 		['x -> x + 1', 'lambda(x, plus(x, 1))'],
 		['(x, y) -> x', 'lambda(tuple(x, y), x)'],
 		['a::Nullable(String)', 'cast(a, Nullable(String))'],
@@ -182,6 +185,33 @@ describe('queries', () => {
 
 		expect(table).toMatchObject({ kind: 'common-table', name: { text: 'a' } });
 		expect(expression).toMatchObject({ kind: 'literal', alias: { text: 'b' } });
+	});
+
+	it.each([
+		['WITH ((SELECT 1) AS a, 2 AS b) SELECT a', 'tuple(<subquery> as a, 2 as b)'],
+		['WITH (1 AS a) SELECT a', '1 as a'],
+		['WITH f(1) SELECT 1', 'f(1)'],
+	])('reads an expression without a name in %s', (sql, expected) => {
+		expect((readSelect(sql).with as Expression[]).map(print)).toEqual([expected]);
+	});
+
+	it.each([
+		['(rows)', []],
+		['(range PARTITION BY a)', ['a']],
+		['(groups ORDER BY a ROWS 1 PRECEDING)', ['a', '1']],
+		['(rows ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)', ['1']],
+		['(partition ORDER BY a)', ['a']],
+		['(w)', []],
+		['()', []],
+		['(ROWS 1 PRECEDING)', ['1']],
+		['(RANGE BETWEEN UNBOUNDED PRECEDING AND 2 FOLLOWING)', ['2']],
+	])('reads the window %s', (sql, expected) => {
+		const { clauses } = readSelect(`SELECT sum(v) OVER ${sql} FROM d.t WINDOW w AS (ORDER BY b), x AS ${sql}`);
+		const [call] = clauses[0].expressions;
+		const window = call.kind === 'function' && call.window && 'expressions' in call.window ? call.window : null;
+
+		expect(window?.expressions.map(print)).toEqual(expected);
+		expect(clauses[1].expressions.map(print)).toEqual(['b', ...expected]);
 	});
 
 	it('reads clauses, set operators and pipes', () => {
