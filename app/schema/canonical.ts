@@ -9,8 +9,9 @@
  *
  * Options:
  *
- *   objectNames         new names for tables, from diff.ts: .inner_id.<uuid> becomes .inner.<view>. The UUID makes such a
- *                       name unique, so it is replaced everywhere: in names and in strings, whatever they are used for
+ *   ownerNames          owners of inner tables by UUID, from diff.ts. The UUID differs between servers, so the name of the
+ *                       owner replaces it: .inner_id.<uuid> becomes .inner_id.<view>. This is done in the finished text,
+ *                       because ClickHouse and people write such a name in many places: names, strings, paths, comments
  *   maskEnvironment     also hides values that differ between servers: hosts, users, passwords, clusters, DEFINER
  *   ignoreReplication   ReplicatedMergeTree('/path', 'replica') is the same as MergeTree
  *
@@ -22,6 +23,7 @@ import type { ObjectDefinition, DictionaryLoading } from './definition';
 import { findExpressionNames, type NameUse } from './names';
 import { findBaseEngine, removeReplicaArguments } from './replication';
 import { applyEdits, findFirstFrom, replaceRange, type Edit } from './edits';
+import { nameInnerTablesByOwner } from './innerTables';
 import type { TableArgument } from './tableArguments';
 import {
 	parseExpressions,
@@ -44,7 +46,7 @@ export type Normalization = {
 	databases: ReadonlySet<string>;
 	tableNames?: ReadonlySet<string>;
 	columnNames?: ReadonlySet<string>;
-	objectNames: ReadonlyMap<string, string>;
+	ownerNames: ReadonlyMap<string, string>;
 	maskEnvironment: boolean;
 	ignoreReplication: boolean;
 };
@@ -106,33 +108,35 @@ export function canonicalizeDefinition(
 	options: Normalization,
 ): CanonicalDefinition {
 	const { statement } = definition;
+	const { ownerNames }: Normalization = options;
 	const sql: string = table.createCommand;
 	const tokens: Token[] = tokenize(sql);
-	const engineName: string = canonicalText(table.engineFull || table.engine);
+	const engineName: string = render(tokenize(table.engineFull || table.engine), [], ownerNames);
+	const renderSelect = (): string => render(tokenize(table.asSelect ?? ''), [], ownerNames);
 
 	if (!statement) {
 		return {
 			engine: engineName,
 			ttl: '',
-			query: canonicalText(table.asSelect ?? ''),
+			query: renderSelect(),
 			clauses: '',
 			elements: [],
 			columnOptions: new Map(),
 			comment: '',
 			columnComments: new Map(),
-			whole: render(tokens, []),
+			whole: render(tokens, [], ownerNames),
 		};
 	}
 
 	const { columns, storage, dictionary, query, comment } = statement;
 	const context: Context = { options, placeholders: canonicalPlaceholders };
-	const nameEdits: Edit[] = findNameEdits(tokens, definition, statement, context);
+	const nameEdits: Edit[] = findNameEdits(definition, statement, context);
 	const edits: Edit[] = [
 		...nameEdits,
 		...(options.maskEnvironment ? findMasks(statement) : []),
 		...(options.ignoreReplication ? findEngines(statement).flatMap(findReplicationEdits) : []),
 	];
-	const renderEdited: RenderRange = createRenderer(tokens, edits);
+	const renderEdited: RenderRange = createRenderer(tokens, edits, ownerNames);
 	const renderRange = (range: SourceRange | null | undefined): string => (range ? renderEdited(range) : '');
 	const settings: Edit[] = storage?.settings
 		? [replaceRange(storage.settings, sortSettings(storage.settings.settings, renderRange))]
@@ -159,8 +163,8 @@ export function canonicalizeDefinition(
 			.filter(({ keyword }) => keyword === 'TTL')
 			.map(renderRange)
 			.join(' '),
-		query: query ? render(tokens, nameEdits, query) : canonicalText(table.asSelect ?? ''),
-		clauses: render(tokens, [...edits, ...settings, ...separateParts.flatMap(removal)], statement),
+		query: query ? render(tokens, nameEdits, ownerNames, query) : renderSelect(),
+		clauses: render(tokens, [...edits, ...settings, ...separateParts.flatMap(removal)], ownerNames, statement),
 		elements: otherItems.map(renderRange).sort(),
 		columnOptions: new Map(
 			columnItems.map(({ name, modifiers }): [string, string] => [
@@ -178,7 +182,12 @@ export function canonicalizeDefinition(
 				renderRange(modifiers.find(({ keyword }) => keyword === 'COMMENT')),
 			]),
 		),
-		whole: render(tokens, [...edits, ...settings, ...[commentRange, ...columnComments].flatMap(removal)], statement),
+		whole: render(
+			tokens,
+			[...edits, ...settings, ...[commentRange, ...columnComments].flatMap(removal)],
+			ownerNames,
+			statement,
+		),
 	};
 }
 
@@ -186,13 +195,11 @@ export function canonicalExpression(sql: string, options: Normalization): string
 	const expressions: Expression[] = parseExpressions(sql)?.value ?? [];
 	const context: Context = { options, placeholders: canonicalPlaceholders };
 
-	const tokens: Token[] = tokenize(sql);
-
-	return render(tokens, [...renameObjects(tokens, options), ...editNames(findExpressionNames(expressions), context)]);
+	return render(tokenize(sql), editNames(findExpressionNames(expressions), context), options.ownerNames);
 }
 
 export function canonicalText(sql: string): string {
-	return render(tokenize(sql), []);
+	return render(tokenize(sql), [], new Map());
 }
 
 export function withoutDatabaseNames({ table, definition }: DefinedTable, options: Normalization): string {
@@ -200,15 +207,12 @@ export function withoutDatabaseNames({ table, definition }: DefinedTable, option
 	const sql: string = table.createCommand;
 	const context: Context = { options, placeholders: readablePlaceholders };
 
-	return statement ? applyEdits(sql, findNameEdits(tokenize(sql), definition, statement, context)) : sql;
+	const text: string = statement ? applyEdits(sql, findNameEdits(definition, statement, context)) : sql;
+
+	return nameInnerTablesByOwner(text, options.ownerNames);
 }
 
-function findNameEdits(
-	tokens: readonly Token[],
-	{ names, loading }: ObjectDefinition,
-	statement: CreateStatement,
-	context: Context,
-): Edit[] {
+function findNameEdits({ names, loading }: ObjectDefinition, statement: CreateStatement, context: Context): Edit[] {
 	const { name, target, asTable, refresh, timeSeriesTargets, dictionary } = statement;
 	const tables: (TableName | null)[] = [
 		name,
@@ -219,7 +223,6 @@ function findNameEdits(
 	];
 
 	return [
-		...renameObjects(tokens, context.options),
 		...tables.flatMap((table) => (table ? editTableName(table.database, table.table, context) : [])),
 		...editNames(names, context),
 		...findEngines(statement).flatMap((engine) => editEnginePath(engine, context)),
@@ -227,22 +230,6 @@ function findNameEdits(
 			? editSource(dictionary.source.arguments, loading, context)
 			: []),
 	];
-}
-
-function renameObjects(tokens: readonly Token[], { objectNames }: Normalization): Edit[] {
-	if (objectNames.size === 0) {
-		return [];
-	}
-
-	return tokens.flatMap((token): Edit[] => {
-		const isString: boolean = token.kind === 'string';
-		const renamed: string | undefined =
-			isString || token.kind === 'quoted' ? objectNames.get(unquote(token.text)) : undefined;
-
-		return renamed === undefined
-			? []
-			: [replaceRange(token, isString ? quoteString(renamed) : quoteIdentifier(renamed))];
-	});
 }
 
 function findEngines({ storage, timeSeriesTargets }: CreateStatement): FunctionCall[] {
@@ -325,17 +312,30 @@ function editEnginePath(engine: FunctionCall, context: Context): Edit[] {
 	return findBaseEngine(engine.name) ? editPath(first, context) : [];
 }
 
-function editPath(argument: Expression | undefined, { options, placeholders }: Context): Edit[] {
+function editPath(argument: Expression | undefined, context: Context): Edit[] {
 	if (argument?.kind !== 'string' || !argument.value.includes('/')) {
 		return [];
 	}
 
 	const path: string = argument.value
 		.split('/')
-		.map((segment) => (options.databases.has(segment) ? placeholders.database : segment))
+		.map((segment) => editPathSegment(segment, context))
 		.join('/');
 
 	return path === argument.value ? [] : [replaceRange(argument, quoteString(path))];
+}
+
+function editPathSegment(segment: string, { options, placeholders }: Context): string {
+	const { databases, tableNames }: Normalization = options;
+	const dot: number = segment.indexOf('.');
+	const isFullName: boolean =
+		dot > 0 && databases.has(segment.slice(0, dot)) && tableNames?.has(segment.slice(dot + 1)) === true;
+
+	if (databases.has(segment)) {
+		return placeholders.database;
+	}
+
+	return isFullName ? `${placeholders.database}${segment.slice(dot)}` : segment;
 }
 
 function editSource(
@@ -353,7 +353,6 @@ function editSource(
 		}
 
 		const query: string = applyEdits(queryText, [
-			...renameObjects(tokenize(queryText), options),
 			...editNames(names, { options, placeholders: { ...placeholders, qualifier: `${placeholders.database}.` } }),
 		]);
 
@@ -460,12 +459,17 @@ function removal(range: SourceRange | null | undefined): Edit[] {
 function render(
 	tokens: readonly Token[],
 	edits: readonly Edit[],
+	ownerNames: ReadonlyMap<string, string>,
 	range: SourceRange = { start: 0, end: Infinity },
 ): string {
-	return createRenderer(tokens, edits)(range);
+	return createRenderer(tokens, edits, ownerNames)(range);
 }
 
-function createRenderer(tokens: readonly Token[], edits: readonly Edit[]): RenderRange {
+function createRenderer(
+	tokens: readonly Token[],
+	edits: readonly Edit[],
+	ownerNames: ReadonlyMap<string, string>,
+): RenderRange {
 	const widest: Map<number, Edit> = new Map();
 
 	edits.forEach((edit) => {
@@ -502,7 +506,7 @@ function createRenderer(tokens: readonly Token[], edits: readonly Edit[]): Rende
 			}
 		}
 
-		return parts.filter(Boolean).join(' ');
+		return nameInnerTablesByOwner(parts.filter(Boolean).join(' '), ownerNames);
 	};
 }
 

@@ -432,6 +432,35 @@ describe('a replaced object warns that it does not behave as in production', () 
 		);
 	});
 
+	test('a TimeSeries table and its inner tables', () => {
+		const inner = '.inner_id.samples.uuid-ts';
+		const samples: ChTable = {
+			...table(inner),
+			createCommand: `CREATE TABLE d.\`${inner}\` (\`id\` UInt64) ENGINE = MergeTree ORDER BY id`,
+		};
+		const result = plan([table('ts', 'TimeSeries'), samples], 'ts');
+
+		expect(result.engines.get('d.ts')).toBe('MergeTree');
+		expect(warningOf(result, 'ts')).toBe(
+			'Not the real behavior. In production this TimeSeries table splits the rows written to it between other tables, and reads them back from there. ' +
+				'Here it is a MergeTree table that keeps the rows itself, so they do not reach those tables, and you cannot see how they would be stored.',
+		);
+		expect(warningOf(result, inner)).toBe(
+			'Not the real behavior. In production d.ts fills this table. Here nothing writes into it: put rows here yourself, or import them.',
+		);
+	});
+
+	test('the inner table of a view, which the view fills, has no warning', () => {
+		const inner = '.inner_id.uuid-mv';
+		const mv = makeObject('mv', 'MaterializedView', {
+			createCommand: 'CREATE MATERIALIZED VIEW d.mv (`id` UInt64) ENGINE = MergeTree ORDER BY id AS SELECT id FROM d.a',
+			asSelect: 'SELECT id FROM d.a',
+		});
+		const result = plan([table('a'), mv, table(inner)], 'a');
+
+		expect(warningOf(result, inner)).toBeUndefined();
+	});
+
 	test('an external table that views write to', () => {
 		const result = plan([table('a'), table('f', "File('CSV')"), matView('mv', 'd.f', 'SELECT id FROM d.a')], 'a');
 

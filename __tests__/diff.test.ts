@@ -845,7 +845,13 @@ describe('columns', () => {
 	});
 });
 
-describe('materialized view inner tables', () => {
+describe('inner tables', () => {
+	const uuids = {
+		prod: '11111111-1111-4111-8111-111111111111',
+		dev: '22222222-2222-4222-8222-222222222222',
+		other: '33333333-3333-4333-8333-333333333333',
+	};
+
 	const withInnerTable = (database: string, uuid: string): SchemaSide =>
 		side(database, [
 			makeTable(database, 'events'),
@@ -856,19 +862,21 @@ describe('materialized view inner tables', () => {
 		]);
 
 	test('are matched through their view despite different UUIDs', () => {
-		const diff = compare(withInnerTable('prod', 'aaa'), withInnerTable('dev', 'bbb'));
+		const diff = compare(withInnerTable('prod', uuids.prod), withInnerTable('dev', uuids.dev));
 
 		expect(diff.objects.map(({ key, status }) => [key, status])).toEqual([
-			['.inner.daily', 'same'],
+			['.inner_id.daily', 'same'],
 			['daily', 'same'],
 			['events', 'same'],
 		]);
 	});
 
 	test('keep their edge from the view', () => {
-		const diff = compare(withInnerTable('prod', 'aaa'), withInnerTable('dev', 'bbb'));
+		const diff = compare(withInnerTable('prod', uuids.prod), withInnerTable('dev', uuids.dev));
 
-		expect(diff.edges).toContainEqual(expect.objectContaining({ from: 'daily', to: '.inner.daily', status: 'same' }));
+		expect(diff.edges).toContainEqual(
+			expect.objectContaining({ from: 'daily', to: '.inner_id.daily', status: 'same' }),
+		);
 	});
 
 	const usesOf = (database: string, inner: string): Record<string, string> => ({
@@ -879,6 +887,16 @@ describe('materialized view inner tables', () => {
 		'remote()': `CREATE VIEW ${database}.t AS SELECT id FROM remote('h', '${database}', '${inner}')`,
 		'cluster()': `CREATE VIEW ${database}.t AS SELECT id FROM cluster('c', '${database}', '${inner}')`,
 		'mergeTreeIndex()': `CREATE VIEW ${database}.t AS SELECT 1 FROM mergeTreeIndex('${database}', '${inner}')`,
+		'Alias with one text': `CREATE TABLE ${database}.t (id UInt64) ENGINE = Alias('${database}.${inner}')`,
+		'Alias with one text in backticks': `CREATE TABLE ${database}.t (id UInt64) ENGINE = Alias(\`${database}.${inner}\`)`,
+		'remote() with one text': `CREATE VIEW ${database}.t AS SELECT id FROM remote('h', '${database}.${inner}')`,
+		'cluster() with one text': `CREATE VIEW ${database}.t AS SELECT id FROM cluster('c', '${database}.${inner}')`,
+		'loop() with one text': `CREATE VIEW ${database}.t AS SELECT id FROM loop('${database}.${inner}')`,
+		'joinGet() with one text': `CREATE VIEW ${database}.t AS SELECT joinGet('${database}.${inner}', 'a', 1)`,
+		'a replication path': `CREATE TABLE ${database}.t (id UInt64) ENGINE = ReplicatedMergeTree('/t/{shard}/${database}/${inner}', '{replica}') ORDER BY id`,
+		'a replication path with a full name': `CREATE TABLE ${database}.t (id UInt64) ENGINE = ReplicatedMergeTree('/t/{shard}/${database}.${inner}', '{replica}') ORDER BY id`,
+		'a part of a replication path': `CREATE TABLE ${database}.t (id UInt64) ENGINE = ReplicatedMergeTree('/t/x_${inner}', '{replica}') ORDER BY id`,
+		'a comment': `CREATE TABLE ${database}.t (id UInt64) ENGINE = Memory COMMENT 'filled from ${inner}'`,
 		'a column default': `CREATE TABLE ${database}.t (id UInt64 DEFAULT hasColumnInTable('${database}', '${inner}', 'id')) ENGINE = Memory`,
 		'the TABLE of a dictionary': `CREATE DICTIONARY ${database}.t (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB '${database}' TABLE '${inner}'))`,
 		'the QUERY of a dictionary': `CREATE DICTIONARY ${database}.t (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id FROM ${database}.\`${inner}\`'))`,
@@ -894,28 +912,53 @@ describe('materialized view inner tables', () => {
 		};
 		const target: string = databases ? 'prod' : 'dev';
 
-		return compare(withUse('prod', 'aaa', '.inner_id.aaa'), withUse(target, 'bbb', targetInner)).objects.find(
-			({ key }) => key.endsWith('t'),
-		);
+		return compare(
+			withUse('prod', uuids.prod, `.inner_id.${uuids.prod}`),
+			withUse(target, uuids.dev, targetInner),
+		).objects.find(({ key }) => key.endsWith('t'));
 	};
 
 	test.each(Object.keys(usesOf('', '')))('have the same name in %s', (use) => {
-		expect(compareUses(use, '.inner_id.bbb')?.status).toBe('same');
-		expect(compareUses(use, '.inner_id.other')?.status).toBe('changed');
+		expect(compareUses(use, `.inner_id.${uuids.dev}`)?.status).toBe('same');
+		expect(compareUses(use, `.inner_id.${uuids.other}`)?.status).toBe('changed');
 	});
 
 	test.each(Object.keys(usesOf('', '')))('have the same name in %s when several databases are compared', (use) => {
-		expect(compareUses(use, '.inner_id.bbb', ['prod', 'shared'])?.status).toBe('same');
+		expect(compareUses(use, `.inner_id.${uuids.dev}`, ['prod', 'shared'])?.status).toBe('same');
 	});
 
-	test.each(['.tmp.inner_id.ccc', '.tmp.inner.daily'])('a leftover %s of a refresh is left out', (name) => {
-		const target = withInnerTable('dev', 'bbb');
-		const diff = compare(withInnerTable('prod', 'aaa'), {
+	const withTimeSeries = (database: string, uuid: string, tagsKey: string): SchemaSide =>
+		side(database, [
+			makeTable(database, 'ts', { uuid, engine: 'TimeSeries', engineFull: 'TimeSeries SETTINGS version = 11' }),
+			...['samples', 'tags'].map((kind) =>
+				makeTable(database, `.inner_id.${kind}.${uuid}`, {
+					createCommand: `CREATE TABLE ${database}.\`.inner_id.${kind}.${uuid}\` (id UInt64) ENGINE = MergeTree ORDER BY ${kind === 'tags' ? tagsKey : 'id'}`,
+				}),
+			),
+		]);
+
+	test('of a TimeSeries table are matched by their kind', () => {
+		const diff = compare(withTimeSeries('prod', uuids.prod, 'id'), withTimeSeries('dev', uuids.dev, 'tuple()'));
+
+		expect(diff.objects.map(({ key, status }) => [key, status])).toEqual([
+			['.inner_id.samples.ts', 'same'],
+			['.inner_id.tags.ts', 'changed'],
+			['ts', 'same'],
+		]);
+		expect(diff.edges.map(({ from, to, status }) => [from, to, status])).toEqual([
+			['ts', '.inner_id.samples.ts', 'same'],
+			['ts', '.inner_id.tags.ts', 'same'],
+		]);
+	});
+
+	test.each([`.tmp.inner_id.${uuids.other}`, '.tmp.inner.daily'])('a leftover %s of a refresh is left out', (name) => {
+		const target = withInnerTable('dev', uuids.dev);
+		const diff = compare(withInnerTable('prod', uuids.prod), {
 			...target,
 			tables: [...target.tables, makeTable('dev', name)],
 		});
 
-		expect(diff.objects.map((object) => object.key)).toEqual(['.inner.daily', 'daily', 'events']);
+		expect(diff.objects.map((object) => object.key)).toEqual(['.inner_id.daily', 'daily', 'events']);
 	});
 });
 

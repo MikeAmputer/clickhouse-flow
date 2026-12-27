@@ -6,9 +6,11 @@ import {
 } from '../app/schema/canonical';
 import { readDefinition } from '../app/schema/definition';
 
+const innerUuids = { prod: '11111111-1111-4111-8111-111111111111', dev: '22222222-2222-4222-8222-222222222222' };
+
 const options = (database: string, overrides: Partial<Normalization> = {}): Normalization => ({
 	databases: new Set([database]),
-	objectNames: new Map(),
+	ownerNames: new Map(),
 	maskEnvironment: false,
 	ignoreReplication: false,
 	...overrides,
@@ -222,14 +224,35 @@ describe('database name', () => {
 	});
 });
 
-describe('object names', () => {
-	test('listed identifiers are renamed', () => {
-		const rename = (database: string, from: string): Normalization =>
-			options(database, { objectNames: new Map([[from, '.inner.daily']]) });
+describe('inner tables', () => {
+	const inner = (uuid: string): Normalization => options('prod', { ownerNames: new Map([[uuid, 'daily']]) });
 
-		expect(normalizeDdl('CREATE TABLE dev.`.inner_id.bbb` (x Date)', rename('dev', '.inner_id.bbb'))).toBe(
-			normalizeDdl('CREATE TABLE prod.`.inner_id.aaa` (x Date)', rename('prod', '.inner_id.aaa')),
-		);
+	test.each([
+		['a name', (name: string) => `SELECT id FROM prod.\`${name}\``],
+		['a string', (name: string) => `SELECT '${name}'`],
+		['a full name in one text', (name: string) => `ENGINE = Alias('prod.${name}')`],
+		['a part of a path', (name: string) => `ENGINE = ReplicatedMergeTree('/t/x_${name}', '{replica}')`],
+		['a comment', (name: string) => `ENGINE = Memory COMMENT 'filled from ${name} at night'`],
+	])('are named by their owner in %s', (_, compose) => {
+		const normalize = (uuid: string): string => normalizeDdl(compose(`.inner_id.${uuid}`), inner(uuid));
+
+		expect(normalize(innerUuids.prod)).toBe(normalize(innerUuids.dev));
+		expect(normalize(innerUuids.prod)).toContain('.inner_id.daily');
+	});
+
+	test('keep the kind of a TimeSeries table', () => {
+		const normalize = (kind: string, uuid: string): string =>
+			normalizeDdl(`SELECT id FROM prod.\`.inner_id.${kind}.${uuid}\``, inner(uuid));
+
+		expect(normalize('samples', innerUuids.prod)).toBe(normalize('samples', innerUuids.dev));
+		expect(normalize('samples', innerUuids.prod)).not.toBe(normalize('tags', innerUuids.dev));
+	});
+
+	test.each([
+		['an unknown owner', `.inner_id.${innerUuids.dev}`],
+		['a UUID that is not in the name of an inner table', innerUuids.prod],
+	])('leave %s as it is', (_, text) => {
+		expect(normalizeDdl(`SELECT '${text}'`, inner(innerUuids.prod))).toContain(text);
 	});
 });
 
@@ -470,19 +493,34 @@ describe('withoutDatabaseNames', () => {
 		expect(withoutDatabaseNames(sql, options('prod', { maskEnvironment: true, ignoreReplication: true }))).toBe(sql);
 	});
 
-	test('renames listed identifiers and strings', () => {
+	test('names inner tables by their owner', () => {
+		const ownerNames: Map<string, string> = new Map([[innerUuids.prod, 'daily']]);
+
 		expect(
 			withoutDatabaseNames(
-				'CREATE TABLE prod.`.inner_id.aaa` (x Date)',
-				options('prod', { objectNames: new Map([['.inner_id.aaa', '.inner.daily']]) }),
+				`CREATE TABLE prod.\`.inner_id.tags.${innerUuids.prod}\` (x Date)`,
+				options('prod', { ownerNames }),
 			),
-		).toBe('CREATE TABLE `.inner.daily` (x Date)');
+		).toBe('CREATE TABLE `.inner_id.tags.daily` (x Date)');
 		expect(
 			withoutDatabaseNames(
-				"ENGINE = Distributed('c', 'prod', '.inner_id.aaa')",
-				options('prod', { objectNames: new Map([['.inner_id.aaa', '.inner.daily']]) }),
+				`ENGINE = Distributed('c', 'prod', '.inner_id.${innerUuids.prod}')`,
+				options('prod', { ownerNames }),
 			),
-		).toBe("ENGINE = Distributed('c', '{db}', '.inner.daily')");
+		).toBe("ENGINE = Distributed('c', '{db}', '.inner_id.daily')");
+	});
+
+	test.each([
+		['a known table', 'prod.events', '{db}.events'],
+		['a file', 'prod.csv', 'prod.csv'],
+		['a table of another database', 'shared.events', 'shared.events'],
+	])('reads database.name in a path only for %s', (_, segment, expected) => {
+		expect(
+			withoutDatabaseNames(
+				`ENGINE = ReplicatedMergeTree('/t/${segment}', '{replica}')`,
+				options('prod', { tableNames: new Set(['events']) }),
+			),
+		).toBe(`ENGINE = ReplicatedMergeTree('/t/${expected}', '{replica}')`);
 	});
 });
 

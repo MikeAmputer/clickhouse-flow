@@ -63,7 +63,7 @@ const cases: Case[] = tableArgumentRules.flatMap((rule) =>
 
 const options = (database: string): Normalization => ({
 	databases: new Set([database]),
-	objectNames: new Map(),
+	ownerNames: new Map(),
 	maskEnvironment: false,
 	ignoreReplication: false,
 });

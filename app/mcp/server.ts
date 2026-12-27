@@ -4,7 +4,14 @@ import { version } from '@/package.json';
 import { getDatabaseConfigs, type DatabaseConfig } from '@/app/config';
 import { createClient, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
-import { loadAllTableStats, loadServerTime, loadTableStats, type AllTableStats, type TableStats } from '@/app/db/stats';
+import {
+	loadAllTableStats,
+	loadServerTime,
+	loadTableStats,
+	type AllTableStats,
+	type RefreshStats,
+	type TableStats,
+} from '@/app/db/stats';
 import { getTables, type ChTable } from '@/app/db/tables';
 import { getColumns, type ChColumn } from '@/app/db/columns';
 import { loadRemoteClusters } from '@/app/db/clusters';
@@ -70,7 +77,11 @@ type UsageLine = {
 	columns?: string[];
 };
 
-type UsageMatch = {
+type Creation = {
+	createdBy?: string;
+};
+
+type UsageMatch = Creation & {
 	table: string;
 	engine: string;
 	lines: UsageLine[];
@@ -89,7 +100,7 @@ type ListedRefresh = {
 	error: RefreshError | null;
 };
 
-type ListedTable = {
+type ListedTable = Creation & {
 	table: string;
 	engine: string;
 	rows?: number;
@@ -126,7 +137,7 @@ type MatchedColumn = NestedField & {
 	matchedValues?: string[];
 };
 
-type SearchMatch = {
+type SearchMatch = Creation & {
 	table: string;
 	engine: string;
 	matchedColumns: MatchedColumn[];
@@ -142,10 +153,11 @@ class ToolError extends Error {}
 const instructions = `ch-flow exposes the schema, data lineage and table stats of ClickHouse databases: tables, views, materialized views and dictionaries, and how data flows between them. It is read-only and never returns table rows.
 Start with list_databases to get the connection names. Use list_tables to see what a database contains, search to find a table by its name, its columns or their Enum values, get_table for its definition, and get_lineage to trace where its data comes from or what depends on it. Before renaming or dropping a column or table, use find_usages: search only matches names and Enum values and does not look inside definitions. Use get_table_stats for size and freshness, and compare to see how the schemas of two connections differ.
 For questions about a whole database, such as the biggest tables, failing refreshes or broken references, use list_tables with sortBy, stats or brokenReferences instead of reading tables one by one.
+ClickHouse creates some tables itself, to keep the rows of a materialized view or of a TimeSeries table. createdBy names that object. Read from it and not from the created table.
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
 
 const edgeTypes =
-	'Edge types: "data" is a main source, or a materialized view or a Buffer table writing to its target, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources.';
+	'Edge types: "data" is a main source, a materialized view or a Buffer table writing to its target, or a TimeSeries table writing to its inner tables, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources.';
 
 const unresolvedReferences =
 	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing.';
@@ -154,8 +166,6 @@ const connection = z.string().describe('Connection name, as returned by list_dat
 const table = z.string().describe('Table, view or dictionary, as "database.name" or just "name" if unambiguous');
 
 const annotations = { readOnlyHint: true, openWorldHint: false };
-
-const internalTableName = /^(?:\.tmp)?\.inner(?:_id)?\./;
 
 const plainNameRegex = /^[\p{L}\p{N}_.]+$/u;
 
@@ -329,6 +339,10 @@ function describeKind(entry: TableEntry): string {
 	}
 }
 
+function describeCreation(entry: TableEntry | undefined): Creation {
+	return entry?.createdBy ? { createdBy: entry.createdBy } : {};
+}
+
 function describeTable(schema: Schema, entry: TableEntry): object {
 	const { table: info, fullName } = entry;
 	const unresolved: DescribedReference[] = findUnresolved(schema, [fullName]);
@@ -337,6 +351,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 		table: fullName,
 		kind: describeKind(entry),
 		engine: info.engineFull || info.engine,
+		...describeCreation(entry),
 		...(entry.kind === 'refreshable-materialized-view' && { refresh: entry.refresh }),
 		columns: entry.columns.map(({ name, type, defaultKind, defaultExpression }) => ({
 			name,
@@ -387,6 +402,7 @@ function describeWalk(
 		tables: page.map(({ table: name, depth }) => ({
 			table: name,
 			engine: schema.entries.get(name)?.table.engine ?? '',
+			...describeCreation(schema.entries.get(name)),
 			depth,
 		})),
 		edges: result.edges.filter((edge) => onPage.has(edge[far])),
@@ -450,6 +466,7 @@ function describeUsage(entry: TableEntry, name: string): UsageMatch {
 	return {
 		table: entry.fullName,
 		engine: entry.table.engine,
+		...describeCreation(entry),
 		lines: describeUsageLines(entry, composeUsageRegex(name)),
 	};
 }
@@ -604,7 +621,7 @@ function searchTable(entry: TableEntry, words: string[]): RankedMatch | null {
 
 	return {
 		rank: isTableMatch || isQualifiedMatch ? 0 : isColumnMatch ? 1 : 2,
-		match: { table: entry.fullName, engine: entry.table.engine, matchedColumns },
+		match: { table: entry.fullName, engine: entry.table.engine, ...describeCreation(entry), matchedColumns },
 	};
 }
 
@@ -664,7 +681,6 @@ function selectTables(schema: Schema, options: ListOptions): TableEntry[] {
 	const needle: string = options.engine?.toLowerCase() ?? '';
 
 	return [...schema.entries.values()]
-		.filter((entry) => !internalTableName.test(entry.table.name))
 		.filter((entry) => entry.table.engine.toLowerCase().includes(needle))
 		.filter((entry) => !options.brokenReferences || findMissing(schema, entry).length > 0)
 		.sort((a, b) => a.fullName.localeCompare(b.fullName));
@@ -674,14 +690,9 @@ function describeListed(schema: Schema, entry: TableEntry, options: ListOptions)
 	return {
 		table: entry.fullName,
 		engine: entry.table.engine,
+		...describeCreation(entry),
 		...(options.brokenReferences && { unresolvedReferences: findMissing(schema, entry) }),
 	};
-}
-
-function sizeSource(schema: Schema, entry: TableEntry): string {
-	const storage: TableEntry | null = findStorage(schema, entry);
-
-	return storage && internalTableName.test(storage.table.name) ? storage.fullName : entry.fullName;
 }
 
 async function describeListedStats(
@@ -691,8 +702,8 @@ async function describeListedStats(
 	stats: Map<string, TableStats>,
 ): Promise<Partial<ListedTable>> {
 	const storage: TableEntry | null = findStorage(schema, entry);
-	const size: TableStats | undefined = stats.get(sizeSource(schema, entry));
-	const refresh = stats.get(entry.fullName)?.refresh;
+	const size: TableStats | undefined = stats.get(entry.fullName);
+	const refresh: RefreshStats | null | undefined = size?.refresh;
 
 	return {
 		...(size?.rows != null && { rows: size.rows }),
@@ -708,18 +719,13 @@ async function describeListedStats(
 	};
 }
 
-function sortBySize(
-	schema: Schema,
-	entries: TableEntry[],
-	stats: Map<string, TableStats>,
-	sortBy: SortBy,
-): TableEntry[] {
+function sortBySize(entries: TableEntry[], stats: Map<string, TableStats>, sortBy: SortBy): TableEntry[] {
 	if (sortBy === 'name') {
 		return entries;
 	}
 
 	const valueOf = (entry: TableEntry): number => {
-		const size: TableStats | undefined = stats.get(sizeSource(schema, entry));
+		const size: TableStats | undefined = stats.get(entry.fullName);
 
 		return (sortBy === 'rows' ? size?.rows : size?.bytesOnDisk) ?? -1;
 	};
@@ -743,7 +749,7 @@ async function listTables(connectionName: string, options: ListOptions): Promise
 
 		const { tables: stats, refreshAvailable }: AllTableStats = await loadAllTableStats(client, databases);
 		const serverTime: string | null = await loadServerTime(client);
-		const page: TableEntry[] = pageOf(sortBySize(schema, selected, stats, options.sortBy));
+		const page: TableEntry[] = pageOf(sortBySize(selected, stats, options.sortBy));
 
 		return {
 			total: selected.length,
@@ -800,6 +806,7 @@ async function getStats(connectionName: string, name: string): Promise<object> {
 		return {
 			table: entry.fullName,
 			engine: entry.table.engine,
+			...describeCreation(entry),
 			serverTime: await loadServerTime(client),
 			...(await describeStats(client, stats)),
 			...(storedIn && { storedIn }),
@@ -895,7 +902,7 @@ export function createChFlowMcpServer(): McpServer {
 		'list_tables',
 		{
 			description:
-				'List the tables, views and dictionaries of a connection with their engines. The internal storage tables of materialized views are left out. Answers questions about a whole database in one call: "stats" for sizes and failing refreshes, "sortBy" for the biggest tables, "brokenReferences" for objects that refer to something that no longer exists. Use offset to page through a large database.',
+				'List the tables, views and dictionaries of a connection with their engines. createdBy marks a table that ClickHouse created to keep the rows of a materialized view or of a TimeSeries table, and names that object. Answers questions about a whole database in one call: "stats" for sizes and failing refreshes, "sortBy" for the biggest tables, "brokenReferences" for objects that refer to something that no longer exists. Use offset to page through a large database.',
 			inputSchema: z.object({
 				connection,
 				engine: z
@@ -908,7 +915,7 @@ export function createChFlowMcpServer(): McpServer {
 					.boolean()
 					.default(false)
 					.describe(
-						'Add rows and bytes on disk (for in-memory engines such as Set or Memory, bytes in memory), and for refreshable materialized views the refresh status and the code of the last error. A materialized view names the table that holds its data in storedIn.',
+						'Add rows and bytes on disk (for in-memory engines such as Set or Memory, bytes in memory), and for refreshable materialized views the refresh status and the code of the last error. A materialized view has no size of its own: storedIn names the table that holds its data.',
 					),
 				sortBy: z
 					.enum(['name', 'rows', 'size'])
@@ -1058,7 +1065,7 @@ export function createChFlowMcpServer(): McpServer {
 		'compare',
 		{
 			description:
-				'Compare the schemas of two connections, such as dev and prod. Without "table", returns which objects and dependencies differ. With "table", returns the column changes and both CREATE statements of that object. "added" exists only in "to" and "removed" exists only in "from", so a migration that makes "from" look like "to" creates what is added and drops what is removed. "environment_only" objects differ only in values that usually depend on the deployment, such as hosts, cluster names or credentials.',
+				'Compare the schemas of two connections, such as dev and prod. Without "table", returns which objects and dependencies differ. With "table", returns the column changes and both CREATE statements of that object. A table that ClickHouse created for a materialized view or a TimeSeries table has the UUID of that object in its name, so it is listed with the name of the object instead, such as .inner_id.daily_mv. "added" exists only in "to" and "removed" exists only in "from", so a migration that makes "from" look like "to" creates what is added and drops what is removed. "environment_only" objects differ only in values that usually depend on the deployment, such as hosts, cluster names or credentials.',
 			inputSchema: z.object({
 				from: z.string().describe('Connection name of the current state'),
 				to: z.string().describe('Connection name of the state to compare it with'),

@@ -140,6 +140,7 @@ Display settings can hide `join` and `distributed` edges on the canvas and in th
 | Show SQL in a readable form (`sql-formatter`) | `format.ts` |
 | Replace parts of a statement by position | `edits.ts` |
 | Remove replication from an engine | `replication.ts` |
+| Names of tables that ClickHouse creates for a view or a `TimeSeries` table | `innerTables.ts` |
 | Describe a refresh schedule | `refresh.ts` |
 | Shorten long column types and list their fields or values | `nestedType.ts`, `enumType.ts` |
 | Find which column a piece of text belongs to | `columnList.ts` |
@@ -148,4 +149,6 @@ Display settings can hide `join` and `distributed` edges on the canvas and in th
 
 - A parser fix helps all features at once. A parser mistake also reaches all of them, so parser changes need tests and the check against a real server.
 - New ClickHouse syntax must be added by hand. Until then, only the unknown part is lost. MCP marks such an object as `partlyRead`, the sandbox does not create it, and `partlyRead.ts` writes the unknown part to the server log.
-- One search in text stays on purpose: `find_usages` in MCP looks for a word in definitions, so that it also finds names that the model does not know.
+- Two searches in text stay on purpose:
+  - `find_usages` in MCP looks for a word in definitions, so that it also finds names that the model does not know.
+  - A comparison looks for the UUID in the names of inner tables, see [ADR 0002](0002-inner-tables.md).

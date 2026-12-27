@@ -107,6 +107,10 @@ export function describeStandIn(
 		return `${real} keeps rows in memory and ${target ? `writes them into ${target} later, ${reason}` : 'drops them later'}. Here it is a MergeTree table that keeps them.`;
 	}
 
+	if (engine === 'TimeSeries') {
+		return `${real} splits the rows written to it between other tables, and reads them back from there. Here it is a MergeTree table that keeps the rows itself, so they do not reach those tables, and you cannot see how they would be stored.`;
+	}
+
 	const isQueue: boolean = isQueueEngine(engine);
 
 	if (isRead && isWritten) {
@@ -124,6 +128,10 @@ export function describeStandIn(
 	return isQueue
 		? `${real} reads messages, and reading it here would take them away from other readers. Here it is a MergeTree table that you fill, and views read your rows instead of the messages.`
 		: `${real} reads its rows from outside the sandbox. Here it is a MergeTree table that you fill, and views read your rows instead.`;
+}
+
+export function describeUnfilledTable({ createdBy }: TableEntry): string {
+	return `${notRealBehavior} In production ${createdBy} fills this table. Here nothing writes into it: put rows here yourself, or import them.`;
 }
 
 export function describeBuffer({ definition }: TableEntry): string {

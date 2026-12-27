@@ -1,6 +1,7 @@
 /**
  * Compares the schemas of two databases: base and target. Both become a SchemaModel, then objects with the same name
- * are compared, and so are the edges. An inner table has a random name, so it gets the name of its view.
+ * are compared, and so are the edges. The name of an inner table contains the UUID of its owner, which differs between
+ * servers, so it gets the name of the owner instead (see innerTables.ts).
  *
  *   added, removed   the object is only in target, or only in base
  *   changed          the definitions differ
@@ -16,6 +17,7 @@ import {
 	type CanonicalDefinition,
 	type Normalization,
 } from './canonical';
+import { nameInnerTablesByOwner, ownsInnerTables } from './innerTables';
 import { SchemaModel, type EdgeType, type TableEntry } from './SchemaModel';
 import { hasFields } from './nestedType';
 
@@ -93,8 +95,6 @@ type PreparedEdge = {
 	type: EdgeType;
 };
 
-const temporaryInnerTableRegex = /^\.tmp\.inner(?:_id)?\./;
-
 export function compareSchemas(base: SchemaSide, target: SchemaSide, options: DiffOptions): SchemaDiffResult {
 	const singleDatabase: boolean = base.databases.length === 1 && target.databases.length === 1;
 
@@ -132,39 +132,34 @@ function unionKeys(base: Map<string, unknown>, target: Map<string, unknown>): st
 }
 
 function prepareSide(side: SchemaSide, singleDatabase: boolean, options: DiffOptions): PreparedSide {
-	const tables: ChTable[] = side.tables.filter((table) => !temporaryInnerTableRegex.test(table.name));
-	const innerNames: Map<string, string> = new Map(
-		tables
-			.filter((table) => table.engine === 'MaterializedView')
-			.map((view): [string, string] => [`.inner_id.${view.uuid}`, `.inner.${view.name}`]),
+	const model = new SchemaModel(side.tables, side.columns, options.respectJoins, options.linkDistributed);
+	const tables: TableEntry[] = model.getTables((entry) => entry);
+	const ownerNames: Map<string, string> = new Map(
+		tables.filter(ownsInnerTables).map(({ table }): [string, string] => [table.uuid, table.name]),
 	);
-
-	const model = new SchemaModel(tables, side.columns, options.respectJoins, options.linkDistributed);
 	const entries: Map<string, TableEntry> = new Map();
 	const keysByFullName: Map<string, string> = new Map();
 
-	model
-		.getTables((entry) => entry)
-		.forEach((entry) => {
-			const name: string = innerNames.get(entry.table.name) ?? entry.table.name;
-			const key: string = singleDatabase ? name : `${entry.table.database}.${name}`;
+	tables.forEach((entry) => {
+		const name: string = nameInnerTablesByOwner(entry.table.name, ownerNames);
+		const key: string = singleDatabase ? name : `${entry.table.database}.${name}`;
 
-			entries.set(key, entry);
-			keysByFullName.set(entry.fullName, key);
-		});
+		entries.set(key, entry);
+		keysByFullName.set(entry.fullName, key);
+	});
 
 	return {
 		entries,
 		edges: collectEdges(model, keysByFullName),
 		normalization: {
 			databases: new Set(singleDatabase ? side.databases : []),
-			tableNames: new Set(tables.map((table) => table.name)),
+			tableNames: new Set(tables.map(({ table }) => table.name)),
 			columnNames: new Set(
 				side.columns
 					.filter((column) => column.name.includes('.') || hasFields(column.type))
 					.map((column) => column.name),
 			),
-			objectNames: innerNames,
+			ownerNames,
 			maskEnvironment: false,
 			ignoreReplication: options.ignoreReplication,
 		},

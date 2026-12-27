@@ -2,7 +2,8 @@
  * The whole schema: all tables, views and dictionaries of the configured databases, and the edges between them. An edge
  * goes where the data goes:
  *
- *   data          from a table to the view that reads it, and from a view or a Buffer to the table it writes to
+ *   data          from a table to the view that reads it, from a view or a Buffer to the table it writes to, and from a
+ *                 view or a TimeSeries table to its inner tables
  *   join          the same, but the table is only looked up: JOIN, IN, dictGet, joinGet
  *   distributed   between a Distributed table and its local table. It starts at the Distributed table if a view or a
  *                 Buffer writes there, and at the local table otherwise
@@ -15,6 +16,7 @@ import { ChTable } from '@/app/db/tables';
 import { ChColumn } from '@/app/db/columns';
 import type { RefreshStrategy } from './refresh';
 import { readDefinition, type ObjectDefinition } from './definition';
+import { isTemporaryInnerTable, listInnerTablePatterns, listPossiblePatterns } from './innerTables';
 import type { CreateStatement } from './parser';
 import { findLookups, findReads, serverDefaultDatabase, type TableRead } from './references';
 
@@ -30,10 +32,25 @@ export class SchemaModel {
 		this.distributedEdges = [];
 		this.unresolvedReferences = new Map();
 
+		const owners: Map<string, string> = new Map();
+
 		tables.forEach((table) => {
+			if (isTemporaryInnerTable(table.name)) {
+				return;
+			}
+
 			const fullName = composeFullTableName(table.database, table.name);
 
-			this.tables.set(fullName, createEntry(fullName, table));
+			const entry: TableEntry = createEntry(fullName, table);
+
+			this.tables.set(fullName, entry);
+			listInnerTablePatterns(entry).forEach((pattern) => {
+				owners.set(composeFullTableName(table.database, pattern), fullName);
+			});
+		});
+
+		this.tables.forEach((entry) => {
+			entry.createdBy = findOwner(entry.table, owners);
 		});
 
 		columns.forEach((column) => {
@@ -53,7 +70,9 @@ export class SchemaModel {
 				...composeStatementTransitions(entry, respectJoins),
 				...composeReferenceTransitions(entry, respectJoins, this.tables),
 			];
-			const tableTransitions = [...declaredTransitions, ...composeInnerTableTransitions(entry.table, key)];
+			const tableTransitions: TableTransition[] = entry.createdBy
+				? [...declaredTransitions, { source: entry.createdBy, target: key, isJoin: false }]
+				: declaredTransitions;
 
 			declaredTransitions.forEach((transition) => {
 				if (transition.mayBeColumn || transition.mayBeRemote || transition.mayBeInConfig) {
@@ -185,6 +204,7 @@ type TableEntryBase = {
 	table: ChTable;
 	definition: ObjectDefinition;
 	columns: ChColumn[];
+	createdBy: string | null;
 };
 
 export type PlainTableEntry = TableEntryBase & { kind: 'table' };
@@ -200,7 +220,7 @@ export type TableEntry = PlainTableEntry | MaterializedViewEntry | RefreshableMa
 
 function createEntry(fullName: string, table: ChTable): TableEntry {
 	const definition: ObjectDefinition = readDefinition(table);
-	const base: TableEntryBase = { fullName, table, definition, columns: [] };
+	const base: TableEntryBase = { fullName, table, definition, columns: [], createdBy: null };
 
 	if (table.engine !== 'MaterializedView') {
 		return { ...base, kind: 'table' };
@@ -304,14 +324,10 @@ function composeReferenceTransitions(
 	return result;
 }
 
-function composeInnerTableTransitions(table: ChTable, fullName: string): TableTransition[] {
-	if (table.engine !== 'MaterializedView') {
-		return [];
-	}
-
-	return [`.inner_id.${table.uuid}`, `.inner.${table.name}`].map((innerName) => ({
-		source: fullName,
-		target: composeFullTableName(table.database, innerName),
-		isJoin: false,
-	}));
+function findOwner({ database, name }: ChTable, owners: ReadonlyMap<string, string>): string | null {
+	return (
+		listPossiblePatterns(name)
+			.map((pattern) => owners.get(composeFullTableName(database, pattern)))
+			.find((owner) => owner !== undefined) ?? null
+	);
 }

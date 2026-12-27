@@ -1053,6 +1053,42 @@ describe('SchemaModel inner tables', () => {
 		expect(transitionsOf([source, view, other])).toEqual([['d.src', 'd.mv']]);
 	});
 
+	const timeSeries = makeTable('d', 'ts', { engine: 'TimeSeries', engineFull: 'TimeSeries' });
+	const toTarget = makeView('d', 'to_mv', 'CREATE MATERIALIZED VIEW d.to_mv TO d.src AS SELECT id FROM d.src');
+	const dotted = makeView('d', 'a.b', 'CREATE MATERIALIZED VIEW d.`a.b` ENGINE = Memory AS SELECT id FROM d.src');
+
+	test.each([
+		['a view', 'd', `.inner_id.${view.uuid}`, 'd.mv'],
+		['a view without a UUID', 'd', '.inner.mv', 'd.mv'],
+		['a view with a dot in its name', 'd', '.inner.a.b', 'd.a.b'],
+		['a TimeSeries table', 'd', `.inner_id.samples.${timeSeries.uuid}`, 'd.ts'],
+		['a TimeSeries table without a UUID', 'd', '.inner.recentsamples.ts', 'd.ts'],
+		['nothing, because it is in another database', 'other', `.inner_id.${view.uuid}`, null],
+		['nothing, because the view writes to another table', 'd', `.inner_id.${toTarget.uuid}`, null],
+		['nothing, because a view has no kinds', 'd', `.inner_id.samples.${view.uuid}`, null],
+		['nothing, because a TimeSeries table always has a kind', 'd', `.inner_id.${timeSeries.uuid}`, null],
+		['nothing, because a normal table owns none', 'd', `.inner_id.${source.uuid}`, null],
+		['nothing, because its name is only similar', 'd', '.inner_id.fake', null],
+		['nothing, because it is not an inner table', 'd', 'mv_copy', null],
+	])('is created by %s', (_, database, name, expected) => {
+		const inner = makeTable(database, name);
+		const model = new SchemaModel([inner, source, view, timeSeries, toTarget, dotted], [], false);
+		const owners = new Map(
+			model.getTables(({ fullName, createdBy }): [string, string | null] => [fullName, createdBy]),
+		);
+
+		expect(owners.get(`${database}.${name}`)).toBe(expected);
+		expect(pairsOf(model).filter(([, to]) => to === `${database}.${name}`)).toEqual(
+			expected === null ? [] : [[expected, `${database}.${name}`]],
+		);
+	});
+
+	test.each(['.tmp.inner_id.uuid-of-mv', '.tmp.inner.mv'])('leaves out %s, which exists during a refresh', (name) => {
+		const model = new SchemaModel([source, view, makeTable('d', name)], [], false);
+
+		expect(model.getTables(({ fullName }) => fullName)).toEqual(['d.src', 'd.mv']);
+	});
+
 	test('keeps a view with TO linked only to its target', () => {
 		const target = makeTable('d', 'target');
 		const toView = makeView('d', 'mv2', 'CREATE MATERIALIZED VIEW d.mv2 TO d.target AS SELECT id FROM d.src');

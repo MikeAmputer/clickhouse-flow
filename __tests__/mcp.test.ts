@@ -1112,6 +1112,45 @@ describe('find_usages with a qualified name', () => {
 	});
 });
 
+describe('createdBy', () => {
+	const inner = 'flow..inner_id.samples.metrics';
+	const created = expect.objectContaining({ table: inner, createdBy: 'flow.metrics' });
+
+	beforeEach(() => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('metrics', 'TimeSeries', 'CREATE TABLE flow.metrics (tags String) ENGINE = TimeSeries'),
+				makeTable('.inner_id.samples.metrics', 'MergeTree', `CREATE TABLE ${inner} (value String) ENGINE = MergeTree`),
+			]);
+		jest.mocked(getColumns).mockResolvedValue([makeColumn('.inner_id.samples.metrics', 'value')]);
+		jest.mocked(loadTableStats).mockResolvedValue({
+			rows: 1,
+			bytesOnDisk: 1,
+			uncompressedBytes: null,
+			activeParts: null,
+			partitions: null,
+			lastModified: null,
+			refresh: null,
+		});
+	});
+
+	test.each([
+		['list_tables', {}, { tables: expect.arrayContaining([created]) }],
+		['search', { query: 'value' }, { matches: [created] }],
+		['find_usages', { identifier: 'value' }, { matches: [created] }],
+		['get_table', { table: inner }, created],
+		['get_table_stats', { table: inner }, created],
+		['get_lineage', { table: 'flow.metrics' }, { downstream: { tables: [created] } }],
+	])('%s names the owner of an inner table', async (tool, args, expected) => {
+		expect(await callJson(tool, { connection: 'flow', ...args })).toMatchObject(expected);
+	});
+
+	test('other tables have none', async () => {
+		expect(await callJson('get_table', { connection: 'flow', table: 'metrics' })).not.toHaveProperty('createdBy');
+	});
+});
+
 describe('list_tables', () => {
 	test('lists every object with its engine, sorted by name', async () => {
 		expect(await callJson('list_tables', { connection: 'flow' })).toEqual({
@@ -1126,26 +1165,18 @@ describe('list_tables', () => {
 		});
 	});
 
-	test.each(['.inner.daily_mv', '.inner_id.0b3c', '.tmp.inner.daily_mv', '.tmp.inner_id.0b3c'])(
-		'leaves out the internal table %s, also from the total',
-		async (name) => {
-			jest.mocked(getTables).mockResolvedValue([...tables, makeTable(name, 'MergeTree', '')]);
+	test('leaves out the table of a running refresh, and lists a table with the name of an inner one', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('.tmp.inner_id.totals_mv', 'MergeTree', ''),
+				makeTable('.inner_id.0b3c', 'MergeTree', ''),
+			]);
 
-			expect(await callJson('list_tables', { connection: 'flow', engine: 'MergeTree' })).toEqual({
-				total: 3,
-				tables: [
-					{ table: 'flow.daily', engine: 'MergeTree' },
-					{ table: 'flow.events', engine: 'MergeTree' },
-					{ table: 'flow.users', engine: 'MergeTree' },
-				],
-			});
-		},
-	);
-
-	test('keeps a table that merely has "inner" in its name', async () => {
-		jest.mocked(getTables).mockResolvedValue([makeTable('inner_events', 'MergeTree', '')]);
-
-		expect(await callJson('list_tables', { connection: 'flow' })).toMatchObject({ total: 1 });
+		expect(await callJson('list_tables', { connection: 'flow' })).toEqual({
+			total: 1,
+			tables: [{ table: 'flow..inner_id.0b3c', engine: 'MergeTree' }],
+		});
 	});
 
 	test('filters by part of the engine name, ignoring case', async () => {
@@ -1244,9 +1275,16 @@ describe('list_tables with stats', () => {
 
 	test('adds rows and size where there are any', async () => {
 		expect(await list({ stats: true, engine: 'MergeTree' })).toEqual({
-			total: 3,
+			total: 4,
 			serverTime: '2026-01-02 03:30:00',
 			tables: [
+				{
+					table: 'flow..inner_id.totals_mv',
+					engine: 'SummingMergeTree',
+					createdBy: 'flow.totals_mv',
+					rows: 5000,
+					bytesOnDisk: 600,
+				},
 				{ table: 'flow.daily', engine: 'MergeTree', rows: 100, bytesOnDisk: 300 },
 				{ table: 'flow.events', engine: 'MergeTree', rows: 1000, bytesOnDisk: 50 },
 				{ table: 'flow.users', engine: 'MergeTree', rows: 10, bytesOnDisk: 900 },
@@ -1254,17 +1292,21 @@ describe('list_tables with stats', () => {
 		});
 	});
 
-	test('counts the hidden inner table as the size of its view, and only names a visible target', async () => {
-		expect(await list({ stats: true, engine: 'MaterializedView' })).toMatchObject({
-			tables: [
-				{ table: 'flow.daily_mv', storedIn: 'flow.daily' },
-				{ table: 'flow.totals_mv', storedIn: 'flow..inner_id.totals_mv', rows: 5000, bytesOnDisk: 600 },
-			],
+	test('shows the size of an inner table once, on the table itself', async () => {
+		const { tables: listed } = (await list({ stats: true })) as { tables: object[] };
+
+		expect(listed).toContainEqual({
+			table: 'flow..inner_id.totals_mv',
+			engine: 'SummingMergeTree',
+			createdBy: 'flow.totals_mv',
+			rows: 5000,
+			bytesOnDisk: 600,
 		});
-
-		const { tables: listed } = (await list({ stats: true, engine: 'MaterializedView' })) as { tables: object[] };
-
-		expect(listed[0]).not.toHaveProperty('bytesOnDisk');
+		expect(listed).toContainEqual({
+			table: 'flow.totals_mv',
+			engine: 'MaterializedView',
+			storedIn: 'flow..inner_id.totals_mv',
+		});
 	});
 
 	test('includes a failing refresh without its message', async () => {
@@ -1280,12 +1322,12 @@ describe('list_tables with stats', () => {
 	});
 
 	test.each([
-		['size', ['flow.users', 'flow.totals_mv', 'flow.daily']],
-		['rows', ['flow.totals_mv', 'flow.events', 'flow.daily']],
+		['size', ['flow.users', 'flow..inner_id.totals_mv', 'flow.daily']],
+		['rows', ['flow..inner_id.totals_mv', 'flow.events', 'flow.daily']],
 	])('sorts by %s, largest first, before paging', async (sortBy, expected) => {
 		const result = (await list({ sortBy, limit: 3 })) as { total: number; tables: { table: string }[] };
 
-		expect(result.total).toBe(6);
+		expect(result.total).toBe(7);
 		expect(result.tables.map((t) => t.table)).toEqual(expected);
 	});
 

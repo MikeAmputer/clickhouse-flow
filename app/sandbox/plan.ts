@@ -29,6 +29,7 @@ import {
 	describeReplacedForDeletes,
 	describeSandboxNames,
 	describeStandIn,
+	describeUnfilledTable,
 	describeVirtualColumns,
 	nameElement,
 	notRealBehavior,
@@ -309,6 +310,10 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 		addWarning(context, fullName, describeBuffer(entry));
 	} else {
 		const note: string = describeCopy(entry);
+
+		if (entry.createdBy && context.selection.roles.get(entry.createdBy) === 'stand-in') {
+			addWarning(context, fullName, describeUnfilledTable(entry));
+		}
 
 		if (isReplacedForDeletes(table.engine, context.target)) {
 			addWarning(context, fullName, describeReplacedForDeletes(entry));
