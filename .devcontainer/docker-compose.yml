@@ -1,6 +1,6 @@
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:26.11
+    image: clickhouse/clickhouse-server:26.12
     container_name: clickhouse
     restart: unless-stopped
     environment:
@@ -14,7 +14,7 @@ services:
     volumes:
       - clickhouse-data:/var/lib/clickhouse
     healthcheck:
-      test: ['CMD-SHELL', "clickhouse-client --query 'SELECT 1'"]
+      test: ['CMD', 'clickhouse-client', '--query', 'SELECT 1']
       interval: 5s
       timeout: 3s
       retries: 10
