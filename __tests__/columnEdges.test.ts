@@ -1,0 +1,281 @@
+import { SchemaModel } from '@/app/schema/SchemaModel';
+import { resolveColumnLineage, type ColumnLineage } from '@/app/schema/columnEdges';
+import type { ChColumn } from '@/app/db/columns';
+import type { ChTable } from '@/app/db/tables';
+
+type TestObject = {
+	table: ChTable;
+	columns: ChColumn[];
+};
+
+const columnRegex = /^(.*?)(?: (DEFAULT|MATERIALIZED|ALIAS) (.*))?$/;
+
+function define(engine: string, name: string, columns: string, createCommand: string): TestObject {
+	return {
+		table: {
+			database: 'shop',
+			name,
+			uuid: `uuid-of-${name}`,
+			engine,
+			engineFull: '',
+			createCommand,
+			asSelect: null,
+			hasOwnData: true,
+			hasStats: true,
+			partitionKey: '',
+			sortingKey: '',
+			primaryKey: '',
+			samplingKey: '',
+		},
+		columns: columns.split('; ').map((text, index) => {
+			const [, column, defaultKind = '', defaultExpression = '']: string[] = columnRegex.exec(text)!;
+
+			return {
+				database: 'shop',
+				table: name,
+				name: column,
+				type: 'String',
+				position: index + 1,
+				defaultKind,
+				defaultExpression,
+			};
+		}),
+	};
+}
+
+const defineTable = (name: string, columns: string, engine = 'MergeTree ORDER BY tuple()'): TestObject =>
+	define(engine.split(/[ (]/)[0], name, columns, `CREATE TABLE shop.\`${name}\` (\`id\` String) ENGINE = ${engine}`);
+
+const defineView = (name: string, columns: string, query: string): TestObject =>
+	define('View', name, columns, `CREATE VIEW shop.${name} AS ${query}`);
+
+const defineMaterializedView = (name: string, columns: string, target: string, query: string): TestObject =>
+	define('MaterializedView', name, columns, `CREATE MATERIALIZED VIEW shop.${name} ${target} AS ${query}`);
+
+const defineDictionary = (name: string, columns: string, source: string): TestObject =>
+	define(
+		'Dictionary',
+		name,
+		columns,
+		`CREATE DICTIONARY shop.${name} (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LAYOUT(FLAT()) LIFETIME(0)`,
+	);
+
+const resolve = (...objects: TestObject[]): ColumnLineage =>
+	resolveColumnLineage(
+		new SchemaModel(
+			objects.map(({ table }) => table),
+			objects.flatMap(({ columns }) => columns),
+			true,
+		),
+	);
+
+const shorten = (table: string): string => table.replace(/^shop\./, '');
+
+const describeEdges = ({ edges }: ColumnLineage): string[] =>
+	edges.map(
+		({ source, target, transform, via }) =>
+			`${shorten(source.table)}.${source.column} > ${shorten(target.table)}.${target.column} ${transform} ${via}`,
+	);
+
+const describeGaps = ({ gaps }: ColumnLineage): string[] =>
+	gaps.map(({ table, kind, name }) => `${shorten(table)}: ${kind} ${name}`);
+
+const orders: TestObject = defineTable('orders', 'id; amount; status');
+
+describe('views', () => {
+	test('the columns of a view come from its query', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			defineView(
+				'totals',
+				'status; total',
+				"SELECT status, sum(amount) AS total FROM shop.orders WHERE id != '' GROUP BY status",
+			),
+		);
+
+		expect(describeEdges(lineage)).toEqual([
+			'orders.status > totals.status copy query',
+			'orders.amount > totals.total aggregate query',
+		]);
+		expect(lineage.edges.map(({ expression }) => expression)).toEqual(['status', 'sum(amount)']);
+		expect(lineage.influences).toEqual([
+			{ source: { table: 'shop.orders', column: 'id' }, target: 'shop.totals', kind: 'filter' },
+			{ source: { table: 'shop.orders', column: 'status' }, target: 'shop.totals', kind: 'group' },
+		]);
+		expect(lineage.gaps).toEqual([]);
+	});
+
+	test('a materialized view writes to its target by name, but not to computed columns', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			defineTable('daily', 'amount; id; day MATERIALIZED lower(id); extra'),
+			defineMaterializedView(
+				'daily_mv',
+				'id; amount; day',
+				'TO shop.daily',
+				'SELECT id, amount, status AS day FROM shop.orders',
+			),
+		);
+
+		expect(describeEdges(lineage)).toEqual([
+			'daily.id > daily.day derive computed',
+			'orders.id > daily_mv.id copy query',
+			'orders.amount > daily_mv.amount copy query',
+			'orders.status > daily_mv.day copy query',
+			'daily_mv.amount > daily.amount copy write',
+			'daily_mv.id > daily.id copy write',
+		]);
+	});
+
+	test('a materialized view without a target writes to its inner table', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			defineTable('.inner_id.uuid-of-ids', 'id'),
+			defineMaterializedView('ids', 'id', 'ENGINE = MergeTree ORDER BY id', 'SELECT id FROM shop.orders'),
+		);
+
+		expect(describeEdges(lineage)).toEqual([
+			'orders.id > ids.id copy query',
+			'ids.id > .inner_id.uuid-of-ids.id copy write',
+		]);
+	});
+
+	test('columns with a name made by ClickHouse are matched by position, others are not', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			defineView('v', 'plus(amount, 1); other', 'SELECT amount + 1, id FROM shop.orders'),
+		);
+
+		expect(describeEdges(lineage)).toEqual(['orders.amount > v.plus(amount, 1) derive query']);
+		expect(describeGaps(lineage)).toEqual(['v: unmatched-column other']);
+	});
+});
+
+describe('tables', () => {
+	test('columns made from other columns of the table', () => {
+		expect(describeEdges(resolve(defineTable('t', 'a; b DEFAULT upper(a); c ALIAS b; d MATERIALIZED now()')))).toEqual([
+			't.a > t.b derive default',
+			't.b > t.c copy computed',
+		]);
+	});
+
+	test('a dictionary in a default', () => {
+		expect(
+			describeEdges(
+				resolve(
+					defineTable('t', "id; title DEFAULT dictGet('countries', 'title', id)"),
+					defineDictionary('countries', 'id; title', "TABLE 'lost'"),
+				),
+			),
+		).toEqual(['t.id > t.title derive default', 'countries.title > t.title derive default']);
+	});
+
+	test('a Buffer writes to its table', () => {
+		const buffer: TestObject = defineTable(
+			'orders_buffer',
+			'id; amount; other',
+			"Buffer('shop', 'orders', 1, 1, 1, 1, 1, 1, 1)",
+		);
+
+		expect(describeEdges(resolve(orders, buffer))).toEqual([
+			'orders_buffer.id > orders.id copy write',
+			'orders_buffer.amount > orders.amount copy write',
+		]);
+	});
+
+	test('a Distributed table reads from its local table, or writes to it', () => {
+		const distributed: TestObject = defineTable('all_ids', 'id', "Distributed('main', 'shop', 'orders')");
+		const view: TestObject = defineMaterializedView('ids_mv', 'id', 'TO shop.all_ids', 'SELECT id FROM shop.source');
+
+		expect(describeEdges(resolve(orders, distributed))).toEqual(['orders.id > all_ids.id copy write']);
+		expect(describeEdges(resolve(orders, distributed, view, defineTable('source', 'id')))).toEqual([
+			'source.id > ids_mv.id copy query',
+			'ids_mv.id > all_ids.id copy write',
+			'all_ids.id > orders.id copy write',
+		]);
+	});
+});
+
+describe('dictionaries', () => {
+	test('TABLE is matched by name', () => {
+		expect(describeEdges(resolve(orders, defineDictionary('d', 'id; status; other', "TABLE 'orders'")))).toEqual([
+			'orders.id > d.id copy write',
+			'orders.status > d.status copy write',
+		]);
+	});
+
+	it.each([
+		['by name', 'SELECT status, id FROM shop.orders', ['orders.id > d.id', 'orders.status > d.status']],
+		['by position', 'SELECT id, amount FROM shop.orders', ['orders.id > d.id', 'orders.amount > d.status']],
+	])('QUERY is matched %s', (_, query, expected) => {
+		expect(describeEdges(resolve(orders, defineDictionary('d', 'id; status', `QUERY '${query}'`)))).toEqual(
+			expected.map((edge) => `${edge} copy query`),
+		);
+	});
+
+	test('a dictionary from another server has no edges and no gaps', () => {
+		expect(
+			resolve(orders, defineDictionary('d', 'id', "HOST 'other.example.com' QUERY 'SELECT id FROM shop.orders'")),
+		).toEqual({ edges: [], influences: [], gaps: [] });
+	});
+});
+
+describe('gaps', () => {
+	test('a table that is not loaded', () => {
+		const lineage: ColumnLineage = resolve(defineView('v', 'id', 'SELECT id FROM shop.lost'));
+
+		expect(lineage.edges).toEqual([]);
+		expect(describeGaps(lineage)).toEqual(['v: missing-table shop.lost']);
+	});
+
+	test('a table function', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			defineView('v', 'id', "SELECT id FROM remote('other.example.com', shop.orders) WHERE amount > 1"),
+		);
+
+		expect(lineage.edges).toEqual([]);
+		expect(lineage.influences).toEqual([]);
+		expect(describeGaps(lineage)).toEqual(['v: external-source remote()']);
+	});
+
+	test('the inner tables of a TimeSeries table', () => {
+		const lineage: ColumnLineage = resolve(
+			defineTable('metrics', 'id', 'TimeSeries'),
+			defineTable('.inner_id.tags.uuid-of-metrics', 'id'),
+		);
+
+		expect(lineage.edges).toEqual([]);
+		expect(describeGaps(lineage)).toEqual(['.inner_id.tags.uuid-of-metrics: unsupported TimeSeries']);
+	});
+});
+
+test('every edge between two tables is an edge of the schema model', () => {
+	const objects: TestObject[] = [
+		orders,
+		defineTable('blocked', 'id'),
+		defineDictionary('countries', 'id; title', "QUERY 'SELECT id, status AS title FROM shop.orders'"),
+		defineView(
+			'v',
+			'id; title',
+			"SELECT o.id, dictGet('shop.countries', 'title', o.id) AS title FROM shop.orders AS o WHERE o.id IN shop.blocked",
+		),
+	];
+	const model: SchemaModel = new SchemaModel(
+		objects.map(({ table }) => table),
+		objects.flatMap(({ columns }) => columns),
+		true,
+	);
+	const { edges, influences }: ColumnLineage = resolveColumnLineage(model);
+	const pairs: string[] = [
+		...edges.map(({ source, target }) => `${source.table} > ${target.table}`),
+		...influences.map(({ source, target }) => `${source.table} > ${target}`),
+	];
+
+	expect([...new Set(pairs)].sort()).toEqual(
+		model
+			.getEdges()
+			.map(({ source, target }) => `${source} > ${target}`)
+			.sort(),
+	);
+});

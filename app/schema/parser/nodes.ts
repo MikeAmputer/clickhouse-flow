@@ -41,5 +41,5 @@ export function createCall(
 }
 
 export function createSelect(): Select {
-	return { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], start: 0, end: 0 };
+	return { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], windows: [], start: 0, end: 0 };
 }

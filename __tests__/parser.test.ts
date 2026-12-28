@@ -214,6 +214,63 @@ describe('queries', () => {
 		expect(clauses[1].expressions.map(print)).toEqual(['b', ...expected]);
 	});
 
+	it('keeps the names of windows and of the windows that they extend', () => {
+		const { windows } = readSelect('SELECT sum(v) OVER w FROM d.t WINDOW w AS (ORDER BY a), x AS (w ROWS 1 PRECEDING)');
+
+		expect(windows.map(({ name, definition }) => [name.text, definition.parent?.text])).toEqual([
+			['w', undefined],
+			['x', 'w'],
+		]);
+	});
+
+	it.each([
+		['* EXCEPT (a, b)', ['EXCEPT a, b']],
+		['* EXCEPT a REPLACE (b + 1 AS b, c AS d) APPLY sum', ['EXCEPT a', 'REPLACE plus(b, 1) as b, c as d', 'APPLY sum']],
+		["t.* EXCEPT 'x'", ["EXCEPT 'x'"]],
+	])('reads the transformers of %s', (sql, expected) => {
+		const [item] = readSelect(`SELECT ${sql} FROM t`).clauses[0].expressions;
+		const transformers = item.kind === 'columns' ? item.transformers : [];
+
+		expect(transformers.map(({ kind, expressions }) => `${kind} ${expressions.map(print).join(', ')}`)).toEqual(
+			expected,
+		);
+	});
+
+	it.each([
+		['a GLOBAL ANY LEFT JOIN b USING (id)', ['GLOBAL', 'ANY', 'LEFT'], true],
+		['a FULL OUTER JOIN b ON a.id = b.id', ['FULL', 'OUTER'], false],
+		['a JOIN b USING id', [], true],
+		['a, b', [], false],
+	])('reads the kind of the join in %s', (sql, joinModifiers, isUsing) => {
+		expect(readSelect(`SELECT 1 FROM ${sql}`).tables[1]).toMatchObject({ joinModifiers, isUsing });
+	});
+
+	it('keeps the new names of columns', () => {
+		const { with: elements, tables } = readSelect('WITH c (x, y) AS (SELECT 1, 2) SELECT 1 FROM (SELECT 1) AS s (z)');
+
+		expect(elements[0]).toMatchObject({ columnNames: [{ text: 'x' }, { text: 'y' }] });
+		expect(tables[0]).toMatchObject({ columnNames: [{ text: 'z' }] });
+	});
+
+	it('keeps INTERPOLATE apart from ORDER BY', () => {
+		const { clauses } = readSelect('SELECT a, b, c FROM t ORDER BY a WITH FILL INTERPOLATE (b, c AS c + 1) LIMIT 1');
+
+		expect(clauses.map(({ keyword, expressions }) => `${keyword} ${expressions.map(print).join(', ')}`)).toEqual([
+			'SELECT a, b, c',
+			'ORDER BY a',
+			'INTERPOLATE b, plus(c, 1)',
+			'LIMIT 1',
+		]);
+	});
+
+	it('keeps set operators in their order', () => {
+		expect(readQuery('SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 3 INTERSECT SELECT 4').operators).toEqual([
+			'UNION',
+			'EXCEPT',
+			'INTERSECT',
+		]);
+	});
+
 	it('reads clauses, set operators and pipes', () => {
 		const query = readQuery('SELECT a FROM t WHERE b GROUP BY c ORDER BY d LIMIT 1 UNION ALL SELECT 2 |> WHERE x');
 

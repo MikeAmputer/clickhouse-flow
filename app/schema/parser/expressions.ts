@@ -18,6 +18,7 @@
  */
 
 import type {
+	ColumnTransformer,
 	Expression,
 	FunctionCall,
 	Identifier,
@@ -668,21 +669,21 @@ function parseMatcher(cursor: Cursor, source: Expression | null, start: number):
 		columns = cursor.parenthesized(() => parseExpressionList(cursor));
 	}
 
-	const transformers: Expression[] = [];
+	const transformers: ColumnTransformer[] = [];
 
 	for (;;) {
-		const transformer: Expression[] | null = cursor.attempt(() => parseTransformer(cursor));
+		const transformer: ColumnTransformer | null = cursor.attempt(() => parseTransformer(cursor));
 
 		if (!transformer) {
 			return { kind: 'columns', source, columns, transformers, ...cursor.rangeFrom(start) };
 		}
 
-		transformers.push(...transformer);
+		transformers.push(transformer);
 	}
 }
 
-function parseTransformer(cursor: Cursor): Expression[] {
-	const keyword: string = cursor.expectAnyKeyword(['APPLY', 'EXCEPT', 'REPLACE']);
+function parseTransformer(cursor: Cursor): ColumnTransformer {
+	const keyword = cursor.expectAnyKeyword(['APPLY', 'EXCEPT', 'REPLACE'] as const);
 
 	if (keyword === 'EXCEPT' && cursor.isAnyKeyword(['SELECT', 'ALL', 'DISTINCT'])) {
 		fail();
@@ -694,9 +695,11 @@ function parseTransformer(cursor: Cursor): Expression[] {
 
 	const aliasMode: AliasMode = keyword === 'REPLACE' ? 'explicit' : 'none';
 
-	return cursor.isSymbol('(')
+	const expressions: Expression[] = cursor.isSymbol('(')
 		? cursor.parenthesized(() => parseExpressionList(cursor, aliasMode))
 		: [parseExpression(cursor, aliasMode)];
+
+	return { kind: keyword, expressions };
 }
 
 function parseCall(cursor: Cursor, identifier: Identifier, start: number): Expression {
@@ -886,9 +889,7 @@ function parseWindowDefinition(cursor: Cursor, hasParent: boolean): WindowDefini
 
 	cursor.expectSymbol('(');
 
-	if (hasParent) {
-		cursor.expectName();
-	}
+	const parent: Name | null = hasParent ? cursor.expectName() : null;
 
 	if (cursor.takeKeyword('PARTITION BY')) {
 		expressions.push(...parseExpressionList(cursor, 'explicit', isClause));
@@ -913,7 +914,7 @@ function parseWindowDefinition(cursor: Cursor, hasParent: boolean): WindowDefini
 
 	cursor.expectSymbol(')');
 
-	return { kind: 'window', expressions, ...cursor.rangeFrom(start) };
+	return { kind: 'window', parent, expressions, ...cursor.rangeFrom(start) };
 }
 
 export function parseOrderList(cursor: Cursor, isBoundary: Boundary): Expression[] {

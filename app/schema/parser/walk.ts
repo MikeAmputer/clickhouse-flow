@@ -108,7 +108,15 @@ function walkExpression(expression: Expression, visitor: Visitor, commonTables: 
 			walkQuery(expression.query, visitor, commonTables);
 			break;
 		case 'columns':
-			walkExpressions([expression.source, ...expression.columns, ...expression.transformers], visitor, commonTables);
+			walkExpressions(
+				[
+					expression.source,
+					...expression.columns,
+					...expression.transformers.flatMap(({ expressions }) => expressions),
+				],
+				visitor,
+				commonTables,
+			);
 			break;
 		case 'settings':
 			walkExpressions(

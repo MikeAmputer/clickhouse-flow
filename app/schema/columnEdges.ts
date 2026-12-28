@@ -1,0 +1,329 @@
+/**
+ * Column lineage of the whole schema, in the direction of the data. SchemaModel must be built with all of its edges.
+ *
+ *   edges        a value of the source column gets into the target column
+ *   influences   the source column filters, joins, groups or sorts the rows of the target table
+ *   gaps         what could not be followed, by table. See columnLineage/types.ts
+ *
+ * `via` says how the value gets there:
+ *
+ *   query      a view or a dictionary reads it in its query
+ *   write      a materialized view, a Buffer or a Distributed table passes it on, or a dictionary loads a table
+ *   default    DEFAULT of another column of the same table. It is used only if an insert has no value for the column
+ *   computed   MATERIALIZED, ALIAS or EPHEMERAL
+ *
+ * ClickHouse passes columns on by name. A MATERIALIZED or ALIAS column is never written, it is computed. Only a
+ * dictionary with a QUERY takes the columns by position, if the names differ. A name such as `plus(price, 1)` comes
+ * from ClickHouse and may be written in another way in our result. We match such a column by position too.
+ */
+import {
+	resolveExpressionColumns,
+	resolveQueryColumns,
+	type Catalog,
+	type CatalogColumn,
+	type ColumnRef,
+	type ColumnSource,
+	type ExpressionLineage,
+	type InfluenceKind,
+	type LineageGap,
+	type NameDatabases,
+	type OutputColumn,
+	type QueryLineage,
+	type Transform,
+} from './columnLineage';
+import { listUnreadable, type ObjectDefinition } from './definition';
+import { parseExpressions, textOf, type CreateStatement, type Expression, type Query } from './parser';
+import { findJoinGetDatabases, serverDefaultDatabase } from './references';
+import type { SchemaModel, TableEdge, TableEntry } from './SchemaModel';
+
+export type ColumnEdgeVia = 'query' | 'write' | 'default' | 'computed';
+
+export type ColumnEdge = {
+	source: ColumnRef;
+	target: ColumnRef;
+	transform: Transform;
+	via: ColumnEdgeVia;
+	expression: string | null;
+};
+
+export type TableInfluence = {
+	source: ColumnRef;
+	target: string;
+	kind: InfluenceKind;
+};
+
+export type TableGap = LineageGap & {
+	table: string;
+};
+
+export type ColumnLineage = {
+	edges: ColumnEdge[];
+	influences: TableInfluence[];
+	gaps: TableGap[];
+};
+
+type QuerySource = {
+	sql: string;
+	query: Query;
+	databases: NameDatabases;
+	matchesByPosition: boolean;
+};
+
+type Tables = {
+	entries: ReadonlyMap<string, TableEntry>;
+	catalog: Catalog;
+};
+
+const computedKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS', 'EPHEMERAL']);
+const neverWrittenKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS']);
+
+export function resolveColumnLineage(model: SchemaModel): ColumnLineage {
+	const entries: ReadonlyMap<string, TableEntry> = new Map(
+		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
+	);
+	const columns: ReadonlyMap<string, CatalogColumn[]> = new Map(
+		[...entries].map(([name, entry]) => [
+			name,
+			entry.columns.map((column) => ({ name: column.name, isInAsterisk: !computedKinds.has(column.defaultKind) })),
+		]),
+	);
+	const tables: Tables = { entries, catalog: (table) => columns.get(table) ?? null };
+	const parts: ColumnLineage[] = [
+		...[...entries.values()].flatMap((entry) => [
+			...listQueries(entry).map((source) => resolveQuery(entry, source, tables)),
+			resolveDefaults(entry, tables),
+			resolveDictionaryTable(entry, tables),
+			{ edges: [], influences: [], gaps: findUnreadable(entry) },
+		]),
+		...model.getEdges().map((edge) => resolveWrite(edge, tables)),
+	];
+
+	return {
+		edges: parts.flatMap(({ edges }) => edges),
+		influences: parts.flatMap(({ influences }) => influences),
+		gaps: parts.flatMap(({ gaps }) => gaps),
+	};
+}
+
+function listQueries({ table, definition }: TableEntry): QuerySource[] {
+	const { statement, loading }: ObjectDefinition = definition;
+	const sources: QuerySource[] = [];
+
+	if (statement?.query && statement.kind !== 'table') {
+		sources.push({
+			sql: table.createCommand,
+			query: statement.query,
+			databases: { table: null, dictionary: table.database, joinTable: findJoinGetDatabases(table) },
+			matchesByPosition: false,
+		});
+	}
+
+	if (loading?.query && loading.queryText && !loading.isRemote) {
+		sources.push({
+			sql: loading.queryText,
+			query: loading.query,
+			databases: {
+				table: serverDefaultDatabase,
+				dictionary: serverDefaultDatabase,
+				joinTable: [serverDefaultDatabase],
+			},
+			matchesByPosition: true,
+		});
+	}
+
+	return sources;
+}
+
+function resolveQuery(
+	{ fullName, columns: targets }: TableEntry,
+	{ sql, query, databases, matchesByPosition }: QuerySource,
+	{ entries, catalog }: Tables,
+): ColumnLineage {
+	const { columns, influences, gaps }: QueryLineage = resolveQueryColumns(sql, query, catalog, databases);
+	const byName: ReadonlyMap<string, OutputColumn> = new Map(columns.map((column) => [column.name, column]));
+	const isSameCount: boolean = columns.length === targets.length;
+	const isPositional: boolean = matchesByPosition && isSameCount && !targets.every(({ name }) => byName.has(name));
+	const matched = targets.map(({ name }, position) => {
+		const samePosition: OutputColumn | undefined = isSameCount ? columns[position] : undefined;
+
+		return {
+			name,
+			output: isPositional
+				? samePosition
+				: (byName.get(name) ?? (samePosition?.isNameExact === false ? samePosition : undefined)),
+		};
+	});
+
+	return {
+		...composeEdges(
+			matched.flatMap(({ name, output }) =>
+				output
+					? [
+							{
+								sources: output.sources,
+								target: { table: fullName, column: name },
+								expression: output.expression && textOf(sql, output.expression),
+							},
+						]
+					: [],
+			),
+			'query',
+			[
+				...gaps,
+				...matched.filter(({ output }) => !output).map(({ name }): LineageGap => ({ kind: 'unmatched-column', name })),
+			],
+			fullName,
+			entries,
+		),
+		influences: influences
+			.filter(({ table }) => entries.has(table))
+			.map(({ table, column, kind }) => ({ source: { table, column }, target: fullName, kind })),
+	};
+}
+
+function resolveDefaults({ fullName, table, columns }: TableEntry, { entries, catalog }: Tables): ColumnLineage {
+	const databases: NameDatabases = {
+		table: table.database,
+		dictionary: table.database,
+		joinTable: findJoinGetDatabases(table),
+	};
+	const parts: ColumnLineage[] = columns.flatMap(({ name, defaultKind, defaultExpression }) => {
+		const expression: Expression | undefined = defaultExpression
+			? parseExpressions(defaultExpression)?.value[0]
+			: undefined;
+
+		if (!defaultKind || !expression) {
+			return [];
+		}
+
+		const { sources, gaps }: ExpressionLineage = resolveExpressionColumns(
+			defaultExpression,
+			expression,
+			fullName,
+			catalog,
+			databases,
+		);
+
+		return [
+			composeEdges(
+				[{ sources, target: { table: fullName, column: name }, expression: defaultExpression }],
+				defaultKind === 'DEFAULT' ? 'default' : 'computed',
+				gaps,
+				fullName,
+				entries,
+			),
+		];
+	});
+
+	return {
+		edges: parts.flatMap(({ edges }) => edges),
+		influences: [],
+		gaps: parts.flatMap(({ gaps }) => gaps),
+	};
+}
+
+function composeEdges(
+	columns: { sources: ColumnSource[]; target: ColumnRef; expression: string | null }[],
+	via: ColumnEdgeVia,
+	gaps: LineageGap[],
+	fullName: string,
+	entries: ReadonlyMap<string, TableEntry>,
+): ColumnLineage {
+	const missing: ReadonlySet<string> = new Set(
+		gaps.filter(({ kind }) => kind === 'missing-table').map(({ name }) => name),
+	);
+	const outside: ReadonlySet<string> = new Set(
+		columns
+			.flatMap(({ sources }) => sources.map(({ table }) => table))
+			.filter((table) => !entries.has(table) && !missing.has(table)),
+	);
+
+	return {
+		edges: columns.flatMap(({ sources, target, expression }) =>
+			sources
+				.filter(({ table }) => entries.has(table))
+				.map(({ table, column, transform }) => ({ source: { table, column }, target, transform, via, expression })),
+		),
+		influences: [],
+		gaps: [...gaps, ...[...outside].map((name): LineageGap => ({ kind: 'external-source', name }))].map((gap) => ({
+			table: fullName,
+			...gap,
+		})),
+	};
+}
+
+function resolveDictionaryTable({ fullName, definition }: TableEntry, tables: Tables): ColumnLineage {
+	const { dictionarySource, loading }: ObjectDefinition = definition;
+
+	return {
+		edges:
+			dictionarySource && !loading?.isRemote
+				? composeSameNames(dictionarySource, fullName, new Set(['ALIAS']), tables)
+				: [],
+		influences: [],
+		gaps: [],
+	};
+}
+
+function resolveWrite({ source, target, type }: TableEdge, tables: Tables): ColumnLineage {
+	const { entries }: Tables = tables;
+	const from: TableEntry | undefined = entries.get(source);
+	const isInner: boolean = entries.get(target)?.createdBy === source;
+
+	if (!from) {
+		return { edges: [], influences: [], gaps: [] };
+	}
+
+	if (isInner && from.table.engine !== 'MaterializedView') {
+		return {
+			edges: [],
+			influences: [],
+			gaps: [{ table: target, kind: 'unsupported', name: from.table.engine }],
+		};
+	}
+
+	const isWrite: boolean =
+		isInner ||
+		from.definition.bufferTarget === target ||
+		from.definition.distributed?.localTable === target ||
+		isTarget(from, target);
+	const isRead: boolean = type === 'distributed' && !isWrite;
+
+	return {
+		edges:
+			isWrite || isRead
+				? composeSameNames(source, target, isRead ? new Set(['ALIAS']) : neverWrittenKinds, tables)
+				: [],
+		influences: [],
+		gaps: [],
+	};
+}
+
+function composeSameNames(
+	source: string,
+	target: string,
+	skippedKinds: ReadonlySet<string>,
+	{ entries }: Tables,
+): ColumnEdge[] {
+	const names: ReadonlySet<string> = new Set(entries.get(source)?.columns.map(({ name }) => name));
+
+	return (entries.get(target)?.columns ?? [])
+		.filter(({ name, defaultKind }) => names.has(name) && !skippedKinds.has(defaultKind))
+		.map(({ name }) => ({
+			source: { table: source, column: name },
+			target: { table: target, column: name },
+			transform: 'copy',
+			via: 'write',
+			expression: null,
+		}));
+}
+
+function isTarget({ definition, table }: TableEntry, name: string): boolean {
+	const target: CreateStatement['target'] | undefined = definition.statement?.target;
+
+	return target ? `${target.database?.text ?? table.database}.${target.table.text}` === name : false;
+}
+
+function findUnreadable({ fullName, definition }: TableEntry): TableGap[] {
+	return listUnreadable(definition).map((name) => ({ table: fullName, kind: 'unreadable', name }));
+}

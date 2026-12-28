@@ -72,8 +72,13 @@ export type ColumnsMatcher = SourceRange & {
 	kind: 'columns';
 	source: Expression | null;
 	columns: Expression[];
-	transformers: Expression[];
+	transformers: ColumnTransformer[];
 	alias?: Name;
+};
+
+export type ColumnTransformer = {
+	kind: 'APPLY' | 'EXCEPT' | 'REPLACE';
+	expressions: Expression[];
 };
 
 export type SettingsExpression = SourceRange & {
@@ -101,6 +106,7 @@ export type Expression =
 
 export type WindowDefinition = SourceRange & {
 	kind: 'window';
+	parent: Name | null;
 	expressions: Expression[];
 };
 
@@ -132,6 +138,7 @@ export type TableName = SourceRange & {
 export type TableSource = SourceRange & {
 	source: TableName | FunctionCall | SubqueryExpression | JoinedTables | Unreadable;
 	alias: Name | null;
+	columnNames: Name[];
 };
 
 export type JoinedTables = SourceRange & {
@@ -142,12 +149,19 @@ export type JoinedTables = SourceRange & {
 export type JoinKind = 'first' | 'comma' | 'join';
 
 export type TableElement =
-	| (TableSource & { kind: 'source'; join: JoinKind; conditions: Expression[] })
+	| (TableSource & {
+			kind: 'source';
+			join: JoinKind;
+			joinModifiers: string[];
+			isUsing: boolean;
+			conditions: Expression[];
+	  })
 	| (SourceRange & { kind: 'array-join'; expressions: Expression[] });
 
 export type CommonTable = SourceRange & {
 	kind: 'common-table';
 	name: Name;
+	columnNames: Name[];
 	query: Query;
 };
 
@@ -161,6 +175,7 @@ export type ClauseKeyword =
 	| 'WINDOW'
 	| 'QUALIFY'
 	| 'ORDER BY'
+	| 'INTERPOLATE'
 	| 'LIMIT'
 	| 'OFFSET'
 	| 'FETCH'
@@ -177,11 +192,20 @@ export type Select = SourceRange & {
 	with: (CommonTable | Expression)[];
 	tables: TableElement[];
 	clauses: Clause[];
+	windows: NamedWindow[];
 };
+
+export type NamedWindow = {
+	name: Name;
+	definition: WindowDefinition;
+};
+
+export type SetOperator = 'UNION' | 'EXCEPT' | 'INTERSECT';
 
 export type Query = SourceRange & {
 	kind: 'query';
 	selects: (Select | Query)[];
+	operators: SetOperator[];
 	pipes: Pipe[];
 };
 

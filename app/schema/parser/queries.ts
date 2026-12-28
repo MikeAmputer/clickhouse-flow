@@ -26,9 +26,11 @@ import type {
 	JoinedTables,
 	JoinKind,
 	Name,
+	NamedWindow,
 	Pipe,
 	Query,
 	Select,
+	SetOperator,
 	SubqueryExpression,
 	TableElement,
 	TableName,
@@ -75,7 +77,7 @@ const clauseStarts: readonly string[] = [
 	'EXCEPT',
 	'INTERSECT',
 ];
-const setOperators: readonly string[] = ['UNION', 'EXCEPT', 'INTERSECT'];
+const setOperators: readonly SetOperator[] = ['UNION', 'EXCEPT', 'INTERSECT'];
 const joinModifiers: readonly string[] = [
 	'GLOBAL',
 	'LOCAL',
@@ -115,9 +117,17 @@ const explainKinds: ReadonlySet<string> = new Set(
 export function parseQuery(cursor: Cursor): Query {
 	const start: number = cursor.position;
 	const selects: (Select | Query)[] = [parseQueryElement(cursor)];
+	const operators: SetOperator[] = [];
 	const pipes: Pipe[] = [];
 
-	while (cursor.takeAnyKeyword(setOperators)) {
+	for (;;) {
+		const operator: SetOperator | null = cursor.takeAnyKeyword(setOperators);
+
+		if (!operator) {
+			break;
+		}
+
+		operators.push(operator);
 		cursor.takeAnyKeyword(['ALL', 'DISTINCT']);
 		selects.push(parseQueryElement(cursor));
 	}
@@ -126,7 +136,7 @@ export function parseQuery(cursor: Cursor): Query {
 		pipes.push(parsePipe(cursor));
 	}
 
-	return { kind: 'query', selects, pipes, ...cursor.rangeFrom(start) };
+	return { kind: 'query', selects, operators, pipes, ...cursor.rangeFrom(start) };
 }
 
 export function parseValuesOrExplain(cursor: Cursor): Query | null {
@@ -143,7 +153,7 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 			...range,
 		};
 
-		return { kind: 'query', selects: [select], pipes: [], ...range };
+		return { kind: 'query', selects: [select], operators: [], pipes: [], ...range };
 	}
 
 	if (!cursor.takeKeyword('EXPLAIN')) {
@@ -159,7 +169,7 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 	}
 
 	return isGroupEnd(cursor)
-		? { kind: 'query', selects: [], pipes: [], ...cursor.rangeFrom(start) }
+		? { kind: 'query', selects: [], operators: [], pipes: [], ...cursor.rangeFrom(start) }
 		: parseQuery(cursor);
 }
 
@@ -247,10 +257,9 @@ function parseWithElements(cursor: Cursor): (CommonTable | Expression)[] {
 function parseCommonTable(cursor: Cursor): CommonTable {
 	const start: number = cursor.position;
 	const name: Name = cursor.expectName();
+	const columnNames: Name[] = takeNames(cursor) ?? [];
 
-	skipNames(cursor);
-
-	if (cursor.takeKeyword('USING KEY') && !skipNames(cursor)) {
+	if (cursor.takeKeyword('USING KEY') && !takeNames(cursor)) {
 		fail();
 	}
 
@@ -259,17 +268,11 @@ function parseCommonTable(cursor: Cursor): CommonTable {
 
 	const subquery: SubqueryExpression = parseSubquery(cursor) ?? fail();
 
-	return { kind: 'common-table', name, query: subquery.query, ...cursor.rangeFrom(start) };
+	return { kind: 'common-table', name, columnNames, query: subquery.query, ...cursor.rangeFrom(start) };
 }
 
-function skipNames(cursor: Cursor): boolean {
-	if (!cursor.isSymbol('(')) {
-		return false;
-	}
-
-	cursor.parenthesized(() => cursor.list(() => cursor.expectName()));
-
-	return true;
+function takeNames(cursor: Cursor): Name[] | null {
+	return cursor.isSymbol('(') ? cursor.parenthesized(() => cursor.list(() => cursor.expectName())) : null;
 }
 
 function parseClause(cursor: Cursor, select: Select): boolean {
@@ -293,7 +296,7 @@ function parseClause(cursor: Cursor, select: Select): boolean {
 	}
 
 	if (select.tables.length > 0 && cursor.isSymbol('(')) {
-		return skipNames(cursor);
+		return takeNames(cursor) !== null;
 	}
 
 	const condition: ClauseKeyword | null = cursor.takeAnyKeyword(['PREWHERE', 'WHERE', 'HAVING', 'QUALIFY'] as const);
@@ -311,11 +314,21 @@ function parseClause(cursor: Cursor, select: Select): boolean {
 	}
 
 	if (cursor.takeKeyword('WINDOW')) {
-		return add('WINDOW', parseWindows(cursor));
+		select.windows.push(...parseWindows(cursor));
+
+		return add(
+			'WINDOW',
+			select.windows.flatMap(({ definition }) => definition.expressions),
+		);
 	}
 
 	if (cursor.takeKeyword('ORDER BY')) {
-		return add('ORDER BY', parseOrderBy(cursor, isBoundary));
+		add(
+			'ORDER BY',
+			parseOrderList(cursor, () => isBoundary() || cursor.isKeyword('INTERPOLATE')),
+		);
+
+		return cursor.takeKeyword('INTERPOLATE') ? add('INTERPOLATE', parseInterpolate(cursor)) : true;
 	}
 
 	if (cursor.takeKeyword('LIMIT')) {
@@ -409,25 +422,22 @@ function parseGroupBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
 	return cursor.takeKeyword('ALL') ? [] : parseExpressionList(cursor, 'explicit', isBoundary);
 }
 
-function parseWindows(cursor: Cursor): Expression[] {
-	const windows: Expression[][] = cursor.list(() => {
-		cursor.expectName();
+function parseWindows(cursor: Cursor): NamedWindow[] {
+	return cursor.list(() => {
+		const name: Name = cursor.expectName();
+
 		cursor.expectKeyword('AS');
 
-		return parseWindow(cursor).expressions;
+		return { name, definition: parseWindow(cursor) };
 	});
-
-	return windows.flat();
 }
 
-function parseOrderBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
-	const items: Expression[] = parseOrderList(cursor, () => isBoundary() || cursor.isKeyword('INTERPOLATE'));
-
-	if (!cursor.takeKeyword('INTERPOLATE') || !cursor.takeSymbol('(')) {
-		return items;
+function parseInterpolate(cursor: Cursor): Expression[] {
+	if (!cursor.takeSymbol('(')) {
+		return [];
 	}
 
-	const interpolated: Expression[] = cursor.isSymbol(')')
+	const expressions: Expression[] = cursor.isSymbol(')')
 		? []
 		: parseList(
 				cursor,
@@ -441,7 +451,7 @@ function parseOrderBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
 
 	cursor.expectSymbol(')');
 
-	return [...items, ...interpolated];
+	return expressions;
 }
 
 function parseLimit(cursor: Cursor, isBoundary: () => boolean): Expression[] {
@@ -543,7 +553,17 @@ function parseNextTable(cursor: Cursor, aliasMode: AliasMode): TableElement | nu
 		return { kind: 'array-join', expressions, ...cursor.rangeFrom(start) };
 	}
 
-	while (cursor.takeAnyKeyword(joinModifiers));
+	const modifiers: string[] = [];
+
+	for (;;) {
+		const modifier: string | null = cursor.takeAnyKeyword(joinModifiers);
+
+		if (!modifier) {
+			break;
+		}
+
+		modifiers.push(modifier);
+	}
 
 	if (!cursor.takeKeyword('JOIN')) {
 		cursor.position = start;
@@ -555,7 +575,7 @@ function parseNextTable(cursor: Cursor, aliasMode: AliasMode): TableElement | nu
 		cursor.advance();
 	}
 
-	return parseSourceOrSkip(cursor, 'join', aliasMode);
+	return parseSourceOrSkip(cursor, 'join', aliasMode, modifiers);
 }
 
 function startsNextTable(cursor: Cursor): boolean {
@@ -572,17 +592,25 @@ function isTablesPartEnd(cursor: Cursor): boolean {
 	return cursor.isSymbol(',') || startsNextTable(cursor) || isQueryPartEnd(cursor);
 }
 
-function parseSourceOrSkip(cursor: Cursor, join: JoinKind, aliasMode: AliasMode): TableElement {
+function parseSourceOrSkip(
+	cursor: Cursor,
+	join: JoinKind,
+	aliasMode: AliasMode,
+	modifiers: string[] = [],
+): TableElement {
 	const parse = (): TableElement => {
 		const start: number = cursor.position;
 		const source: TableSource = parseSource(cursor, aliasMode);
 		const streamExpressions: Expression[] = cursor.takeKeyword('STREAM') ? parseStreamSettings(cursor) : [];
+		const isUsing: boolean = join === 'join' && cursor.isKeyword('USING');
 		const conditions: Expression[] = join === 'join' ? parseJoinCondition(cursor) : [];
 
 		return {
 			...source,
 			kind: 'source',
 			join,
+			joinModifiers: modifiers,
+			isUsing,
 			conditions: [...streamExpressions, ...conditions],
 			...cursor.rangeFrom(start),
 		};
@@ -599,7 +627,18 @@ function parseSourceOrSkip(cursor: Cursor, join: JoinKind, aliasMode: AliasMode)
 	if (!element) {
 		const source = rest?.kind === 'unreadable' ? rest : fail();
 
-		return { kind: 'source', join, source, alias: null, conditions: [], start: source.start, end: source.end };
+		return {
+			kind: 'source',
+			join,
+			joinModifiers: modifiers,
+			isUsing: false,
+			source,
+			alias: null,
+			columnNames: [],
+			conditions: [],
+			start: source.start,
+			end: source.end,
+		};
 	}
 
 	return element.kind === 'source' && rest
@@ -632,7 +671,12 @@ function parseSource(cursor: Cursor, aliasMode: AliasMode): TableSource {
 		parseSubquery(cursor) ?? parseStringTable(cursor) ?? parseTableFunctionOrName(cursor) ?? parseJoinedTables(cursor);
 	const alias: Name | null = takeAlias(cursor, aliasMode);
 
-	cursor.attempt(() => (skipNames(cursor) && !cursor.isKeyword('SELECT') ? true : fail()));
+	const columnNames: Name[] =
+		cursor.attempt(() => {
+			const names: Name[] | null = takeNames(cursor);
+
+			return names && !cursor.isKeyword('SELECT') ? names : fail();
+		}) ?? [];
 	cursor.takeKeyword('FINAL');
 
 	if (cursor.takeKeyword('SAMPLE')) {
@@ -643,7 +687,7 @@ function parseSource(cursor: Cursor, aliasMode: AliasMode): TableSource {
 		}
 	}
 
-	return { source, alias, ...cursor.rangeFrom(start) };
+	return { source, alias, columnNames, ...cursor.rangeFrom(start) };
 }
 
 function parseStreamSettings(cursor: Cursor): Expression[] {

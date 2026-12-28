@@ -120,6 +120,8 @@ node --no-warnings dev/check-parser.mjs <path to a checkout of ClickHouse>
 | MCP | `app/mcp/server.ts` | `lineage.ts` walks the edges. It adds `refresh` edges (`DEPENDS ON`) and lets `Distributed` edges go both ways |
 | Sandbox | `app/sandbox/actions.ts` | `selection.ts` chooses the objects, `plan.ts` writes the statements, `rewrite.ts` replaces names and engines, `session.ts` runs everything |
 
+The lineage of columns is built from the finished model, see [ADR 0003](0003-column-lineage.md). No feature shows it yet.
+
 Display settings can hide `join` and `distributed` edges on the canvas and in the comparison. MCP and the sandbox always use all edges.
 
 ### More requests
