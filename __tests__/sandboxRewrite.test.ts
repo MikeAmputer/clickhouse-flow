@@ -456,7 +456,7 @@ describe('the source of a dictionary', () => {
 		const columns: Record<string, string[]> = { 'shop.a': ['id', 'ids'], 'default.feed': ['id'] };
 		const { names, tableMentions }: SourceNames = resolveSourceNames(
 			{ definition } as TableEntry,
-			(name) => columns[name]?.map((column) => ({ name: column, isInAsterisk: true })) ?? null,
+			(name) => columns[name]?.map((column) => ({ name: column, computedKind: null })) ?? null,
 		);
 
 		return renameCondition(

@@ -3,6 +3,7 @@ import {
 	resolveQueryColumns,
 	type Catalog,
 	type CatalogColumn,
+	type ComputedKind,
 	type NameDatabases,
 	type QueryLineage,
 } from '@/app/schema/columnLineage';
@@ -14,7 +15,14 @@ const schema: Record<string, string> = {
 	'shop.events': 'id payload items.sku items.price tags prices',
 	'shop.countries': 'id title region',
 	'shop.blocked': 'id',
+	'shop.prices': 'id (alias) price_vat (materialized) price_m price (ephemeral) price_raw Price_old',
 	'default.rates': 'currency rate',
+};
+
+const computedKinds: Record<string, ComputedKind> = {
+	'(materialized)': 'MATERIALIZED',
+	'(alias)': 'ALIAS',
+	'(ephemeral)': 'EPHEMERAL',
 };
 
 const catalog: Catalog = (table) => {
@@ -23,7 +31,7 @@ const catalog: Catalog = (table) => {
 
 	return (
 		names?.flatMap((name, index): CatalogColumn[] =>
-			name === '(materialized)' ? [] : [{ name, isInAsterisk: names[index - 1] !== '(materialized)' }],
+			name in computedKinds ? [] : [{ name, computedKind: computedKinds[names[index - 1]] ?? null }],
 		) ?? null
 	);
 };
@@ -282,6 +290,26 @@ describe('asterisks', () => {
 		["SELECT * EXCEPT ('^(id|name)$') FROM customers", ['city: copy customers.city']],
 		["SELECT COLUMNS('^c') FROM customers", ['city: copy customers.city']],
 		['SELECT COLUMNS(city) FROM customers', ['city: copy customers.city']],
+		['SELECT * FROM prices', ['id: copy prices.id', 'price: copy prices.price', 'Price_old: copy prices.Price_old']],
+		[
+			"SELECT COLUMNS('^price') FROM prices",
+			['price_m: copy prices.price_m', 'price: copy prices.price', 'price_vat: copy prices.price_vat'],
+		],
+		[
+			"SELECT p.COLUMNS('^price_') FROM prices AS p",
+			['price_m: copy prices.price_m', 'price_vat: copy prices.price_vat'],
+		],
+		["SELECT * LIKE 'price' FROM prices", ['price: copy prices.price']],
+		["SELECT p.* LIKE '%\\_vat' FROM prices AS p", ['price_vat: copy prices.price_vat']],
+		[
+			"SELECT * ILIKE 'price\\_%' EXCEPT(price_m) FROM prices",
+			['Price_old: copy prices.Price_old', 'price_vat: copy prices.price_vat'],
+		],
+		["SELECT * EXCEPT('(?i)^price') FROM prices", ['id: copy prices.id']],
+		[
+			"SELECT COLUMNS('^[[:alpha:]]+$') FROM customers",
+			['id: copy customers.id', 'name: copy customers.name', 'city: copy customers.city'],
+		],
 		[
 			'SELECT * EXCEPT name REPLACE (lower(name) AS city) FROM customers',
 			['id: copy customers.id', 'city: derive customers.name'],

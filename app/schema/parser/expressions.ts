@@ -11,6 +11,7 @@
  *   EXTRACT(DAY FROM x), TRIM(BOTH 'a' FROM x)      INTERVAL 1 DAY, INTERVAL '1 HOUR'
  *   SUBSTRING(x FROM 1 FOR 2), OVERLAY(...)         DATE '2020-01-01', TIMESTAMP '...'
  *   EXISTS(SELECT ...), view(SELECT ...)            *, t.*, COLUMNS('regexp') APPLY f EXCEPT a REPLACE (1 AS a)
+ *                                                   * LIKE 'a%', * ILIKE 'a%'
  *   f(parameters)(DISTINCT arguments) FILTER (WHERE x) RESPECT NULLS OVER (PARTITION BY a ORDER BY b ROWS ...)
  *
  * The brackets after `OVER` may start with the name of another window, and it may be a keyword: in `OVER (rows)` it is
@@ -18,6 +19,7 @@
  */
 
 import type {
+	ColumnsLike,
 	ColumnTransformer,
 	Expression,
 	FunctionCall,
@@ -663,8 +665,11 @@ function parseCase(cursor: Cursor, start: number, nameRange: SourceRange): Expre
 
 function parseMatcher(cursor: Cursor, source: Expression | null, start: number): Expression {
 	let columns: Expression[] = [];
+	let like: ColumnsLike | null = null;
 
-	if (!cursor.takeSymbol('*')) {
+	if (cursor.takeSymbol('*')) {
+		like = parseColumnsLike(cursor);
+	} else {
 		cursor.advance();
 		columns = cursor.parenthesized(() => parseExpressionList(cursor));
 	}
@@ -675,11 +680,17 @@ function parseMatcher(cursor: Cursor, source: Expression | null, start: number):
 		const transformer: ColumnTransformer | null = cursor.attempt(() => parseTransformer(cursor));
 
 		if (!transformer) {
-			return { kind: 'columns', source, columns, transformers, ...cursor.rangeFrom(start) };
+			return { kind: 'columns', source, columns, like, transformers, ...cursor.rangeFrom(start) };
 		}
 
 		transformers.push(transformer);
 	}
+}
+
+function parseColumnsLike(cursor: Cursor): ColumnsLike | null {
+	const ignoresCase: boolean = cursor.takeKeyword('ILIKE');
+
+	return ignoresCase || cursor.takeKeyword('LIKE') ? { pattern: cursor.expectString(), ignoresCase } : null;
 }
 
 function parseTransformer(cursor: Cursor): ColumnTransformer {

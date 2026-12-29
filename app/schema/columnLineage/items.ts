@@ -8,19 +8,22 @@
  *   * EXCEPT(id)                        without `id`
  *   * REPLACE(price / 100 AS price)     with another expression
  *   * APPLY(sum)                        each column in the function: `sum(price)`
+ *   * ILIKE 'price%'                  the same as COLUMNS('(?i)^price')
  *
- * MATERIALIZED, ALIAS and EPHEMERAL columns are not in `*`.
+ * MATERIALIZED and ALIAS columns are not in `*`, but a pattern finds them, see visibleColumns.ts.
  */
 import { textOf, type ColumnsMatcher, type ColumnTransformer, type Expression } from '@/app/schema/parser';
+import { createLikeTest, createRegexTest, type TextTest } from '@/app/schema/patterns';
 import { isLambda, type LambdaCall } from '@/app/schema/rules/expressions';
 import { isAggregateFunction, readCall } from '@/app/schema/rules/functions';
 import { addGap, type Context, type Environment, type JoinedRelation, type Relation } from './context';
 import { explainColumn, explainNames, type ExplainedNames } from './explanations';
 import { evaluate } from './expressions';
 import { nameColumn, readParts, squeeze } from './identifiers';
-import { expandAsterisk, expandRelation, type MatchedColumn } from './relations';
+import { expandAsterisk, expandRelation, type ListColumns, type MatchedColumn } from './relations';
 import { mergeSources, strengthen } from './sources';
 import type { ColumnSource, OutputColumn } from './types';
+import { listAsteriskColumns, listPatternColumns } from './visibleColumns';
 
 type ColumnText = Pick<OutputColumn, 'expressions' | 'explanations'>;
 
@@ -118,13 +121,14 @@ function findRelations({ source }: ColumnsMatcher, { scope }: Environment): Rela
 
 function chooseColumns(
 	context: Context,
-	{ source, columns }: ColumnsMatcher,
+	{ source, columns, like }: ColumnsMatcher,
 	relations: readonly Relation[],
 	environment: Environment,
 ): MatchedColumn[] {
-	const [pattern] = columns;
+	const [first] = columns;
+	const regex: string | null = first?.kind === 'string' ? first.value : null;
 
-	if (pattern && pattern.kind !== 'string') {
+	if (first && regex === null) {
 		return columns
 			.flatMap((column) => projectItem(context, column, environment))
 			.map((column) => ({ ...column, originalName: column.name }));
@@ -134,26 +138,36 @@ function chooseColumns(
 		.filter(({ hasUnknownColumns }) => hasUnknownColumns)
 		.forEach(({ table, names }) => addGap(context, 'unknown-columns', table ?? names[0] ?? '*'));
 
+	const listColumns: ListColumns = regex !== null || like ? listPatternColumns : listAsteriskColumns;
 	const matched: MatchedColumn[] = source
-		? relations.flatMap((relation) => expandRelation(environment.scope, relation))
-		: expandAsterisk(environment.scope);
+		? relations.flatMap((relation) => expandRelation(environment.scope, relation, listColumns))
+		: expandAsterisk(environment.scope, listColumns);
 	const all: MatchedColumn[] = matched.map((column) => ({
 		...column,
 		expressions: [],
 		explanations: explainColumn(column.originalName, column),
 	}));
 
-	return pattern ? all.filter(({ originalName }) => matches(context, pattern.value, originalName)) : all;
+	if (regex !== null) {
+		return filterMatching(context, all, regex, createRegexTest(regex));
+	}
+
+	return like ? filterMatching(context, all, like.pattern, createLikeTest(like.pattern, like.ignoresCase)) : all;
 }
 
-function matches(context: Context, pattern: string, name: string): boolean {
-	try {
-		return new RegExp(pattern.replace(/^\(\?i\)/, ''), pattern.startsWith('(?i)') ? 'i' : '').test(name);
-	} catch {
+function filterMatching(
+	context: Context,
+	columns: readonly MatchedColumn[],
+	pattern: string,
+	test: TextTest | null,
+): MatchedColumn[] {
+	if (!test) {
 		addGap(context, 'unsupported', pattern);
 
-		return false;
+		return [];
 	}
+
+	return columns.filter(({ originalName }) => test(originalName));
 }
 
 function transformColumns(
@@ -167,7 +181,9 @@ function transformColumns(
 	switch (kind) {
 		case 'EXCEPT': {
 			if (expressions.length === 1 && first.kind === 'string') {
-				return columns.filter(({ originalName }) => !matches(context, first.value, originalName));
+				const removed: MatchedColumn[] = filterMatching(context, columns, first.value, createRegexTest(first.value));
+
+				return columns.filter((column) => !removed.includes(column));
 			}
 
 			const removed: Set<string> = new Set(

@@ -18,7 +18,7 @@ export const buildCatalog = (rows) => {
 		const key = `${database}.${table}`;
 		const columns = tables.get(key) ?? [];
 
-		columns.push({ name, isInAsterisk: !computedKinds.includes(kind) });
+		columns.push({ name, computedKind: computedKinds.includes(kind) ? kind : null });
 		tables.set(key, columns);
 	});
 

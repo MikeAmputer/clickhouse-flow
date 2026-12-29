@@ -17,6 +17,7 @@ import type { ArgumentUse, NameUse } from '@/app/schema/names';
 import type { CommonTable, Expression, Identifier, Select, SourceRange, WindowDefinition } from '@/app/schema/parser';
 import type {
 	Catalog,
+	CatalogColumn,
 	ColumnSource,
 	GapKind,
 	Influence,
@@ -26,7 +27,7 @@ import type {
 	SetMeaning,
 } from './types';
 
-export type RelationColumn = OutputColumn & { isInAsterisk: boolean };
+export type RelationColumn = OutputColumn & Pick<CatalogColumn, 'computedKind'>;
 
 export type Relation = {
 	names: string[];

@@ -140,9 +140,11 @@ export type ResolvedNames = {
 	tableMentions: SourceRange[];
 };
 
+export type ComputedKind = 'MATERIALIZED' | 'ALIAS' | 'EPHEMERAL';
+
 export type CatalogColumn = {
 	name: string;
-	isInAsterisk: boolean;
+	computedKind: ComputedKind | null;
 };
 
 export type Catalog = (table: string) => readonly CatalogColumn[] | null;

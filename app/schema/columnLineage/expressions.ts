@@ -57,6 +57,7 @@ import { enterLambda, findNamedLambda } from './lambdas';
 import { resolveQuery } from './queries';
 import { mergeSources, strengthen } from './sources';
 import type { CatalogColumn, ColumnSource, OutputColumn } from './types';
+import { listAsteriskColumns } from './visibleColumns';
 
 export function evaluate(context: Context, expression: Expression, environment: Environment): ColumnSource[] {
 	const { scope, lambdas, outerArguments, resolving }: Environment = environment;
@@ -257,8 +258,7 @@ function findSetSources(context: Context, set: Identifier, environment: Environm
 	}
 
 	const columns: readonly OutputColumn[] | null =
-		relation?.columns.filter(({ isInAsterisk }) => isInAsterisk) ??
-		(isWord ? findCommonTable(context, parts[0], scope) : null);
+		(relation && listAsteriskColumns(relation.columns)) ?? (isWord ? findCommonTable(context, parts[0], scope) : null);
 
 	if (columns) {
 		addSetMeaning(context, set, 'local');
@@ -278,9 +278,7 @@ function findSetSources(context: Context, set: Identifier, environment: Environm
 }
 
 function listTableSources(table: string, columns: readonly CatalogColumn[]): ColumnSource[] {
-	return columns
-		.filter(({ isInAsterisk }) => isInAsterisk)
-		.map(({ name }) => ({ table, column: name, transform: 'derive' }));
+	return listAsteriskColumns(columns).map(({ name }) => ({ table, column: name, transform: 'derive' }));
 }
 
 function findLookupSources(

@@ -36,8 +36,11 @@ import { addCondition, addInfluences } from './influences';
 import { resolveQuery } from './queries';
 import { strengthen } from './sources';
 import type { CatalogColumn, Condition, NameDatabases, OutputColumn } from './types';
+import { listAsteriskColumns } from './visibleColumns';
 
 export type MatchedColumn = OutputColumn & { originalName: string };
+
+export type ListColumns = (columns: readonly RelationColumn[]) => RelationColumn[];
 
 type ExpandedColumn = {
 	column: OutputColumn;
@@ -75,10 +78,10 @@ export function createTableRelation(context: Context, table: string, alias: stri
 		names: [alias ?? name],
 		qualifiers: alias ? [alias] : [table.slice(0, table.indexOf('.')), name],
 		table,
-		columns: (columns ?? []).map(({ name, isInAsterisk }) => ({
+		columns: (columns ?? []).map(({ name, computedKind }) => ({
 			name,
 			isNameExact: true,
-			isInAsterisk,
+			computedKind,
 			sources: [{ table, column: name, transform: 'copy' }],
 			expressions: [],
 			explanations: [],
@@ -87,7 +90,7 @@ export function createTableRelation(context: Context, table: string, alias: stri
 	};
 }
 
-export function expandAsterisk(scope: Scope): MatchedColumn[] {
+export function expandAsterisk(scope: Scope, listColumns: ListColumns = listAsteriskColumns): MatchedColumn[] {
 	return scope.relations
 		.reduce<ExpandedColumn[]>((left, { relation, side, using }, index) => {
 			const known: RelationColumn[] = scope.relations.slice(0, index).flatMap((joined) => joined.relation.columns);
@@ -102,8 +105,7 @@ export function expandAsterisk(scope: Scope): MatchedColumn[] {
 					return column ? [{ column, owner: null }] : [];
 				}),
 				...left.filter(isOwn),
-				...relation.columns
-					.filter(({ isInAsterisk }) => isInAsterisk)
+				...listColumns(relation.columns)
 					.map((column) => ({ column, owner: relation }))
 					.filter(isOwn),
 			];
@@ -113,10 +115,12 @@ export function expandAsterisk(scope: Scope): MatchedColumn[] {
 		);
 }
 
-export function expandRelation(scope: Scope, relation: Relation): MatchedColumn[] {
-	return relation.columns
-		.filter(({ isInAsterisk }) => isInAsterisk)
-		.map((column) => nameInAsterisk(scope, relation, column));
+export function expandRelation(
+	scope: Scope,
+	relation: Relation,
+	listColumns: ListColumns = listAsteriskColumns,
+): MatchedColumn[] {
+	return listColumns(relation.columns).map((column) => nameInAsterisk(scope, relation, column));
 }
 
 function nameInAsterisk(scope: Scope, relation: Relation, column: OutputColumn): MatchedColumn {
@@ -236,7 +240,7 @@ function createQueryRelation(
 			...column,
 			name: columnNames[index]?.text ?? column.name,
 			isNameExact: column.isNameExact || columnNames[index] !== undefined,
-			isInAsterisk: true,
+			computedKind: null,
 		})),
 		hasUnknownColumns: false,
 	};

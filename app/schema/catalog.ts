@@ -3,11 +3,11 @@
  * without one. See references.ts for the rules.
  */
 import type { ChTable } from '@/app/db/tables';
-import type { Catalog, CatalogColumn, NameDatabases } from './columnLineage';
+import type { Catalog, CatalogColumn, ComputedKind, NameDatabases } from './columnLineage';
 import { findJoinGetDatabases, serverDefaultDatabase } from './references';
 import type { TableEntry } from './SchemaModel';
 
-const computedKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS', 'EPHEMERAL']);
+const computedKinds: readonly ComputedKind[] = ['MATERIALIZED', 'ALIAS', 'EPHEMERAL'];
 
 export const sourceTextDatabases: NameDatabases = {
 	table: serverDefaultDatabase,
@@ -26,9 +26,10 @@ export function createCatalog(entries: ReadonlyMap<string, TableEntry>): Catalog
 		}
 
 		const columns: CatalogColumn[] | null =
-			entries
-				.get(table)
-				?.columns.map(({ name, defaultKind }) => ({ name, isInAsterisk: !computedKinds.has(defaultKind) })) ?? null;
+			entries.get(table)?.columns.map(({ name, defaultKind }) => ({
+				name,
+				computedKind: computedKinds.find((kind) => kind === defaultKind) ?? null,
+			})) ?? null;
 
 		known.set(table, columns);
 

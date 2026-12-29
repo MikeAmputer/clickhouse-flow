@@ -72,8 +72,14 @@ export type ColumnsMatcher = SourceRange & {
 	kind: 'columns';
 	source: Expression | null;
 	columns: Expression[];
+	like: ColumnsLike | null;
 	transformers: ColumnTransformer[];
 	alias?: Name;
+};
+
+export type ColumnsLike = {
+	pattern: string;
+	ignoresCase: boolean;
 };
 
 export type ColumnTransformer = {
