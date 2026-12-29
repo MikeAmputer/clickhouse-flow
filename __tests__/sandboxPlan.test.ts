@@ -646,6 +646,32 @@ describe('dictionaries', () => {
 		);
 	});
 
+	test('with a condition load from the copies of the tables and dictionaries it reads', () => {
+		const inner: ChTable = makeObject('inner', 'Dictionary', {
+			createCommand:
+				"CREATE DICTIONARY d.inner (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'd' TABLE 'inner_feed')) LAYOUT(FLAT())",
+		});
+		const condition = "id IN (SELECT id FROM d.allowed) AND dictHas(\\'d.inner\\', id)";
+		const result: SandboxPlan = plan(
+			[
+				table('feed'),
+				loadingFrom(`CLICKHOUSE(DB 'd' TABLE 'feed' WHERE '${condition}')`),
+				inner,
+				table('inner_feed'),
+				table('allowed'),
+			],
+			'feed',
+		);
+		const steps: string[] = result.steps.map((step) => `${step.kind} ${step.object}`);
+
+		expect(statementOf(result, 'source', 'dict')).toBeUndefined();
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(
+			`TABLE 'chflow_sandbox_${id}_table_d:feed' WHERE 'id IN (SELECT id FROM ${nameOf('table', 'allowed')} AS \`allowed\`) AND dictHas(\\'box.chflow_sandbox_${id}_dictionary_d:inner\\', id)'`,
+		);
+		expect(steps.indexOf('dictionary d.inner')).toBeLessThan(steps.indexOf('dictionary d.dict'));
+		expect(result.warnings.has('d.dict')).toBe(false);
+	});
+
 	test('with a query load from the copies of the tables it reads', () => {
 		const dictionaryStatement = statementOf(
 			planWith("CLICKHOUSE(QUERY 'SELECT id FROM d.feed WHERE id > 1')", 'LIFETIME(300) LAYOUT(FLAT())'),
@@ -664,7 +690,18 @@ describe('dictionaries', () => {
 			'It takes its source from the named collection conn, which ch-flow cannot read.',
 		],
 		["CLICKHOUSE(QUERY 'SELECT id FROM x.y')", 'Its query reads x.y, which is not part of the sandbox.'],
-		["CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM x.y)')", 'Its WHERE condition reads other tables.'],
+		[
+			"CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM x.y)')",
+			'Its WHERE condition reads x.y, which is not part of the sandbox.',
+		],
+		[
+			"CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM feed)')",
+			'Its WHERE condition reads default.feed, which is not part of the sandbox.',
+		],
+		[
+			"CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM url(\\'http://x\\', CSV))')",
+			'Its WHERE condition reads from the table function url(), which can reach data outside the sandbox.',
+		],
 	])('load from a stand-in when the source is %s', (source, reason) => {
 		const result = planWith(source);
 
@@ -994,6 +1031,43 @@ describe('an engine and a dictionary that read other objects', () => {
 	});
 });
 
+describe('the name of a dictionary that is not a plain string', () => {
+	const planView = (asSelect: string): SandboxPlan =>
+		plan([table('t'), dictionary, table('feed'), view('v', asSelect)], 't');
+
+	test('an alias is replaced by the name of the copy', () => {
+		const statement = statementOf(planView("SELECT 'd.dict' AS n, dictGet(n, 'id', id) AS id FROM d.t"), 'view', 'v');
+
+		expect(statement).toContain(
+			`SELECT 'd.dict' AS n, dictGet('box.chflow_sandbox_${id}_dictionary_d:dict', 'id', id) AS id`,
+		);
+	});
+
+	test.each([
+		["SELECT dictGet(concat('d.', 'dict'), 'id', id) AS id FROM d.t", "concat('d.', 'dict')"],
+		["WITH concat('d.', 'dict') AS n SELECT dictHas(n, id) AS id FROM d.t", 'n'],
+		["SELECT id FROM d.t WHERE id IN (SELECT id FROM dictionary(concat('d.', 'dict')))", "concat('d.', 'dict')"],
+	])('a view with a computed name is not created: %s', (asSelect, name) => {
+		const result: SandboxPlan = planView(asSelect);
+
+		expect(statementOf(result, 'view', 'v')).toBeUndefined();
+		expect(result.problems.get('d.v')).toBe(
+			`It takes the name of a dictionary or a Join table from ${name}, which ch-flow cannot read, so it may use one outside the sandbox.`,
+		);
+	});
+
+	test('a column with a computed name gets the empty value of its type', () => {
+		const columns = "`id` UInt64, `x` String DEFAULT dictGet(concat('d.', 'dict'), 'x', id)";
+		const result = plan([table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')], 't');
+
+		expect(statementOf(result, 'table', 't')).toContain("`x` String DEFAULT defaultValueOfTypeName('String')");
+		expect(result.warnings.has('d.t')).toBe(true);
+		expect(result.notes.get('d.t')).toContain(
+			"takes the name of a dictionary or a Join table from concat('d.', 'dict')",
+		);
+	});
+});
+
 describe('a definition with unknown syntax', () => {
 	const odd = 'ch-flow cannot read a part of its definition, so it is not created here.';
 
@@ -1018,17 +1092,17 @@ describe('a dictionary that loads with a query', () => {
 		return plan([table('feed'), loaded, view('v', "SELECT dictGet('d.loaded', 'id', id) AS id FROM d.feed")], 'feed');
 	};
 
-	test.each(['SELECT id FROM feed', 'SELECT id FROM d.feed WHERE id IN feed_ids'])(
-		'gets a stand-in table when "%s" names a table without its database',
-		(query) => {
-			const result: SandboxPlan = planQuery(query);
+	test.each([
+		['SELECT id FROM feed', 'default.feed'],
+		['SELECT id FROM d.feed WHERE id IN feed_ids', 'default.feed_ids'],
+	])('gets a stand-in table when "%s" reads a table of the default database outside the sandbox', (query, name) => {
+		const result: SandboxPlan = planQuery(query);
 
-			expect(statementOf(result, 'source', 'loaded')).toMatch(/^CREATE TABLE /);
-			expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('QUERY');
-			expect(result.warnings.has('d.loaded')).toBe(true);
-			expect(result.notes.get('d.loaded')).toMatch(/Its query reads feed\w* without naming the database/);
-		},
-	);
+		expect(statementOf(result, 'source', 'loaded')).toMatch(/^CREATE TABLE /);
+		expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('QUERY');
+		expect(result.warnings.has('d.loaded')).toBe(true);
+		expect(result.notes.get('d.loaded')).toContain(`Its query reads ${name}, which is not part of the sandbox.`);
+	});
 
 	test('loads from the copy of a table named after a comment', () => {
 		const statement: string = statementOf(planQuery('SELECT id FROM /* source */ d.feed'), 'dictionary', 'loaded')!;
@@ -1042,6 +1116,27 @@ describe('a dictionary that loads with a query', () => {
 
 		expect(statement).toContain('_table_d:feed');
 		expect(statement).not.toContain('d.feed SELECT');
+	});
+
+	test('loads from the copy of a dictionary that only its query reads', () => {
+		const dictionary = (name: string, source: string): ChTable =>
+			makeObject(name, 'Dictionary', {
+				createCommand: `CREATE DICTIONARY d.${name} (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LIFETIME(0) LAYOUT(FLAT())`,
+			});
+		const result: SandboxPlan = plan(
+			[
+				table('feed'),
+				dictionary('loaded', "QUERY 'SELECT dictGet(\\'d.inner\\', \\'id\\', id) AS id FROM d.feed'"),
+				table('inner_feed'),
+				dictionary('inner', "DB 'd' TABLE 'inner_feed'"),
+			],
+			'feed',
+		);
+		const steps: string[] = result.steps.map((step) => `${step.kind} ${step.object}`);
+
+		expect(statementOf(result, 'source', 'loaded')).toBeUndefined();
+		expect(statementOf(result, 'dictionary', 'loaded')).toMatch(/QUERY '[^)]*chflow_sandbox_\w+_dictionary_d:inner/);
+		expect(steps.indexOf('dictionary d.inner')).toBeLessThan(steps.indexOf('dictionary d.loaded'));
 	});
 
 	test('is not loaded from a table outside the sandbox', () => {

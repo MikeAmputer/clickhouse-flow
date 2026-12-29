@@ -12,6 +12,7 @@
  * It follows the name rules of the analyzer of ClickHouse with its default settings, and is compared with a real server
  * by dev/check-columns.mjs. What it cannot follow is listed in `gaps`: it never guesses.
  */
+import { findExpressionNames, findQueryNames } from '@/app/schema/names';
 import type { Expression, Query } from '@/app/schema/parser';
 import { createContext, createEnvironment, createScope, type Context, type Scope } from './context';
 import { evaluate } from './expressions';
@@ -28,7 +29,7 @@ export function resolveQueryColumns(
 	databases: NameDatabases,
 	maxSteps = Infinity,
 ): QueryLineage {
-	const context: Context = createContext(sql, catalog, databases, maxSteps);
+	const context: Context = createContext(sql, findQueryNames(query), catalog, databases, maxSteps);
 	const columns: OutputColumn[] = resolveQuery(context, query, null);
 
 	return { columns, influences: [...context.influences.values()], gaps: [...context.gaps.values()] };
@@ -42,7 +43,7 @@ export function resolveExpressionColumns(
 	databases: NameDatabases,
 	maxSteps = Infinity,
 ): ExpressionLineage {
-	const context: Context = createContext(sql, catalog, databases, maxSteps);
+	const context: Context = createContext(sql, findExpressionNames([expression]), catalog, databases, maxSteps);
 	const scope: Scope = createScope(null);
 
 	scope.relations.push({ relation: createTableRelation(context, table, null), side: 'left', using: [] });

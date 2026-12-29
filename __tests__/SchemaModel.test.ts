@@ -871,8 +871,68 @@ describe('SchemaModel dictionary source queries', () => {
 		expect(transitionsOf([defaultEvents, makeTable('raw', 'events'), table])).toEqual([['default.events', 'd.dict']]);
 	});
 
+	const other = makeTable('d', 'other', { engine: 'Dictionary', engineFull: '', createCommand: '' });
+	const rates = makeTable('d', 'rates', { engine: 'Join' });
+
+	test.each([
+		['dictGet()', "SELECT id, dictGet(\\'d.other\\', \\'x\\', id) FROM d.events", 'd.other'],
+		['dictGet() without quotes', "SELECT id, dictGet(d.other, \\'x\\', id) FROM d.events", 'd.other'],
+		['dictHas() in a condition', "SELECT id FROM d.events WHERE dictHas(\\'d.other\\', id)", 'd.other'],
+		[
+			'an alias from the first part of a UNION',
+			"WITH \\'d.other\\' AS n SELECT id FROM d.events UNION ALL SELECT dictGet(n, \\'x\\', id) FROM d.events",
+			'd.other',
+		],
+		['joinGet()', "SELECT id, joinGet(\\'d.rates\\', \\'x\\', id) FROM d.events", 'd.rates'],
+	])('links what the query looks up with %s', (_, query, source) => {
+		const tables: ChTable[] = [events, other, rates, dictionary(query)];
+		const model = new SchemaModel(tables, [], true);
+
+		expect(pairsOf(model)).toEqual([
+			['d.events', 'd.dict'],
+			[source, 'd.dict'],
+		]);
+		expect(pairsOf(model, 'join')).toEqual([[source, 'd.dict']]);
+		expect(transitionsOf(tables)).toEqual([['d.events', 'd.dict']]);
+	});
+
+	test.each([
+		["SELECT dictGet(\\'found\\', \\'x\\', 1) AS id"],
+		["SELECT dictGet(found, \\'x\\', 1) AS id"],
+		["SELECT joinGet(\\'found\\', \\'x\\', 1) AS id"],
+		["SELECT id FROM dictionary(\\'found\\')"],
+	])('looks for a name without a database only in the default database: %s', (query) => {
+		const own = makeTable('d', 'found');
+		const inDefault = makeTable('default', 'found');
+
+		expect(transitionsOf([own, inDefault, dictionary(query)], true)).toEqual([['default.found', 'd.dict']]);
+		expect(transitionsOf([own, dictionary(query)], true)).toEqual([]);
+	});
+
 	test('a table function in a query is not a table', () => {
 		expect(transitionsOf([makeTable('d', 'numbers'), dictionary('SELECT number FROM numbers (10)')], true)).toEqual([]);
+	});
+
+	test.each([
+		['a table in a subquery', 'id IN (SELECT id FROM d.users)', 'd.users', 'data'],
+		['a table after IN', 'id IN d.users', 'd.users', 'join'],
+		['a dictionary', "dictHas(\\'d.other\\', id)", 'd.other', 'join'],
+		['a table without a database', 'id IN (SELECT id FROM events)', 'default.events', 'data'],
+		['a dictionary without a database', "dictHas(\\'found\\', id)", 'default.found', 'join'],
+	] as const)('links what the WHERE of a source reads: %s', (_, condition, source, type) => {
+		const table = makeTable('d', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand: `CREATE DICTIONARY d.dict (id UInt64) SOURCE(CLICKHOUSE(TABLE 'events' WHERE '${condition}'))`,
+		});
+		const found: ChTable[] = [makeTable('d', 'found'), makeTable('default', 'found')];
+		const model = new SchemaModel([events, users, other, defaultEvents, ...found, table], [], true);
+
+		expect(pairsOf(model)).toEqual([
+			['d.events', 'd.dict'],
+			[source, 'd.dict'],
+		]);
+		expect(pairsOf(model, type)).toContainEqual([source, 'd.dict']);
 	});
 
 	test('a query of an external source is not read', () => {
@@ -926,6 +986,61 @@ describe('SchemaModel references by joinGet and in()', () => {
 	])('a bare name in %s is a table of the default database, if there is one', (_, reader, target) => {
 		expect(readersOf([source, own, inDefault, reader], target)).toEqual(['default.j']);
 		expect(readersOf([source, own, reader], target)).toEqual(['d.j']);
+	});
+
+	describe('a name in an alias', () => {
+		const read = (asSelect: string): SchemaModel =>
+			new SchemaModel(
+				[source, own, other, { ...view('id'), asSelect, createCommand: `CREATE VIEW d.v AS ${asSelect}` }],
+				[],
+				true,
+			);
+
+		test.each([
+			['of WITH', "WITH 'd.j' AS n SELECT joinGet(n, 'v', id) FROM d.src"],
+			['of another item', "SELECT 'd.j' AS n, joinGet(n, 'v', id) FROM d.src"],
+			['of another alias', "WITH 'd.j' AS m, m AS n SELECT joinGet(n, 'v', id) FROM d.src"],
+			['of a query around', "WITH 'd.j' AS n SELECT x FROM (SELECT joinGet(n, 'v', id) AS x FROM d.src)"],
+			[
+				'of the nearest query',
+				"WITH 'x.y' AS n SELECT x FROM (WITH 'd.j' AS n SELECT joinGet(n, 'v', 1) AS x FROM d.src)",
+			],
+			['outside a lambda', "WITH 'd.j' AS n SELECT arrayMap(x -> joinGet(n, 'v', x), [id]) FROM d.src"],
+			['inside a lambda', "SELECT arrayMap(x -> ('d.j' AS n, joinGet(n, 'v', x)), [id]) FROM d.src"],
+			[
+				'of the first SELECT of a UNION',
+				"WITH 'd.j' AS n SELECT 'a' AS x UNION ALL SELECT joinGet(n, 'v', id) FROM d.src",
+			],
+			[
+				'of its own SELECT of a UNION',
+				"WITH 'x.y' AS n SELECT 'a' AS x UNION ALL (WITH 'd.j' AS n SELECT joinGet(n, 'v', id) FROM d.src)",
+			],
+			[
+				'that stands for a name of its own SELECT',
+				"WITH 'x.y' AS m, m AS n SELECT 'a' AS x UNION ALL (WITH 'd.j' AS m SELECT joinGet(n, 'v', id) FROM d.src)",
+			],
+		])('%s', (_, asSelect) => {
+			const model: SchemaModel = read(asSelect);
+
+			expect(pairsOf(model, 'join')).toEqual([['d.j', 'd.v']]);
+			expect(model.getUnresolvedReferences()).toEqual([]);
+		});
+
+		test.each([
+			['a query beside', "SELECT joinGet(j, 'v', id) FROM d.src WHERE id IN (WITH 'other.j' AS j SELECT 1)"],
+			['a lambda beside', "SELECT joinGet(j, 'v', id), arrayMap(x -> ('other.j' AS j), [id]) FROM d.src"],
+			['a later SELECT of a UNION', "SELECT joinGet(j, 'v', id) FROM d.src UNION ALL (WITH 'other.j' AS j SELECT 1)"],
+			['the call itself', "SELECT joinGet(j, 'v', id) AS j FROM d.src"],
+		])('an alias of %s is not visible', (_, asSelect) => {
+			expect(pairsOf(read(asSelect), 'join')).toEqual([['d.j', 'd.v']]);
+		});
+
+		test('a computed name is not a broken reference', () => {
+			const model: SchemaModel = read("WITH concat('d', '.j') AS n SELECT joinGet(n, 'v', id) FROM d.src");
+
+			expect(pairsOf(model, 'join')).toEqual([]);
+			expect(model.getUnresolvedReferences()).toEqual([]);
+		});
 	});
 
 	test('a joinGet inside a string is not a read', () => {
@@ -1270,6 +1385,10 @@ describe('SchemaModel unresolved references', () => {
 	test.each([
 		['a table on another server', "HOST 'other.internal' PORT 9000 DB 'db' TABLE 'gone'"],
 		['a query on another server', "HOST '10.0.0.7' QUERY 'SELECT id FROM db.gone'"],
+		[
+			'a query on another server that reads a dictionary',
+			"HOST '10.0.0.7' QUERY 'SELECT dictGet(\\'db.gone\\', \\'x\\', 1) AS id'",
+		],
 	])('a dictionary that loads from %s has no missing references', (_, source) => {
 		expect(referencesOf([dictionary(source)])).toEqual([]);
 	});
@@ -1282,6 +1401,17 @@ describe('SchemaModel unresolved references', () => {
 			]);
 		},
 	);
+
+	test.each([
+		["dictGet(\\'db.gone\\', \\'x\\', 1)", ['db.gone']],
+		["dictGet(\\'gone\\', \\'x\\', 1)", []],
+		["joinGet(\\'db.gone\\', \\'x\\', 1)", ['db.gone']],
+		["joinGet(\\'gone\\', \\'x\\', 1)", ['default.gone']],
+	])('a missing object that the query of a dictionary looks up: %s', (call, expected) => {
+		expect(referencesOf([dictionary(`QUERY 'SELECT ${call} AS id'`)])).toEqual(
+			expected.map((reference) => ({ table: 'db.dict', reference, direction: 'reads', type: 'join' })),
+		);
+	});
 
 	test('a dictionary that loads from another server keeps its edge when the table also exists here', () => {
 		expect(transitionsOf([makeTable('db', 'src'), dictionary("HOST 'other.internal' DB 'db' TABLE 'src'")])).toEqual([
@@ -1313,6 +1443,7 @@ describe('SchemaModel unresolved references', () => {
 	describe('a dictionary', () => {
 		const usesOf = (name: string): [string, ChTable][] => [
 			['dictGet()', view(`CREATE VIEW db.v AS SELECT dictGet('${name}', 'x', id) FROM db.src`)],
+			['dictGet() without quotes', view(`CREATE VIEW db.v AS SELECT dictGet(${name}, 'x', id) FROM db.src`)],
 			['dictHas()', view(`CREATE VIEW db.v AS SELECT dictHas('${name}', id) FROM db.src`)],
 			['naiveBayesClassifier()', view(`CREATE VIEW db.v AS SELECT naiveBayesClassifier('${name}', text) FROM db.src`)],
 			['dictionary()', view(`CREATE VIEW db.v AS SELECT * FROM dictionary('${name}')`)],
@@ -1338,6 +1469,24 @@ describe('SchemaModel unresolved references', () => {
 		test.each(usesOf('db.gone'))('with a database is reported when it is missing: %s', (_, table) => {
 			expect(referencesOf([source, table])).toEqual([expect.objectContaining({ reference: 'db.gone' })]);
 		});
+	});
+
+	test.each([
+		['id IN (SELECT id FROM db.gone)', ['db.gone']],
+		["dictHas(\\'db.gone\\', id)", ['db.gone']],
+		["dictHas(\\'gone\\', id)", []],
+		['id IN gone', ['default.gone']],
+		['1 IN ids', []],
+		['1 IN src.ids', []],
+	])('a missing object that the WHERE of a source reads: %s', (condition, expected) => {
+		const createDictionary = (host: string): ChTable => dictionary(`${host}DB 'db' TABLE 'src' WHERE '${condition}'`);
+		const find = (table: ChTable): string[] =>
+			new SchemaModel([makeTable('db', 'src'), table], [makeColumn('db', 'src', 'ids', 1)], true)
+				.getUnresolvedReferences()
+				.map(({ reference }) => reference);
+
+		expect(find(createDictionary(''))).toEqual(expected);
+		expect(find(createDictionary("HOST 'other.internal' "))).toEqual([]);
 	});
 
 	describe('a name without a database after IN in the query of a dictionary', () => {

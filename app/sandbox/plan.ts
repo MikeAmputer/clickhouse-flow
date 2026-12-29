@@ -1,12 +1,17 @@
 import type { ConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
-import type { SchemaModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/SchemaModel';
-import type { ObjectDefinition, SourceParameter } from '@/app/schema/definition';
+import {
+	hasColumn,
+	type SchemaModel,
+	type RefreshableMaterializedViewEntry,
+	type TableEntry,
+} from '@/app/schema/SchemaModel';
+import type { ObjectDefinition, SourceParameter, SourceText } from '@/app/schema/definition';
 import { listPossiblePatterns } from '@/app/schema/innerTables';
-import { findMentionedNames } from '@/app/schema/names';
+import { findMentionedNames, type NameUse } from '@/app/schema/names';
 import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
-import { findBaseEngine } from '@/app/schema/replication';
-import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
+import { findBaseEngine } from '@/app/schema/rules/engines';
+import { addDefaultDatabase, findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
 import {
 	composeColumnList,
 	composeLocalEngine,
@@ -14,7 +19,6 @@ import {
 	renameTables,
 	rewriteDictionary,
 	type LocalEngine,
-	type NamedSql,
 	type QualifiedName,
 	type RenamedColumnList,
 	type RenamedSql,
@@ -23,7 +27,6 @@ import {
 import { composeSandboxName, type SandboxKind } from './names';
 import { canCopyTimeSeries, composeTimeSeriesEngine, hasInnerProjections } from './timeSeries';
 import {
-	describeBareNames,
 	describeBuffer,
 	describeCopy,
 	describeDictionary,
@@ -123,6 +126,7 @@ const replacedSourceParameters: ReadonlySet<string> = new Set([
 	'DB',
 	'TABLE',
 	'QUERY',
+	'WHERE',
 	'SECURE',
 	'NAME',
 	'INVALIDATE_QUERY',
@@ -467,7 +471,7 @@ function composeDictionaryEngine({ database, table }: QualifiedName): LocalEngin
 }
 
 function withoutNames(sql: string): RenamedSql {
-	return { sql, references: [], tableFunctions: [], bareNames: [] };
+	return { sql, references: [], tableFunctions: [], computedNames: [] };
 }
 
 function planDictionary(entry: TableEntry, context: PlanContext): void {
@@ -545,10 +549,6 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		return standIn(`It takes its source from the named collection ${collection.value}, which ch-flow cannot read.`);
 	}
 
-	if (loading?.readsInCondition) {
-		return standIn('Its WHERE condition reads other tables.');
-	}
-
 	if (loading && loading.unreadable.length > 0) {
 		return standIn('ch-flow cannot read a part of its source.');
 	}
@@ -557,6 +557,17 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		.filter((parameter) => !replacedSourceParameters.has(parameter.name))
 		.map((parameter) => parameter.text);
 
+	const sourceText: SourceText | null = loading?.sourceText ?? null;
+	const renamed: RenamedSql | null = sourceText && renameSourceText(sourceText, sourceTable, context);
+	const problem: string | null =
+		renamed &&
+		findIsolationProblem(
+			renamed,
+			'dictionary',
+			context,
+			sourceText?.parameter === 'WHERE' ? 'Its WHERE condition' : 'Its query',
+		);
+
 	if (sourceTable !== null) {
 		const copy: QualifiedName | undefined = context.renames.get(sourceTable);
 
@@ -564,21 +575,26 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 			return standIn(`It loads from ${sourceTable}, which is not part of the sandbox.`);
 		}
 
+		if (problem !== null) {
+			return standIn(problem);
+		}
+
 		return {
 			kind: 'copy',
 			origin: sourceTable,
-			parameters: [`DB ${quoteString(copy.database)}`, `TABLE ${quoteString(copy.table)}`, ...kept],
-			requires: [copy.table],
+			parameters: [
+				`DB ${quoteString(copy.database)}`,
+				`TABLE ${quoteString(copy.table)}`,
+				...(renamed ? [`WHERE ${quoteString(renamed.sql)}`] : []),
+				...kept,
+			],
+			requires: [copy.table, ...(renamed ? findRequirements(renamed, context) : [])],
 		};
 	}
 
-	if (!loading?.queryText) {
+	if (!renamed) {
 		return standIn('ch-flow cannot tell which table it loads from.');
 	}
-
-	const renamed: RenamedSql = rename({ sql: loading.queryText, names: loading.names }, serverDefaultDatabase, context);
-	const problem: string | null =
-		describeBareNames(renamed) ?? findIsolationProblem(renamed, 'dictionary', context, 'Its query');
 
 	if (problem !== null) {
 		return standIn(problem);
@@ -590,6 +606,15 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		parameters: [`DB ${quoteString(context.target.database)}`, `QUERY ${quoteString(renamed.sql)}`, ...kept],
 		requires: findRequirements(renamed, context),
 	};
+}
+
+function renameSourceText(source: SourceText, loadedTable: string | null, context: PlanContext): RenamedSql {
+	const { renames, columnNames, entries }: PlanContext = context;
+	const names: NameUse[] = addDefaultDatabase(source, loadedTable, (tables, column) =>
+		hasColumn(entries, tables, column),
+	);
+
+	return renameTables({ sql: source.text, names }, { renames, defaultDatabase: serverDefaultDatabase, columnNames });
 }
 
 function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocation {
@@ -694,7 +719,7 @@ function warnAboutReplacingRefreshes(view: string, context: PlanContext): void {
 }
 
 function findIsolationProblem(
-	{ references, tableFunctions }: RenamedSql,
+	{ references, tableFunctions, computedNames }: RenamedSql,
 	role: SandboxRole,
 	{ renames }: PlanContext,
 	subject = 'It',
@@ -713,15 +738,15 @@ function findIsolationProblem(
 		return `${subject} reads from the table function ${externalFunction}(), which can reach data outside the sandbox.`;
 	}
 
+	if (computedNames.length > 0) {
+		return `${subject} takes the name of a dictionary or a Join table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox.`;
+	}
+
 	if (role === 'materialized-view' && outside.length === references.length) {
 		return 'It reads no table that rows can be inserted into.';
 	}
 
 	return null;
-}
-
-function rename(sql: NamedSql, defaultDatabase: string, { renames, columnNames }: PlanContext): RenamedSql {
-	return renameTables(sql, { renames, defaultDatabase, columnNames });
 }
 
 function composeRenameOptions({ table }: TableEntry, { renames, columnNames }: PlanContext): RenameOptions {

@@ -1,7 +1,9 @@
 /**
  * State of one resolution.
  *
- *   Context       everything found so far for the whole query, and the number of expressions resolved for it
+ *   Context       everything found so far for the whole query, and the number of expressions resolved for it.
+ *                 `argumentUses` are the names of dictionaries and Join tables in arguments, as names.ts read them, by
+ *                 the start of the argument
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `parent` is the SELECT around it
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result
@@ -10,6 +12,7 @@
  *                 A subquery keeps them in its scope: in WITH (SELECT day FROM days) AS day the inner `day` is a column
  *   Resolved      a result that a Scope or a LambdaLevel keeps, see expressions.ts
  */
+import type { ArgumentUse, NameUse } from '@/app/schema/names';
 import type { CommonTable, Expression, Select, WindowDefinition } from '@/app/schema/parser';
 import type { Catalog, ColumnSource, GapKind, Influence, LineageGap, NameDatabases, OutputColumn } from './types';
 
@@ -65,6 +68,7 @@ export type Context = {
 	sql: string;
 	catalog: Catalog;
 	databases: NameDatabases;
+	argumentUses: ReadonlyMap<number, ArgumentUse>;
 	maxSteps: number;
 	steps: number;
 	influences: Map<string, Influence>;
@@ -73,11 +77,18 @@ export type Context = {
 	commonTableColumns: Map<CommonTable, OutputColumn[]>;
 };
 
-export function createContext(sql: string, catalog: Catalog, databases: NameDatabases, maxSteps: number): Context {
+export function createContext(
+	sql: string,
+	names: readonly NameUse[],
+	catalog: Catalog,
+	databases: NameDatabases,
+	maxSteps: number,
+): Context {
 	return {
 		sql,
 		catalog,
 		databases,
+		argumentUses: new Map(names.filter(isArgumentUse).map((use) => [use.node.start, use])),
 		maxSteps,
 		steps: 0,
 		influences: new Map(),
@@ -85,6 +96,10 @@ export function createContext(sql: string, catalog: Catalog, databases: NameData
 		openCommonTables: new Set(),
 		commonTableColumns: new Map(),
 	};
+}
+
+export function findArgumentUse({ argumentUses }: Context, argument: Expression | null): ArgumentUse | null {
+	return (argument && argumentUses.get(argument.start)) ?? null;
 }
 
 export function createScope(parent: Scope | null): Scope {
@@ -123,4 +138,8 @@ export function listScopes(scope: Scope): Scope[] {
 
 export function addGap(context: Context, kind: GapKind, name: string): void {
 	context.gaps.set(JSON.stringify([kind, name]), { kind, name });
+}
+
+function isArgumentUse(use: NameUse): use is ArgumentUse {
+	return use.kind !== 'table' && use.kind !== 'table-function' && use.kind !== 'set' && use.kind !== 'column';
 }

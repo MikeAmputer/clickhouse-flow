@@ -8,16 +8,26 @@
  *   dictionary         dictGet('shop.countries', ...), dictHas(...), dictIsIn(...)
  *   join-table         joinGet('shop.prices', ...)
  *   other-argument     remote('host', shop.orders), ENGINE = Buffer('shop', 'orders', ...)
+ *   computed-name      dictGet(concat('shop', '.countries'), ...). It is some dictionary or Join table, we don't know which
  *   column             shop.orders.id, shop.orders.*
  *
- * It only finds names. references.ts decides which tables they are. tableArguments.ts knows which functions and engines
+ * It only finds names. references.ts decides which tables they are. The files in `rules` know which functions and engines
  * get a table in their arguments.
+ *
+ * The name of a dictionary or a Join table may be an alias: WITH 'shop.countries' AS d SELECT dictGet(d, ...). An alias is
+ * visible in its SELECT, also in the subqueries there. An alias inside a lambda is visible only in that lambda. An alias
+ * from WITH of the first SELECT of a UNION is visible in all of them, see parser/walk.ts.
+ *
+ * An alias may stand for another alias. Each one is looked for from the place where the name is used.
  *
  * After IN, a name may also be a column: `x IN o.ids`. `mayBeColumn` is true if the query itself declares `o`.
  */
 import {
+	findSharedSelect,
+	listWithExpressions,
 	walkExpressions,
 	walkQuery,
+	readName,
 	walkStatement,
 	type CreateStatement,
 	type Expression,
@@ -26,11 +36,22 @@ import {
 	type JoinKind,
 	type Name,
 	type Query,
+	type Select,
+	type SourceRange,
 	type TableName,
 	type TableSource,
 	type Visitor,
 } from './parser';
-import { findTableArgumentRule, readTableArgument, type TableArgument, type TableArgumentRule } from './tableArguments';
+import { findEngineRule } from './rules/engines';
+import { isLambda } from './rules/expressions';
+import { findFunctionRule, readCall, type CallReading } from './rules/functions';
+import {
+	findNameArgument,
+	readNameArgument,
+	readTableArgument,
+	type TableArgument,
+	type TableArgumentRule,
+} from './rules/tableArguments';
 
 export type NameUse =
 	| { kind: 'table'; node: TableName; alias: Name | null; join: JoinKind; isCommonTable: boolean }
@@ -40,10 +61,20 @@ export type NameUse =
 	| { kind: 'dictionary'; node: TableArgument }
 	| { kind: 'join-table'; node: TableArgument }
 	| { kind: 'other-argument'; node: TableArgument }
+	| { kind: 'computed-name'; node: Expression }
 	| { kind: 'column'; node: Identifier };
 
-const setFunctionRegex =
-	/^(?:in|notIn|nullIn|notNullIn|globalIn|globalNotIn|globalNullIn|globalNotNullIn)(?:IgnoreSet)?$/;
+export type ArgumentUse = Extract<
+	NameUse,
+	{ kind: 'dictionary' | 'join-table' | 'dictionary-table' | 'other-argument' | 'computed-name' }
+>;
+
+type SharedWith = {
+	expressions: readonly Expression[];
+	query: Query;
+};
+
+type FindAlias = (name: Identifier, place: Expression, passed: ReadonlySet<Expression>) => Expression | null;
 
 export function findStatementNames(statement: CreateStatement): NameUse[] {
 	return findNames((visitor) => walkStatement(statement, visitor));
@@ -53,15 +84,22 @@ export function findQueryNames(query: Query): NameUse[] {
 	return findNames((visitor) => walkQuery(query, visitor));
 }
 
-export function findExpressionNames(expressions: readonly (Expression | null)[]): NameUse[] {
-	return findNames((visitor) => walkExpressions(expressions, visitor));
+export function findExpressionNames(
+	expressions: readonly (Expression | null)[],
+	readTable: string | null = null,
+): NameUse[] {
+	return findNames((visitor) => walkExpressions(expressions, visitor), readTable);
 }
 
-function findNames(walk: (visitor: Visitor) => void): NameUse[] {
+function findNames(walk: (visitor: Visitor) => void, readTable: string | null = null): NameUse[] {
 	const names: NameUse[] = [];
 	const aliases: Set<string> = new Set();
-	const readTables: Set<string> = new Set();
+	const readTables: Set<string> = new Set(readTable === null ? [] : [readTable]);
 	const joins: Map<FunctionCall, JoinKind> = new Map();
+	const calls: FunctionCall[] = [];
+	const aliased: Expression[] = [];
+	const scopes: SourceRange[] = [];
+	const shared: Map<SourceRange, SharedWith> = new Map();
 
 	walk({
 		visitTable: ({ source, alias }: TableSource, join, commonTables) => {
@@ -78,18 +116,26 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 				const isCommonTable: boolean = !source.database && commonTables.has(source.table.text);
 
 				names.push({ kind: 'table', node: source, alias, join, isCommonTable });
-
-				if (source.database) {
-					readTables.add(source.table.text);
-				}
+				readTables.add(source.table.text);
 			}
 		},
 		visitCommonTable: ({ name }) => {
 			aliases.add(name.text);
 		},
+		visitSelect: (select) => {
+			scopes.push(select);
+		},
+		visitQuery: (query) => {
+			const first: Select | null = findSharedSelect(query);
+
+			if (first && !shared.has(first)) {
+				shared.set(first, { expressions: listWithExpressions(first), query });
+			}
+		},
 		visitExpression: (expression, commonTables) => {
 			if (expression.alias) {
 				aliases.add(expression.alias.text);
+				aliased.push(expression);
 			}
 
 			if (expression.kind === 'identifier' && expression.parts.length > 2) {
@@ -101,8 +147,13 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 			) {
 				names.push({ kind: 'column', node: expression.source });
 			} else if (expression.kind === 'function') {
-				const set: Identifier | null = findSet(expression);
-				const tableArgument: NameUse | null = findTableArgument(expression, joins.get(expression) ?? null);
+				const { set }: CallReading = readCall(expression);
+
+				calls.push(expression);
+
+				if (isLambda(expression)) {
+					scopes.push(expression);
+				}
 
 				if (set) {
 					names.push({
@@ -113,13 +164,13 @@ function findNames(walk: (visitor: Visitor) => void): NameUse[] {
 						mayBeColumn: false,
 					});
 				}
-
-				if (tableArgument) {
-					names.push(tableArgument);
-				}
 			}
 		},
 	});
+
+	const findAlias: FindAlias = createAliasSearch(aliased, scopes, shared);
+
+	names.push(...calls.flatMap((call) => findTableArgument(call, joins.get(call) ?? null, findAlias) ?? []));
 
 	const mayBeColumn = ({ parts: [first, second] }: Identifier): boolean =>
 		aliases.has(first.text) || (second !== undefined && readTables.has(first.text));
@@ -151,18 +202,76 @@ export function findMentionedNames(query: Query): Set<string> {
 	return names;
 }
 
-function findSet({ name, arguments: args }: FunctionCall): Identifier | null {
-	const set: Expression | null = setFunctionRegex.test(name) && args?.length === 2 ? args[1] : null;
+function createAliasSearch(
+	aliased: readonly Expression[],
+	scopes: readonly SourceRange[],
+	shared: ReadonlyMap<SourceRange, SharedWith>,
+): FindAlias {
+	const findScope = (expression: Expression): SourceRange | null => {
+		const owner: SourceRange | null = findInnermost(
+			scopes.filter((scope) => scope !== expression && contains(scope, expression)),
+		);
+		const sharedWith: SharedWith | undefined = owner ? shared.get(owner) : undefined;
 
-	return set?.kind === 'identifier' && set.parts.length <= 2 ? set : null;
+		return sharedWith?.expressions.some((element) => contains(element, expression)) ? sharedWith.query : owner;
+	};
+
+	return (name, place, passed) => {
+		const text: string = readName(name);
+		const visible = aliased
+			.filter((expression) => expression.alias?.text === text)
+			.filter((expression) => !contains(expression, place) && !passed.has(expression))
+			.map((expression) => ({ expression, scope: findScope(expression) }))
+			.filter(({ scope }) => !scope || contains(scope, place));
+		const scope: SourceRange | null = findInnermost(visible.flatMap((found) => found.scope ?? []));
+
+		return visible.find((found) => found.scope === scope)?.expression ?? null;
+	};
 }
 
-function findTableArgument(call: FunctionCall, join: JoinKind | null): NameUse | null {
-	const rule: TableArgumentRule | null = findTableArgumentRule(call.name);
-	const node: TableArgument | null = rule && readTableArgument(call, rule);
+export function findInnermost(ranges: readonly SourceRange[]): SourceRange | null {
+	return ranges.reduce<SourceRange | null>(
+		(inner, range) => (!inner || range.end - range.start < inner.end - inner.start ? range : inner),
+		null,
+	);
+}
 
-	if (!rule || !node) {
+export function contains(outer: SourceRange, inner: SourceRange): boolean {
+	return outer.start <= inner.start && outer.end >= inner.end;
+}
+
+function followAlias(name: Expression, findAlias: FindAlias): Expression {
+	const passed: Set<Expression> = new Set();
+	let value: Expression = name;
+
+	while (value.kind === 'identifier') {
+		const next: Expression | null = findAlias(value, name, passed);
+
+		if (!next) {
+			break;
+		}
+
+		passed.add(next);
+		value = next;
+	}
+
+	return value;
+}
+
+function findTableArgument(call: FunctionCall, join: JoinKind | null, findAlias: FindAlias): ArgumentUse | null {
+	const rule: TableArgumentRule | null = findFunctionRule(call.name)?.table ?? findEngineRule(call.name)?.table ?? null;
+
+	if (!rule) {
 		return null;
+	}
+
+	const name: Expression | null = findNameArgument(call, rule);
+	const node: TableArgument | null = name
+		? readNameArgument(call, rule, name, followAlias(name, findAlias))
+		: readTableArgument(call, rule);
+
+	if (!node) {
+		return name && { kind: 'computed-name', node: name };
 	}
 
 	switch (rule.kind) {

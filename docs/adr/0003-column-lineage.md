@@ -66,6 +66,7 @@ flowchart LR
 - With `USING`, the value comes from the left table, for `RIGHT JOIN` from the right one, for `FULL JOIN` from both.
 - `*` has no `MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns.
 - `UNION` matches columns by position and takes the names of the first `SELECT`.
+- `WITH` of the first `SELECT` of a `UNION` is copied into the others, unless they have the same name in their own `WITH`. In `WITH id + 1 AS next SELECT next FROM orders UNION ALL SELECT next FROM refunds`, the second `next` uses `refunds.id`.
 
 A source has one of three transforms:
 
@@ -118,7 +119,7 @@ An edge between two tables exists only if the schema model has an edge between t
 | `external-source` | `SELECT id FROM remote(...)`. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server |
 | `unresolved-name` | A name that is not a known column |
 | `unmatched-column` | A column of a view that its query does not return |
-| `unsupported` | `untuple(...)`, pipes, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries` |
+| `unsupported` | `untuple(...)`, pipes, `dictGet(concat('shop', '.countries'), ...)`, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries` |
 | `unreadable` | Text that the parser could not read |
 | `too-complex` | A query that needs more steps than `maxSteps` in `columnLineageConfig` |
 
@@ -198,10 +199,10 @@ The last column is the one to look at. We know these reasons:
 | `FROM`, `JOIN`, `ARRAY JOIN`, table functions | `app/schema/columnLineage/relations.ts` |
 | `WITH`, also `RECURSIVE` | `app/schema/columnLineage/commonTables.ts` |
 | What a name means, and the names of output columns | `app/schema/columnLineage/identifiers.ts` |
-| Functions, windows, dictionaries, and which results are kept | `app/schema/columnLineage/expressions.ts` |
+| Sources of an expression, and which results are kept | `app/schema/columnLineage/expressions.ts` |
 | Lambdas, and which names are visible in them | `app/schema/columnLineage/lambdas.ts` |
 | What the names in an expression stand for | `app/schema/columnLineage/explanations.ts` |
-| The list of aggregate functions | `app/schema/columnLineage/aggregates.ts` |
+| How to read a function: `dictGet`, `IN`, `arrayJoin`, aggregate functions | `app/schema/rules/functions.ts` |
 | Edges for the whole schema | `app/schema/columnEdges.ts` |
 | The warning about too many steps | `app/schema/stepLimit.ts` |
 | The path of one column in both directions | `app/schema/columnTrace.ts` |

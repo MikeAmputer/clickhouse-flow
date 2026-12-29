@@ -17,24 +17,23 @@
  * This follows hideLambdaArgumentsShadowingAliasExpression in src/Analyzer/Resolve/QueryAnalyzer.cpp. Older versions of
  * ClickHouse take the argument in both cases.
  */
-import type { Expression, FunctionCall } from '@/app/schema/parser';
+import type { Expression } from '@/app/schema/parser';
+import { isLambda, listLambdaArguments, type LambdaCall } from '@/app/schema/rules/expressions';
 import { listScopes, type Environment } from './context';
 import { collectAliases } from './expressions';
 
-export type LambdaCall = FunctionCall & { arguments: Expression[] };
-
-export function isLambda(expression: Expression | undefined): expression is LambdaCall {
-	return expression?.kind === 'function' && expression.name === 'lambda' && expression.arguments?.length === 2;
-}
-
-export function enterLambda({ arguments: [names, body] }: LambdaCall, environment: Environment): Environment {
+export function enterLambda(lambda: LambdaCall, environment: Environment): Environment {
+	const [, body]: Expression[] = lambda.arguments;
 	const aliases: Map<string, Expression> = new Map();
 
 	collectAliases(body, aliases);
 
 	return {
 		...environment,
-		lambdas: [{ arguments: new Set(listArguments(names)), aliases, resolved: new Map() }, ...environment.lambdas],
+		lambdas: [
+			{ arguments: new Set(listLambdaArguments(lambda)), aliases, resolved: new Map() },
+			...environment.lambdas,
+		],
 	};
 }
 
@@ -54,15 +53,4 @@ export function findNamedLambda(name: string, { scope, lambdas }: Environment): 
 	)[0];
 
 	return isLambda(found) ? found : null;
-}
-
-function listArguments(names: Expression): string[] {
-	switch (names.kind) {
-		case 'identifier':
-			return [names.parts[0].text];
-		case 'function':
-			return (names.arguments ?? []).flatMap(listArguments);
-		default:
-			return [];
-	}
 }

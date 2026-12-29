@@ -11,12 +11,16 @@
  * A name in an explanation is explained after it. A name is left out if it says nothing new: a column of a table, an
  * alias that is defined inside the text already shown, or a column that a subquery passes on under the same name.
  *
+ * The first argument of dictGet() is the name of a dictionary, so it is explained only if it is an alias.
+ *
  * `nameUses` are the places in the expression where such names stand. An argument of a lambda is not one of them.
  */
 import type { Expression, Identifier, Name, SourceRange, WindowDefinition } from '@/app/schema/parser';
+import { isLambda, type LambdaCall } from '@/app/schema/rules/expressions';
+import { readCall, type CallReading } from '@/app/schema/rules/functions';
 import type { Environment } from './context';
 import { findName, readParts, type FoundName } from './identifiers';
-import { enterLambda, findNamedLambda, isLambda, type LambdaCall } from './lambdas';
+import { enterLambda, findNamedLambda } from './lambdas';
 import type { Condition, ExplainedName, NameUse, OutputColumn } from './types';
 
 export type ExplainedNames = Pick<Condition, 'explanations' | 'nameUses'>;
@@ -116,13 +120,16 @@ function visitNames(node: NamedNode, outer: Environment, onName: NameVisitor): v
 		case 'unreadable':
 			return visitAll(node.parts, environment);
 		case 'function': {
-			const args: Expression[] = node.arguments ?? [];
-
 			if (isLambda(node)) {
 				return visitNames(node.arguments[1], enterLambda(node, environment), onName);
 			}
 
+			const { tableName, values, set }: CallReading = readCall(node);
 			const lambda: LambdaCall | null = findNamedLambda(node.name, environment);
+
+			if (tableName?.kind === 'identifier' && findName(tableName, environment)?.kind === 'alias') {
+				visitIdentifier(tableName, environment, onName);
+			}
 
 			if (lambda) {
 				onName(node.nameRange, {
@@ -132,7 +139,10 @@ function visitNames(node: NamedNode, outer: Environment, onName: NameVisitor): v
 				});
 			}
 
-			visitAll([...(node.parameters ?? []), ...args, ...(node.filter ? [node.filter] : [])], environment);
+			visitAll(
+				[...(node.parameters ?? []), ...values, ...(set ? [set] : []), ...(node.filter ? [node.filter] : [])],
+				environment,
+			);
 
 			return visitWindow(node.window, environment);
 		}

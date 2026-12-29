@@ -3,7 +3,9 @@ import { renameTables } from '../app/sandbox/rewrite';
 import { canonicalizeDefinition, withoutDatabaseNames, type Normalization } from '../app/schema/canonical';
 import { readDefinition, type ObjectDefinition } from '../app/schema/definition';
 import { SchemaModel } from '../app/schema/SchemaModel';
-import { tableArgumentRules, type TableArgumentRule } from '../app/schema/tableArguments';
+import { engineRules } from '../app/schema/rules/engines';
+import { functionRules } from '../app/schema/rules/functions';
+import type { TableArgumentRule } from '../app/schema/rules/tableArguments';
 
 type Case = {
 	name: string;
@@ -57,8 +59,8 @@ const composeCases = (rule: TableArgumentRule, name: string): Case[] => {
 	}
 };
 
-const cases: Case[] = tableArgumentRules.flatMap((rule) =>
-	rule.functions.flatMap((name) => composeCases(rule, name.replace('*', ''))),
+const cases: Case[] = [...functionRules, ...engineRules].flatMap(({ names, table }) =>
+	table ? names.flatMap((name) => composeCases(table, name.replace('*', ''))) : [],
 );
 
 const options = (database: string): Normalization => ({
@@ -144,6 +146,16 @@ describe('a table in the arguments of a function or an engine', () => {
 			).toBe(composeSql(copied, rule));
 		},
 	);
+});
+
+describe('an alias of a full name', () => {
+	const sql = (database: string): string =>
+		`CREATE VIEW v AS SELECT '${database}.item' AS d, dictGet(d, 'x', 1), dictHas(d, 1), joinGet(d, 'x', 1)`;
+
+	test('the database does not matter in a comparison', () => {
+		expect(canonical(sql('dev'), 'dev')).toBe(canonical(sql('prod'), 'prod'));
+		expect(canonical(sql('other'), 'dev')).not.toBe(canonical(sql('prod'), 'prod'));
+	});
 });
 
 describe('an argument that is not a full name', () => {

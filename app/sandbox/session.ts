@@ -3,7 +3,9 @@ import { Readable } from 'stream';
 import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
-import { readEngineSettings } from '@/app/schema/definition';
+import { readDefinition, readEngineSettings } from '@/app/schema/definition';
+import type { NameUse } from '@/app/schema/names';
+import { findLookups, findReads } from '@/app/schema/references';
 import { fillInnerTablePattern, listInnerTablePatterns, listPossiblePatterns } from '@/app/schema/innerTables';
 import { quoteIdentifier, quoteString } from '@/app/schema/parser';
 import { quoteTable, type QualifiedName } from './rewrite';
@@ -118,6 +120,7 @@ type ServerFacts = {
 
 type DictionaryRow = {
 	name: string;
+	createCommand: string;
 	dependencies: string[];
 };
 
@@ -631,7 +634,7 @@ export class SandboxSession {
 				prefix: composeSandboxName(id, 'dictionary', ''),
 			});
 
-			for (const dictionary of orderByLoading(dictionaries)) {
+			for (const dictionary of orderByLoading(dictionaries, this.config.database)) {
 				await this.run(id, dictionary, (name) => `SYSTEM RELOAD DICTIONARY ${name}`).catch((error: unknown) => {
 					report(`the dictionary ${originalOf(dictionary)}`, error);
 				});
@@ -775,7 +778,7 @@ function originalOf(table: string): string {
 	return parseSandboxName(table)?.original ?? table;
 }
 
-function orderByLoading(dictionaries: readonly DictionaryRow[]): string[] {
+function orderByLoading(dictionaries: readonly DictionaryRow[], database: string): string[] {
 	const byName: Map<string, DictionaryRow> = new Map(
 		dictionaries.map((dictionary): [string, DictionaryRow] => [dictionary.name, dictionary]),
 	);
@@ -792,7 +795,7 @@ function orderByLoading(dictionaries: readonly DictionaryRow[]): string[] {
 		const dictionary: DictionaryRow | undefined = byName.get(name);
 
 		if (dictionary) {
-			dictionary.dependencies.forEach(visit);
+			[...dictionary.dependencies, ...listTablesOfCondition(dictionary, database)].forEach(visit);
 			ordered.push(name);
 		}
 	};
@@ -800,6 +803,16 @@ function orderByLoading(dictionaries: readonly DictionaryRow[]): string[] {
 	dictionaries.forEach((dictionary) => visit(dictionary.name));
 
 	return ordered;
+}
+
+function listTablesOfCondition({ createCommand }: DictionaryRow, database: string): string[] {
+	const names: NameUse[] = readDefinition({ database, createCommand }).loading?.sourceText?.names ?? [];
+	const tables: string[] = [
+		...findReads(names, database, database).map(({ name }) => name),
+		...findLookups(names, database, [database]).flatMap(({ candidates }) => candidates),
+	];
+
+	return tables.map((name) => name.slice(database.length + 1));
 }
 
 function findObject(objects: readonly StoredObject[], original: string, kinds: readonly SandboxKind[]): StoredObject {
@@ -949,6 +962,7 @@ select
 const dictionariesSql = `
 select
     name,
+    create_table_query as createCommand,
     loading_dependencies_table as dependencies
 from system.tables
 where database = {database: String} and startsWith(name, {prefix: String})

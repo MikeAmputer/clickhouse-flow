@@ -37,7 +37,7 @@ type Responses = {
 	innerTables?: Stored[];
 	columns?: { name: string; type: string; defaultKind: string }[];
 	triggers?: { database: string; name: string; views: string[] }[];
-	dictionaries?: { name: string; dependencies: string[] }[];
+	dictionaries?: { name: string; dependencies: string[]; createCommand?: string }[];
 	expiry?: { now: number; expiresAt: number };
 };
 
@@ -77,7 +77,7 @@ const respond = ({
 			}
 
 			if (query.includes('loading_dependencies_table')) {
-				return dictionaries;
+				return dictionaries.map((dictionary) => ({ createCommand: '', ...dictionary }));
 			}
 
 			if (query.includes('dependencies_table')) {
@@ -684,6 +684,34 @@ describe('changes', () => {
 				`SYSTEM RELOAD DICTIONARY \`box\`.\`${second}\``,
 			]).flat(),
 		);
+	});
+
+	test.each([
+		(name: string) => `dictHas(\\'box.${name}\\', id)`,
+		(name: string) => `id IN (SELECT id FROM dictionary(\\'box.${name}\\'))`,
+		(name: string) => `id IN (SELECT id FROM box.\`${name}\`)`,
+	])('a dictionary is reloaded after those that the WHERE of its source reads, case %#', async (compose) => {
+		const first = composeSandboxName(id, 'dictionary', 'd.first');
+		const second = composeSandboxName(id, 'dictionary', 'd.second');
+
+		respond({
+			objects: [marker, stored('table', 'd.a')],
+			columns,
+			dictionaries: [
+				{
+					name: second,
+					dependencies: [],
+					createCommand: `CREATE DICTIONARY box.\`${second}\` (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'box' TABLE 't' WHERE '${compose(first)}'))`,
+				},
+				{ name: first, dependencies: [] },
+			],
+		});
+		await session().insert(id, 'd.a', [{ id: '1' }]);
+
+		expect(statements().filter((query) => query.startsWith('SYSTEM RELOAD'))).toEqual([
+			`SYSTEM RELOAD DICTIONARY \`box\`.\`${first}\``,
+			`SYSTEM RELOAD DICTIONARY \`box\`.\`${second}\``,
+		]);
 	});
 
 	test('a dictionary that fails to reload does not fail the change, or stop the other reloads', async () => {

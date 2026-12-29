@@ -11,14 +11,9 @@
  *
  * MATERIALIZED, ALIAS and EPHEMERAL columns are not in `*`.
  */
-import {
-	textOf,
-	type ColumnsMatcher,
-	type ColumnTransformer,
-	type Expression,
-	type FunctionCall,
-} from '@/app/schema/parser';
-import { isAggregateFunction } from './aggregates';
+import { textOf, type ColumnsMatcher, type ColumnTransformer, type Expression } from '@/app/schema/parser';
+import { isLambda, type LambdaCall } from '@/app/schema/rules/expressions';
+import { isAggregateFunction, readCall } from '@/app/schema/rules/functions';
 import { addGap, type Context, type Environment, type JoinedRelation, type Relation } from './context';
 import { explainColumn, explainNames, type ExplainedNames } from './explanations';
 import { evaluate } from './expressions';
@@ -69,7 +64,7 @@ function projectItem(context: Context, item: Expression, environment: Environmen
 		return expandMatcher(context, item, environment);
 	}
 
-	if (item.kind === 'function' && item.name === 'untuple') {
+	if (item.kind === 'function' && readCall(item).hasManyColumns) {
 		addGap(context, 'unsupported', textOf(context.sql, item));
 	}
 
@@ -213,10 +208,10 @@ function applyFunction(
 	applied: Expression,
 	environment: Environment,
 ): MatchedColumn {
-	const lambda: FunctionCall | null = applied.kind === 'function' && applied.name === 'lambda' ? applied : null;
+	const lambda: LambdaCall | null = isLambda(applied) ? applied : null;
 	const name: string =
 		applied.kind === 'identifier' ? readParts(applied).join('.') : applied.kind === 'function' ? applied.name : '';
-	const body: Expression | undefined = lambda?.arguments?.[1];
+	const body: Expression | undefined = lambda?.arguments[1];
 	const isAggregate: boolean = body?.kind === 'function' ? isAggregateFunction(body.name) : isAggregateFunction(name);
 
 	return {

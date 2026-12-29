@@ -5,6 +5,7 @@
  *   sum(price * count)                  price and count, aggregate
  *   rank() OVER (ORDER BY price)        price, aggregate
  *   dictGet('shop.countries', 'name', country_id)    country_id, and the column `name` of the dictionary
+ *   dictGet(shop.countries, 'name', country_id)      the same: the first argument is a table or an alias, never a column
  *   (SELECT max(price) FROM shop.goods)              price of shop.goods
  *   id IN goods                         id, and all columns of `goods`: a table, or a name from FROM or WITH
  *   arrayMap(x -> x + rate, prices)     rate and prices, but not x
@@ -23,12 +24,22 @@
  * Some queries still take too long, because an alias means something else in every subquery and in every lambda that calls
  * it. After `maxSteps` expressions the rest is not resolved: a gap.
  */
-import { textOf, type Expression, type FunctionCall, type Name, type WindowDefinition } from '@/app/schema/parser';
-import { findTableArgumentRule, readTableArgument, type TableArgument } from '@/app/schema/tableArguments';
-import { isAggregateFunction } from './aggregates';
+import {
+	textOf,
+	type Expression,
+	type FunctionCall,
+	type Identifier,
+	type Name,
+	type WindowDefinition,
+} from '@/app/schema/parser';
+import type { ArgumentUse } from '@/app/schema/names';
+import { resolveArgument } from '@/app/schema/references';
+import { isLambda, listParts, type LambdaCall } from '@/app/schema/rules/expressions';
+import { isAggregateFunction, readCall, type CallReading } from '@/app/schema/rules/functions';
 import { findCommonTable } from './commonTables';
 import {
 	addGap,
+	findArgumentUse,
 	scopeAround,
 	type Context,
 	type Environment,
@@ -40,14 +51,10 @@ import { explainNames } from './explanations';
 import { findName, readParts, resolveIdentifier } from './identifiers';
 import { addInfluences } from './influences';
 import { expandMatcher } from './items';
-import { enterLambda, findNamedLambda, isLambda, type LambdaCall } from './lambdas';
+import { enterLambda, findNamedLambda } from './lambdas';
 import { resolveQuery } from './queries';
 import { mergeSources, strengthen } from './sources';
 import type { CatalogColumn, ColumnSource, OutputColumn } from './types';
-
-const streamTimeFunctions: ReadonlySet<string> = new Set(['timeAttribute', 'rowTime', 'windowStart', 'windowEnd']);
-const setFunctionRegex = /^(?:global)?(?:not)?(?:null)?in(?:ignoreset)?$/i;
-const lookupFunctionRegex = /^(?:dictGet(?!Hierarchy|Children|Descendants)|joinGet)/;
 
 export function evaluate(context: Context, expression: Expression, environment: Environment): ColumnSource[] {
 	const { scope, lambdas, outerArguments, resolving }: Environment = environment;
@@ -120,21 +127,6 @@ export function listGroupKeys(expression: Expression): Expression[] {
 		: listParts(expression).flatMap(listGroupKeys);
 }
 
-function listParts(expression: Expression): Expression[] {
-	switch (expression.kind) {
-		case 'function':
-			return [...(expression.parameters ?? []), ...(expression.arguments ?? [])];
-		case 'cast':
-			return [expression.value];
-		case 'unreadable':
-			return expression.parts;
-		case 'columns':
-			return expression.transformers.flatMap(({ kind, expressions }) => (kind === 'REPLACE' ? expressions : []));
-		default:
-			return [];
-	}
-}
-
 function evaluateNew(context: Context, expression: Expression, environment: Environment): ColumnSource[] {
 	switch (expression.kind) {
 		case 'string':
@@ -165,15 +157,14 @@ function evaluateNew(context: Context, expression: Expression, environment: Envi
 }
 
 function evaluateCall(context: Context, call: FunctionCall, environment: Environment): ColumnSource[] {
-	const isCount: boolean = call.name.toLowerCase() === 'count';
-	const args: Expression[] = (call.arguments ?? []).filter(({ kind }) => !isCount || kind !== 'columns');
-
 	if (isLambda(call)) {
 		return evaluate(context, call.arguments[1], enterLambda(call, environment));
 	}
 
-	if (call.name.toLowerCase() === 'exists' && args[0]?.kind === 'subquery') {
-		resolveQuery(context, args[0].query, scopeAround(environment));
+	const reading: CallReading = readCall(call);
+
+	if (reading.countedQuery) {
+		resolveQuery(context, reading.countedQuery, scopeAround(environment));
 
 		return [];
 	}
@@ -183,32 +174,33 @@ function evaluateCall(context: Context, call: FunctionCall, environment: Environ
 
 	if (namedLambda && !resolving.has(namedLambda)) {
 		return strengthen(
-			evaluateAll(context, [...args, namedLambda], environment),
+			evaluateAll(context, [...(call.arguments ?? []), namedLambda], environment),
 			hasAggregate(namedLambda) ? 'aggregate' : 'derive',
 		);
 	}
 
-	if (isStreamTime(call)) {
+	if (reading.isStreamTime) {
 		addGap(context, 'unsupported', textOf(context.sql, call));
 	}
 
-	const set: ColumnSource[] | null = findSetSources(context, call, environment);
+	const setSources: ColumnSource[] | null = reading.set && findSetSources(context, reading.set, environment);
 	const sources: ColumnSource[] = [
 		...evaluateAll(
 			context,
 			[
 				...(call.parameters ?? []),
-				...(set ? args.filter((_, index) => index !== 1) : args),
+				...reading.values,
+				...(reading.set && !setSources ? [reading.set] : []),
 				...(call.filter ? [call.filter] : []),
 				...listWindowExpressions(call.window, scope),
 			],
 			environment,
 		),
-		...evaluateLookup(context, call),
-		...(set ?? []),
+		...findLookupSources(context, call, reading),
+		...(setSources ?? []),
 	];
 
-	if (isArrayJoin(call)) {
+	if (reading.multipliesRows) {
 		addInfluences(context, sources, 'multiply', {
 			clause: null,
 			range: { start: call.start, end: call.end },
@@ -217,14 +209,6 @@ function evaluateCall(context: Context, call: FunctionCall, environment: Environ
 	}
 
 	return strengthen(sources, call.window || isAggregateFunction(call.name) ? 'aggregate' : 'derive');
-}
-
-function isStreamTime({ name, arguments: args }: FunctionCall): boolean {
-	return streamTimeFunctions.has(name) && args?.length === 0;
-}
-
-function isArrayJoin({ name }: FunctionCall): boolean {
-	return name === 'arrayJoin' || name.toLowerCase() === 'unnest';
 }
 
 function listWindowExpressions(window: WindowDefinition | Name | null, scope: Scope): Expression[] {
@@ -241,19 +225,8 @@ function listWindowExpressions(window: WindowDefinition | Name | null, scope: Sc
 	return [...(parent && parent !== window ? listWindowExpressions(parent, scope) : []), ...window.expressions];
 }
 
-function findSetSources(
-	context: Context,
-	{ name, arguments: args }: FunctionCall,
-	environment: Environment,
-): ColumnSource[] | null {
-	const set: Expression | undefined = args?.[1];
-
-	if (
-		!setFunctionRegex.test(name) ||
-		set?.kind !== 'identifier' ||
-		set.parts.length > 2 ||
-		findName(set, environment) !== null
-	) {
+function findSetSources(context: Context, set: Identifier, environment: Environment): ColumnSource[] | null {
+	if (findName(set, environment) !== null) {
 		return null;
 	}
 
@@ -291,45 +264,40 @@ function listTableSources(table: string, columns: readonly CatalogColumn[]): Col
 		.map(({ name }) => ({ table, column: name, transform: 'derive' }));
 }
 
-function evaluateLookup(context: Context, call: FunctionCall): ColumnSource[] {
-	const rule = findTableArgumentRule(call.name);
-	const argument: TableArgument | null =
-		rule && lookupFunctionRegex.test(call.name) ? readTableArgument(call, rule) : null;
+function findLookupSources(
+	context: Context,
+	call: FunctionCall,
+	{ tableName, tableColumns }: CallReading,
+): ColumnSource[] {
+	const use: ArgumentUse | null = tableColumns && findArgumentUse(context, tableName);
 
-	if (!argument) {
+	if (!tableColumns || !use) {
 		return [];
 	}
 
+	if (use.kind === 'computed-name') {
+		addGap(context, 'unsupported', textOf(context.sql, call));
+
+		return [];
+	}
+
+	const { node }: typeof use = use;
 	const { dictionary, joinTable } = context.databases;
-	const databases: readonly (string | null)[] = argument.database
-		? [argument.database]
-		: rule?.kind === 'join-table'
-			? joinTable
-			: [dictionary];
-	const candidates: string[] = databases.map((database) => (database ? `${database}.` : '') + argument.table);
+	const databases: readonly (string | null)[] = use.kind === 'join-table' ? joinTable : [dictionary];
+	const candidates: string[] = databases.map((database) =>
+		database || node.database ? resolveArgument(node, database ?? '') : `${node.table}`,
+	);
 	const table: string | undefined = candidates.find((name) => context.catalog(name));
-	const columns: string[] = readAttributes(call.arguments?.[1]);
 
 	if (!table) {
-		addGap(context, 'missing-table', candidates[0] ?? textOf(context.sql, argument));
+		addGap(context, 'missing-table', candidates[0] ?? textOf(context.sql, node));
 
 		return [];
 	}
 
-	if (columns.length === 0) {
+	if (tableColumns.length === 0) {
 		addGap(context, 'unsupported', textOf(context.sql, call));
 	}
 
-	return columns.map((column) => ({ table, column, transform: 'derive' }));
-}
-
-function readAttributes(attributes: Expression | undefined): string[] {
-	switch (attributes?.kind) {
-		case 'string':
-			return [attributes.value];
-		case 'function':
-			return attributes.name === 'tuple' ? (attributes.arguments ?? []).flatMap(readAttributes) : [];
-		default:
-			return [];
-	}
+	return tableColumns.map((column) => ({ table, column, transform: 'derive' }));
 }

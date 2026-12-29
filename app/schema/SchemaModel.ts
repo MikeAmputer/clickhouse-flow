@@ -22,8 +22,16 @@ import { ChTable } from '@/app/db/tables';
 import { ChColumn } from '@/app/db/columns';
 import type { RefreshStrategy } from './refresh';
 import { readDefinition, type ObjectDefinition } from './definition';
+import type { NameUse } from './names';
 import { isTemporaryInnerTable, listInnerTablePatterns, listPossiblePatterns } from './innerTables';
-import { findLookups, findReads, serverDefaultDatabase, type TableRead } from './references';
+import {
+	findJoinGetDatabases,
+	findLookups,
+	findReads,
+	serverDefaultDatabase,
+	type Lookup,
+	type TableRead,
+} from './references';
 
 export class SchemaModel {
 	private tables: Map<string, TableEntry>;
@@ -303,6 +311,7 @@ function composeReferenceTransitions(
 ): TableTransition[] {
 	const { names, bufferTarget, dictionarySource, mayBeInConfig, loading }: ObjectDefinition = definition;
 	const mayBeRemote: boolean = loading?.isRemote ?? false;
+	const sourceNames: NameUse[] = loading?.sourceText?.names ?? [];
 	const result: TableTransition[] = dictionarySource
 		? [{ source: dictionarySource, target: fullName, isJoin: false, mayBeRemote, mayBeInConfig }]
 		: [];
@@ -311,31 +320,36 @@ function composeReferenceTransitions(
 		result.push({ source: fullName, target: bufferTarget, isJoin: false });
 	}
 
-	if (loading?.query) {
-		const reads: TableRead[] = findReads(
-			loading.names,
-			table.database,
-			serverDefaultDatabase,
-			(name, column) => tables.get(name)?.columns.some((known) => known.name === column) ?? false,
-		);
+	const reads: TableRead[] = findReads(sourceNames, serverDefaultDatabase, serverDefaultDatabase, (sources, column) =>
+		hasColumn(tables, loading?.table ? [loading.table, ...sources] : sources, column),
+	);
 
-		result.push(
-			...composeReadTransitions(reads, fullName, respectJoins).map((transition) => ({ ...transition, mayBeRemote })),
-		);
-	}
+	result.push(
+		...composeReadTransitions(reads, fullName, respectJoins).map((transition) => ({ ...transition, mayBeRemote })),
+	);
 
 	if (respectJoins) {
-		findLookups(names, table).forEach(({ candidates, mayBeInConfig }) => {
-			result.push({
-				source: candidates.find((name) => tables.has(name)) ?? candidates[0],
-				target: fullName,
-				isJoin: true,
-				mayBeInConfig,
-			});
+		const composeLookup = ({ candidates, mayBeInConfig }: Lookup): TableTransition => ({
+			source: candidates.find((name) => tables.has(name)) ?? candidates[0],
+			target: fullName,
+			isJoin: true,
+			mayBeInConfig,
 		});
+
+		result.push(
+			...findLookups(names, table.database, findJoinGetDatabases(table)).map(composeLookup),
+			...findLookups(sourceNames, serverDefaultDatabase, [serverDefaultDatabase]).map((lookup) => ({
+				...composeLookup(lookup),
+				mayBeRemote,
+			})),
+		);
 	}
 
 	return result;
+}
+
+export function hasColumn(tables: ReadonlyMap<string, TableEntry>, names: readonly string[], column: string): boolean {
+	return names.some((name) => tables.get(name)?.columns.some((known) => known.name === column));
 }
 
 function findOwner({ database, name }: ChTable, owners: ReadonlyMap<string, string>): string | null {

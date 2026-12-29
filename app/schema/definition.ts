@@ -23,7 +23,7 @@
  *   Distributed, Buffer, Dictionary     the database of the object itself
  *   Buffer with an empty table          no target, the rows are dropped
  *   SOURCE(CLICKHOUSE(TABLE 'name'))    the database of the dictionary, unless DB is given
- *   SOURCE(CLICKHOUSE(QUERY '...'))     the default database of the server, even if DB is given
+ *   SOURCE(CLICKHOUSE(QUERY '...'))     the default database of the server, even if DB is given. The same in WHERE '...'
  */
 import type { ChTable } from '@/app/db/tables';
 import {
@@ -32,6 +32,8 @@ import {
 	parseExpressions,
 	parseSelectQuery,
 	textOf,
+	walkExpressions,
+	walkQuery,
 	type CreateStatement,
 	type DictionaryDefinition,
 	type Expression,
@@ -44,17 +46,12 @@ import {
 	type SourceRange,
 	type Storage,
 	type TableName,
+	type Visitor,
 } from './parser';
 import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './names';
 import { resolveArgument } from './references';
 import { readRefreshStrategy, type RefreshStrategy } from './refresh';
-import {
-	findTableArgumentRule,
-	readArgumentText,
-	readTableArgument,
-	type TableArgument,
-	type TableArgumentRule,
-} from './tableArguments';
+import { readEngineLink, type EngineLink } from './rules/engines';
 
 export type Projection = {
 	name: string;
@@ -73,14 +70,19 @@ export type DictionaryLifetime = {
 	max: number;
 };
 
+export type SourceText = {
+	parameter: 'QUERY' | 'WHERE';
+	text: string;
+	names: NameUse[];
+	selects: SourceRange[];
+};
+
 export type DictionaryLoading = {
 	sourceType: string | null;
 	parameters: SourceParameter[];
 	table: string | null;
-	queryText: string | null;
 	query: Query | null;
-	names: NameUse[];
-	readsInCondition: boolean;
+	sourceText: SourceText | null;
 	unreadable: string[];
 	isRemote: boolean;
 	layout: string | null;
@@ -129,11 +131,10 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 	const storage: Storage | null = statement?.kind === 'table' ? statement.storage : null;
 	const engine: FunctionCall | null = storage?.engine ?? null;
 	const loading: DictionaryLoading | null = readLoading(statement, createCommand, database);
-	const linked: TableArgument | null = engine && readEngineTable(engine);
-	const linkedTable: string | null = linked?.table
-		? resolveArgument({ ...linked, database: linked.database || null }, database)
+	const link: EngineLink | null = engine && readEngineLink(engine);
+	const linkedTable: string | null = link?.table.table
+		? resolveArgument({ ...link.table, database: link.table.database || null }, database)
 		: null;
-	const cluster: string | null = readArgumentText(engine?.arguments?.[0])?.text || null;
 
 	return {
 		statement,
@@ -141,11 +142,14 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		storage,
 		refresh: statement?.refresh ? readRefreshStrategy(statement.refresh, database) : null,
 		viewTarget: target ? `${target.database?.text ?? database}.${target.table.text}` : null,
-		distributed: engine?.name === 'Distributed' && cluster && linkedTable ? { cluster, localTable: linkedTable } : null,
-		bufferTarget: engine?.name === 'Buffer' ? linkedTable : null,
+		distributed:
+			link?.kind === 'distributed' && link.cluster && linkedTable
+				? { cluster: link.cluster, localTable: linkedTable }
+				: null,
+		bufferTarget: link?.kind === 'buffer' ? linkedTable : null,
 		loading,
-		dictionarySource: engine?.name === 'Dictionary' ? linkedTable : (loading?.table ?? null),
-		mayBeInConfig: engine?.name === 'Dictionary' && linked?.database === null,
+		dictionarySource: link?.kind === 'dictionary' ? linkedTable : (loading?.table ?? null),
+		mayBeInConfig: link?.kind === 'dictionary' && link.table.database === null,
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
 		unreadable: findUnreadable(createCommand, parsed),
 	};
@@ -171,12 +175,6 @@ function findUnreadable(sql: string, parsed: Parsed<unknown> | null): string[] {
 	return joined.map((range) => textOf(sql, range));
 }
 
-function readEngineTable(engine: FunctionCall): TableArgument | null {
-	const rule: TableArgumentRule | null = findTableArgumentRule(engine.name);
-
-	return rule && readTableArgument(engine, rule);
-}
-
 function readLoading(
 	statement: CreateStatement | null,
 	createCommand: string,
@@ -197,7 +195,7 @@ function readLoading(
 	const queryText: string | null = values.get('QUERY') || null;
 	const parsedQuery: Parsed<Query> | null = queryText ? parseSelectQuery(queryText) : null;
 	const query: Query | null = parsedQuery?.value ?? null;
-	const condition: string | undefined = values.get('WHERE');
+	const condition: string | null = values.get('WHERE') || null;
 	const parsedCondition: Parsed<Expression[]> | null = condition ? parseExpressions(condition) : null;
 	const host: string | undefined = values.get('HOST');
 
@@ -205,10 +203,22 @@ function readLoading(
 		sourceType,
 		parameters,
 		table: table ? `${values.get('DB') || database}.${table}` : null,
-		queryText,
 		query,
-		names: query ? findQueryNames(query) : [],
-		readsInCondition: findExpressionNames(parsedCondition?.value ?? []).some(({ kind }) => kind !== 'column'),
+		sourceText: queryText
+			? {
+					parameter: 'QUERY',
+					text: queryText,
+					names: query ? findQueryNames(query) : [],
+					selects: query ? listSelects((visitor) => walkQuery(query, visitor)) : [],
+				}
+			: condition
+				? {
+						parameter: 'WHERE',
+						text: condition,
+						names: findExpressionNames(parsedCondition?.value ?? [], table),
+						selects: listSelects((visitor) => walkExpressions(parsedCondition?.value ?? [], visitor)),
+					}
+				: null,
 		unreadable: [
 			...(queryText ? findUnreadable(queryText, parsedQuery) : []),
 			...(condition ? findUnreadable(condition, parsedCondition) : []),
@@ -219,6 +229,18 @@ function readLoading(
 			? { min: Number(lifetime.minimum ?? lifetime.maximum), max: Number(lifetime.maximum) }
 			: null,
 	};
+}
+
+function listSelects(walk: (visitor: Visitor) => void): SourceRange[] {
+	const selects: SourceRange[] = [];
+
+	walk({
+		visitSelect: (select) => {
+			selects.push(select);
+		},
+	});
+
+	return selects;
 }
 
 function readParameter(pair: KeyValue, createCommand: string): SourceParameter {

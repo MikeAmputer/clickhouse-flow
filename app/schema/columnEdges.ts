@@ -161,9 +161,9 @@ function listQueries({ table, definition }: TableEntry): QuerySource[] {
 		});
 	}
 
-	if (loading?.query && loading.queryText && !loading.isRemote) {
+	if (loading?.query && loading.sourceText && !loading.isRemote) {
 		sources.push({
-			sql: loading.queryText,
+			sql: loading.sourceText.text,
 			query: loading.query,
 			databases: {
 				table: serverDefaultDatabase,

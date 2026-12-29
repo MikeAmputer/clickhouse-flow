@@ -128,6 +128,11 @@ describe('database name', () => {
 			"SOURCE(CLICKHOUSE(DB 'dev' TABLE 'countries' USER 'u'))",
 		],
 		[
+			'WHERE of a dictionary source',
+			"CREATE DICTIONARY prod.d (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'prod' TABLE 'c' WHERE 'id IN (SELECT id FROM prod.a) AND dictHas(\\'prod.b\\', id)'))",
+			"CREATE DICTIONARY dev.d (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'dev' TABLE 'c' WHERE 'id IN (SELECT id FROM dev.a) AND dictHas(\\'dev.b\\', id)'))",
+		],
+		[
 			'replication path',
 			"ENGINE = ReplicatedMergeTree('/tables/{shard}/prod/events', '{replica}')",
 			"ENGINE = ReplicatedMergeTree('/tables/{shard}/dev/events', '{replica}')",
@@ -172,6 +177,11 @@ describe('database name', () => {
 
 	test.each([
 		['string compared with a column', "WHERE env = 'prod'", "WHERE env = 'dev'"],
+		[
+			'string in the WHERE of a dictionary source',
+			"CREATE DICTIONARY prod.d (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'c' WHERE 'env = \\'prod\\''))",
+			"CREATE DICTIONARY dev.d (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'c' WHERE 'env = \\'dev\\''))",
+		],
 		['comment', "COMMENT 'copied from prod.events'", "COMMENT 'copied from dev.events'"],
 		['Distributed table argument', "Distributed('c', 'x', 'prod')", "Distributed('c', 'x', 'dev')"],
 		[
@@ -316,6 +326,7 @@ describe('environment values', () => {
 			"ENGINE = S3('https://dev.s3.amazonaws.com/x.csv', 'KEY2', '[HIDDEN]', 'CSV', 'gzip')",
 		],
 		['S3 secret', "ENGINE = S3('https://b/x.csv', 'KEY', 'a')", "ENGINE = S3('https://b/x.csv', 'KEY', 'b')"],
+		['URL named collection', "ENGINE = URL(api_prod, format = 'CSV')", "ENGINE = URL(api_dev, format = 'CSV')"],
 		['S3 named collection', "ENGINE = S3(s3_prod, filename = 'x.csv')", "ENGINE = S3(s3_dev, filename = 'x.csv')"],
 		[
 			'ClickHouse source connection',

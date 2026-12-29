@@ -16,7 +16,15 @@ import { parseQuery } from './queries';
 import { parseCreateStatement, parseStorage } from './statements';
 
 export * from './ast';
-export { walkExpressions, walkQuery, walkStatement, type CommonTableNames, type Visitor } from './walk';
+export {
+	findSharedSelect,
+	listWithExpressions,
+	walkExpressions,
+	walkQuery,
+	walkStatement,
+	type CommonTableNames,
+	type Visitor,
+} from './walk';
 export { tokenize, type Token } from './lexer';
 export { intervalUnits, type IntervalUnit } from './intervals';
 export { readName, textOf } from './nodes';

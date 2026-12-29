@@ -2,7 +2,8 @@
  * Resolves a whole query: its output columns, and the influences on its rows.
  *
  * UNION matches columns by position and takes the names of the first SELECT. The other SELECTs of EXCEPT and INTERSECT
- * only filter its rows. WITH of the first SELECT is visible in the others.
+ * only filter its rows. WITH of the first SELECT is copied into the others, see parser/walk.ts. So `id` in WITH id + 1 AS
+ * next is the `id` of the SELECT that uses it.
  *
  *   filter   WHERE, PREWHERE, HAVING, QUALIFY, LIMIT 1 BY name, DISTINCT ON
  *   join     ON, USING
@@ -15,6 +16,8 @@
  * aggregate functions, in ORDER BY it means all items.
  */
 import {
+	findSharedSelect,
+	listWithExpressions,
 	textOf,
 	type Clause,
 	type ClauseKeyword,
@@ -41,6 +44,8 @@ import { addRelations, expandAsterisk } from './relations';
 import { mergeSources } from './sources';
 import type { ColumnExpression, InfluenceClause, InfluenceKind, OutputColumn } from './types';
 
+type Aliases = ReadonlyMap<string, Expression>;
+
 type ClauseInfluence = {
 	kind: InfluenceKind;
 	clause: InfluenceClause;
@@ -60,7 +65,12 @@ const clauseInfluences: Partial<Record<ClauseKeyword, ClauseInfluence>> = {
 	'ORDER BY': { kind: 'sort', clause: 'ORDER BY' },
 };
 
-export function resolveQuery(context: Context, query: Query, parent: Scope | null): OutputColumn[] {
+export function resolveQuery(
+	context: Context,
+	query: Query,
+	parent: Scope | null,
+	copiedAliases: Aliases = new Map(),
+): OutputColumn[] {
 	const [first, ...others] = query.selects;
 
 	if (!first || query.pipes.length > 0) {
@@ -72,14 +82,18 @@ export function resolveQuery(context: Context, query: Query, parent: Scope | nul
 	}
 
 	const shared: Scope = createScope(parent);
+	const sharedSelect: Select | null = findSharedSelect(query);
 
-	if (first.kind === 'select') {
-		addCommonTables(shared, first);
+	if (sharedSelect) {
+		addCommonTables(shared, sharedSelect);
+		listWithExpressions(sharedSelect).forEach((expression) => collectAliases(expression, shared.aliases));
 	}
+
+	const sharedAliases: Aliases = new Map([...copiedAliases, ...shared.aliases]);
 
 	return others.reduce(
 		(columns, select, index) => {
-			const right: OutputColumn[] = resolveSelectOrQuery(context, select, shared);
+			const right: OutputColumn[] = resolveSelectOrQuery(context, select, shared, sharedAliases);
 			const operator: SetOperator = query.operators[index];
 
 			if (operator === 'UNION') {
@@ -92,7 +106,7 @@ export function resolveQuery(context: Context, query: Query, parent: Scope | nul
 
 			return columns;
 		},
-		resolveSelectOrQuery(context, first, parent),
+		resolveSelectOrQuery(context, first, parent, copiedAliases),
 	);
 }
 
@@ -105,11 +119,18 @@ function uniteColumns(left: OutputColumn, right: OutputColumn): OutputColumn {
 	};
 }
 
-export function resolveSelectOrQuery(context: Context, select: Select | Query, parent: Scope | null): OutputColumn[] {
-	return select.kind === 'query' ? resolveQuery(context, select, parent) : resolveSelect(context, select, parent);
+export function resolveSelectOrQuery(
+	context: Context,
+	select: Select | Query,
+	parent: Scope | null,
+	copiedAliases: Aliases = new Map(),
+): OutputColumn[] {
+	return select.kind === 'query'
+		? resolveQuery(context, select, parent, copiedAliases)
+		: resolveSelect(context, select, parent, copiedAliases);
 }
 
-function resolveSelect(context: Context, select: Select, parent: Scope | null): OutputColumn[] {
+function resolveSelect(context: Context, select: Select, parent: Scope | null, copiedAliases: Aliases): OutputColumn[] {
 	const scope: Scope = createScope(parent);
 	const environment: Environment = createEnvironment(scope);
 	const items: Expression[] = select.clauses
@@ -118,10 +139,15 @@ function resolveSelect(context: Context, select: Select, parent: Scope | null): 
 
 	addCommonTables(scope, select);
 	[
-		...select.with.flatMap((element) => (element.kind === 'common-table' ? [] : [element])),
+		...listWithExpressions(select),
 		...select.clauses.flatMap(({ expressions }) => expressions),
 		...listTableExpressions(select.tables),
 	].forEach((expression) => collectAliases(expression, scope.aliases));
+	copiedAliases.forEach((expression, name) => {
+		if (!scope.aliases.has(name)) {
+			scope.aliases.set(name, expression);
+		}
+	});
 	select.windows.forEach(({ name, definition }) => scope.windows.set(name.text, definition));
 	addRelations(context, scope, select.tables);
 

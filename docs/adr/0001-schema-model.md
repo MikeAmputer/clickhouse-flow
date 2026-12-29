@@ -32,7 +32,7 @@ flowchart LR
 ```
 
 1. **Two requests**, sent at the same time: `getTables` (`app/db/tables.ts`) and `getColumns` (`app/db/columns.ts`). They read only the configured databases and skip the tables of sandboxes. Their rows are `ChTable` and `ChColumn`: the prefix `Ch` means that the type is a row read directly from ClickHouse.
-2. **Parse.** `readDefinition` in `definition.ts` parses `create_table_query` of each object. `names.ts` finds every name that the statement uses. `tableArguments.ts` lists the functions and engines that get a table in their arguments, such as `remote`, `dictGet` or `Distributed`, and reads it in every form that ClickHouse accepts.
+2. **Parse.** `readDefinition` in `definition.ts` parses `create_table_query` of each object. `names.ts` finds every name that the statement uses. The folder `rules` says how to read each function and engine. Some of them, such as `remote`, `dictGet` or `Distributed`, get a table in their arguments, and it is read in every form that ClickHouse accepts.
 3. **Connect.** `references.ts` turns these names into full table names. `SchemaModel` creates an edge when it knows both tables. If one is missing, it adds an unresolved reference.
 
 ### What is `ObjectDefinition`?
@@ -105,7 +105,21 @@ We differ from ClickHouse on purpose in three ways:
 - **Errors.** The first pass is strict. If it fails, a second pass skips what it cannot read and lists it in `unreadable`. The definition keeps these parts too.
 - **No validation.** The server has already accepted the statement, so we do not check it, and we accept clauses in any order.
 
-To support a new function or engine that takes a table, add it to the list in `app/schema/tableArguments.ts`. The list follows `src/Databases/DDLDependencyVisitor.cpp`, and its tests take their cases from it.
+The parser does not know what a function means: `dictGet(d, 'title', id)` is only a call with three arguments. What they mean is in one folder, `app/schema/rules/`, and every feature reads calls through it:
+
+| File | Rules for |
+|---|---|
+| `functions.ts` | Functions: which argument is a table, which names columns, what multiplies rows. `readCall` applies them to a call |
+| `engines.ts` | Engines: which argument is a table, a cluster, a path, a host or a password. Also how to remove replication |
+| `expressions.ts` | Lambdas, `AND`, tuples and arguments with names, which the parser also returns as calls |
+| `tableArguments.ts` | All ways to write the name of a table in an argument |
+| `aggregates.ts` | The list of aggregate functions |
+
+To support a new function or engine, add one line to the list in `functions.ts` or `engines.ts`. The lists of those that take a table follow `src/Databases/DDLDependencyVisitor.cpp`, and the tests take their cases from them.
+
+The name of a dictionary may also be an alias. `names.ts` follows it once, for links, comparison, the sandbox and column lineage.
+
+The source of a dictionary may read other tables and dictionaries, in its `QUERY` or in its `WHERE`. They get links like those of a view, but a name without a database is always in `default` there, not in the database of the dictionary. `references.ts` has the rules.
 
 To support new syntax: find it in the C++ source, change the matching file, add a case to `__tests__/parser.test.ts`, then compare with a real server:
 
@@ -143,7 +157,7 @@ Display settings can hide `join` and `distributed` edges on the canvas and in th
 |---|---|
 | Show SQL in a readable form (`sql-formatter`) | `format.ts` |
 | Replace parts of a statement by position | `edits.ts` |
-| Remove replication from an engine | `replication.ts` |
+| Remove replication from an engine | `rules/engines.ts` |
 | Names of tables that ClickHouse creates for a view or a `TimeSeries` table | `innerTables.ts` |
 | Describe a refresh schedule | `refresh.ts` |
 | Shorten long column types and list their fields or values | `nestedType.ts`, `enumType.ts` |

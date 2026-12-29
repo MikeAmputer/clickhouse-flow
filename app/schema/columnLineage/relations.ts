@@ -15,16 +15,14 @@ import {
 	type TableElement,
 	type TableName,
 } from '@/app/schema/parser';
-import {
-	findTableArgumentRule,
-	readTableArgument,
-	type TableArgument,
-	type TableArgumentRule,
-} from '@/app/schema/tableArguments';
+import type { ArgumentUse } from '@/app/schema/names';
+import { readCall } from '@/app/schema/rules/functions';
+import { resolveArgument } from '@/app/schema/references';
 import { findCommonTable } from './commonTables';
 import {
 	addGap,
 	createEnvironment,
+	findArgumentUse,
 	type Context,
 	type JoinedRelation,
 	type JoinSide,
@@ -37,7 +35,7 @@ import { findInRelation, readParts, shortenName } from './identifiers';
 import { addCondition, addInfluences } from './influences';
 import { resolveQuery } from './queries';
 import { strengthen } from './sources';
-import type { CatalogColumn, Condition, OutputColumn } from './types';
+import type { CatalogColumn, Condition, NameDatabases, OutputColumn } from './types';
 
 export type MatchedColumn = OutputColumn & { originalName: string };
 
@@ -275,12 +273,11 @@ function createFunctionRelation(
 		return createQueryRelation(resolveQuery(context, first.query, scope), alias, columnNames);
 	}
 
-	const rule: TableArgumentRule | null = findTableArgumentRule(call.name);
-	const argument: TableArgument | null =
-		rule?.kind === 'dictionary-table' && context.databases.dictionary ? readTableArgument(call, rule) : null;
+	const use: ArgumentUse | null = findArgumentUse(context, readCall(call).tableName);
+	const { dictionary: database }: NameDatabases = context.databases;
 
-	return argument
-		? createTableRelation(context, `${argument.database ?? context.databases.dictionary}.${argument.table}`, alias)
+	return use?.kind === 'dictionary-table' && database
+		? createTableRelation(context, resolveArgument(use.node, database), alias)
 		: createUnknownRelation(alias, `${call.name}()`);
 }
 

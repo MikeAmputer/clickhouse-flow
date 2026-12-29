@@ -1,13 +1,7 @@
 import type { ObjectDefinition, DictionaryLifetime, SourceParameter } from '@/app/schema/definition';
 import type { SchemaModel, TableEntry } from '@/app/schema/SchemaModel';
-import { findBaseEngine } from '@/app/schema/replication';
-import {
-	storageSettings,
-	type ColumnListElement,
-	type QualifiedName,
-	type RenamedSql,
-	type ReplacedElement,
-} from './rewrite';
+import { findBaseEngine } from '@/app/schema/rules/engines';
+import { storageSettings, type ColumnListElement, type QualifiedName, type ReplacedElement } from './rewrite';
 import { isQueueEngine } from './selection';
 import { shardNumberColumn, type VirtualColumn } from './virtualColumns';
 
@@ -197,12 +191,6 @@ export function describeCopy({ table, definition }: TableEntry, keepsTtl = false
 	]
 		.filter(Boolean)
 		.join(' ');
-}
-
-export function describeBareNames({ bareNames }: RenamedSql): string | null {
-	return bareNames.length > 0
-		? `Its query reads ${bareNames.join(', ')} without naming the database, so ch-flow cannot tell which object that is.`
-		: null;
 }
 
 export function describeDictionary({ definition }: TableEntry, source: DictionarySource): string {

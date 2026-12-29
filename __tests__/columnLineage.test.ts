@@ -89,8 +89,108 @@ describe('sources of an expression', () => {
 			't: derive countries.region derive countries.title derive orders.id',
 		],
 		["joinGet('rates', 'rate', status) AS r", 'r: derive default.rates.rate derive orders.status'],
+		["dictGet(shop.countries, 'title', id) AS t", 't: derive countries.title derive orders.id'],
+		["dictGet(`shop.countries`, 'title', id) AS t", 't: derive countries.title derive orders.id'],
+		["dictGet(countries, 'title', id) AS countries", 'countries: derive countries.title derive orders.id'],
+		["joinGet(rates, 'rate', status) AS r", 'r: derive default.rates.rate derive orders.status'],
+		['dictHas(shop.countries, id) AS h', 'h: derive orders.id'],
+		['dictGetRoot(shop.countries, id) AS r', 'r: derive orders.id'],
+		['dictIsIn(countries, id, customer_id) AS i', 'i: derive orders.customer_id derive orders.id'],
+		["arrayMap(x -> dictGet(shop.countries, 'title', x), [id]) AS t", 't: derive countries.title derive orders.id'],
+		["dictGet('countries' AS d, 'title', id) AS t", 't: derive countries.title derive orders.id'],
 	])('%s', (item, expected) => {
 		expect(describeColumns(`SELECT ${item} FROM orders`)).toEqual([expected]);
+	});
+
+	it.each([
+		"SELECT dictGet(status, 'title', id) AS t FROM orders",
+		"SELECT dictGet(orders.status, 'title', id) AS t FROM orders",
+	])('the name of a dictionary is never a column: %s', (sql) => {
+		expect(resolve(sql).columns[0].sources).toEqual([{ table: 'shop.orders', column: 'id', transform: 'derive' }]);
+	});
+
+	it.each([
+		"WITH 'shop.countries' AS d SELECT dictGet(d, 'title', id) AS t FROM orders",
+		"WITH 'countries' AS a, a AS b SELECT dictGet(b, 'title', id) AS t FROM orders",
+		"WITH 'countries' AS cities SELECT dictGet(cities, 'title', id) AS t FROM orders",
+		"WITH 'countries' AS d SELECT t FROM (SELECT dictGet(d, 'title', id) AS t FROM orders)",
+		"WITH 'countries' AS d SELECT arrayMap(x -> dictGet(d, 'title', x), [id]) AS t FROM orders",
+		"SELECT arrayMap(x -> ('countries' AS d, dictGet(d, 'title', x)).2, [id]) AS t FROM orders",
+	])('the name of a dictionary may be an alias: %s', (sql) => {
+		expect(describeColumns(sql)).toEqual(['t: derive countries.title derive orders.id']);
+	});
+
+	it.each([
+		[
+			'a value',
+			'WITH 10 AS rate SELECT amount * rate AS x FROM orders UNION ALL SELECT id * rate FROM customers',
+			'derive customers.id derive orders.amount',
+		],
+		[
+			'an expression, with the columns of the SELECT that uses it',
+			'WITH id + 1 AS next SELECT next AS x FROM orders UNION ALL SELECT next FROM customers',
+			'derive customers.id derive orders.id',
+		],
+		[
+			'before a column with the same name',
+			'WITH 10 AS city SELECT amount + city AS x FROM orders UNION ALL SELECT city FROM customers',
+			'derive orders.amount',
+		],
+		[
+			'but not before a column in a subquery',
+			'WITH 10 AS city SELECT amount + city AS x FROM orders UNION ALL SELECT * FROM (SELECT city FROM customers)',
+			'copy customers.city derive orders.amount',
+		],
+		[
+			'unless the other SELECT has its own',
+			'WITH amount AS n SELECT n AS x FROM orders UNION ALL (WITH id AS n SELECT n FROM customers)',
+			'copy customers.id copy orders.amount',
+		],
+		[
+			'and uses its own names inside a copied alias',
+			'WITH amount AS n, n + 1 AS m SELECT m AS x FROM orders UNION ALL (WITH id AS n SELECT m FROM customers)',
+			'derive customers.id derive orders.amount',
+		],
+		[
+			'from brackets',
+			'(WITH id + 1 AS next SELECT next AS x FROM orders) UNION ALL SELECT next FROM customers',
+			'derive customers.id derive orders.id',
+		],
+		[
+			'into a UNION in brackets',
+			'WITH id + 1 AS next SELECT next AS x FROM orders UNION ALL (SELECT next FROM customers UNION DISTINCT SELECT next FROM cities)',
+			'derive cities.id derive customers.id derive orders.id',
+		],
+		[
+			'into a subquery from WITH',
+			'WITH 10 AS rate, w AS (SELECT id * rate AS x FROM cities) SELECT amount AS x FROM orders UNION ALL SELECT x FROM w',
+			'copy orders.amount derive cities.id',
+		],
+		[
+			'and a subquery from WITH in brackets',
+			'(WITH w AS (SELECT id FROM cities) SELECT id AS x FROM w) UNION ALL SELECT id FROM w',
+			'copy cities.id',
+		],
+		[
+			'and the name of a dictionary',
+			"WITH 'countries' AS d SELECT dictGet(d, 'title', id) AS x FROM orders UNION ALL SELECT dictGet(d, 'region', id) FROM customers",
+			'derive countries.region derive countries.title derive customers.id derive orders.id',
+		],
+	])('WITH of the first SELECT is copied into the others: %s', (_, sql, expected) => {
+		expect(describeColumns(sql)).toEqual([`x: ${expected}`]);
+	});
+
+	it.each([
+		'(WITH 10 AS rate SELECT id * rate AS x FROM orders UNION ALL SELECT 1) UNION ALL SELECT id * rate FROM customers',
+		'SELECT id AS x FROM orders UNION ALL (WITH 10 AS rate SELECT rate) UNION ALL SELECT id * rate FROM customers',
+	])('WITH of any other SELECT is not copied: %s', (sql) => {
+		expect(describeGaps(sql)).toEqual(['unresolved-name rate']);
+	});
+
+	test('dictionary() takes an alias too', () => {
+		expect(describeColumns("WITH 'countries' AS d SELECT title FROM dictionary(d)")).toEqual([
+			'title: copy countries.title',
+		]);
 	});
 
 	test('a named window, and a window that extends it', () => {
@@ -419,6 +519,14 @@ describe('gaps', () => {
 		['WITH x -> x + 1 AS rowTime SELECT rowTime(id) AS t FROM orders', []],
 		["SELECT dictGet('lost', 'title', id) AS t FROM orders", ['missing-table shop.lost']],
 		["SELECT dictGet('countries', status, id) AS t FROM orders", ["unsupported dictGet('countries', status, id)"]],
+		[
+			"SELECT dictGet(concat('shop', '.countries'), 'title', id) AS t FROM orders",
+			["unsupported dictGet(concat('shop', '.countries'), 'title', id)"],
+		],
+		[
+			"WITH concat('shop', '.countries') AS d SELECT dictGet(d, 'title', id) AS t FROM orders",
+			["unsupported dictGet(d, 'title', id)"],
+		],
 	])('%s', (sql, expected) => {
 		expect(describeGaps(sql)).toEqual(expected);
 	});

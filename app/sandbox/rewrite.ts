@@ -10,10 +10,13 @@
  *   database.table.column, which becomes table.column
  *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...), dictionary(...), joinGet*('database.table', ...)
  *
+ * A name may also be an alias of a string. Then the name of the copy replaces the alias where it is used, and not the
+ * string, because the query may also return it. A name that is computed is reported.
+ *
  * The name given to joinGet may also be an identifier and may lack its database, as ClickHouse keeps it as written.
  *
- * A name that stands for a table and lacks its database is reported as bare, unless it is a column, an alias or a
- * common table expression.
+ * A name that lacks its database is left as it is, unless it is an argument of a function. The QUERY and WHERE of a
+ * dictionary get the database first, from `addDefaultDatabase` in references.ts.
  *
  * `composeLocalEngine` takes the engine of a table and drops its replication, storage settings and TTL, unless it must
  * stay.
@@ -22,9 +25,9 @@ import type { ChTable } from '@/app/db/tables';
 import type { ObjectDefinition } from '@/app/schema/definition';
 import type { NameUse } from '@/app/schema/names';
 import { resolveArgument } from '@/app/schema/references';
-import { findBaseEngine, removeReplicaArguments } from '@/app/schema/replication';
+import { findBaseEngine, removeReplicaArguments } from '@/app/schema/rules/engines';
 import { applyEdits, findFirstFrom, replaceRange, type Edit } from '@/app/schema/edits';
-import type { TableArgument } from '@/app/schema/tableArguments';
+import type { TableArgument } from '@/app/schema/rules/tableArguments';
 import {
 	quoteIdentifier,
 	quoteString,
@@ -60,7 +63,7 @@ export type RenamedSql = {
 	sql: string;
 	references: string[];
 	tableFunctions: string[];
-	bareNames: string[];
+	computedNames: string[];
 };
 
 export type ColumnListElement = {
@@ -93,7 +96,7 @@ type Renaming = {
 	edits: Edit[];
 	reference?: string;
 	tableFunction?: string;
-	bareName?: string;
+	computedName?: SourceRange;
 };
 
 export const storageSettings: ReadonlySet<string> = new Set(['storage_policy', 'disk', 'table_disk']);
@@ -137,7 +140,7 @@ function createRenamer(
 			sql: applyEdits(sql, [...otherEdits, ...renamings.flatMap(({ edits }) => edits)], range),
 			references: collect(({ reference }) => reference),
 			tableFunctions: collect(({ tableFunction }) => tableFunction),
-			bareNames: collect(({ bareName }) => bareName),
+			computedNames: collect(({ computedName }) => computedName && textOf(sql, computedName)),
 		};
 	};
 }
@@ -198,7 +201,7 @@ export function composeLocalEngine(
 	const engine: FunctionCall | null = storage?.engine ?? null;
 
 	if (!storage || !engine) {
-		return { name: engineName, sql: engineName, references: [], tableFunctions: [], bareNames: [] };
+		return { name: engineName, sql: engineName, references: [], tableFunctions: [], computedNames: [] };
 	}
 
 	const clauses = storage.clauses.filter(({ keyword }) => keepsTtl || keyword !== 'TTL');
@@ -267,7 +270,12 @@ function composeColumn(
 		joinParts(
 			kept.map((part) =>
 				problem !== null && defaultValue && part.start === defaultValue.start
-					? { sql: `${defaultValue.kind} ${emptyValue}`, references: [], tableFunctions: [], bareNames: [] }
+					? {
+							sql: `${defaultValue.kind} ${emptyValue}`,
+							references: [],
+							tableFunctions: [],
+							computedNames: [],
+						}
 					: rename(part),
 			),
 			' ',
@@ -278,7 +286,7 @@ function composeColumn(
 function renameUse(use: NameUse, readTables: ReadonlySet<string>, options: RenameOptions): Renaming {
 	switch (use.kind) {
 		case 'table':
-			return renameTable(use.node, use.alias !== null, use.isCommonTable, options);
+			return renameTable(use.node, use.alias !== null, options);
 		case 'table-function':
 			return { edits: [], tableFunction: use.node.name };
 		case 'set':
@@ -289,14 +297,16 @@ function renameUse(use: NameUse, readTables: ReadonlySet<string>, options: Renam
 			return renameJoinTable(use.node, options);
 		case 'other-argument':
 			return { edits: [] };
+		case 'computed-name':
+			return { edits: [], computedName: use.node };
 		default:
 			return renameDictionary(use.node, options);
 	}
 }
 
-function renameTable(node: TableName, hasAlias: boolean, isCommonTable: boolean, { renames }: RenameOptions): Renaming {
+function renameTable(node: TableName, hasAlias: boolean, { renames }: RenameOptions): Renaming {
 	if (!node.database) {
-		return isCommonTable ? { edits: [] } : { edits: [], bareName: node.table.text };
+		return { edits: [] };
 	}
 
 	const reference: string = nameOf(node);
@@ -307,13 +317,13 @@ function renameTable(node: TableName, hasAlias: boolean, isCommonTable: boolean,
 }
 
 function renameSet(
-	{ node, isCommonTable, mayBeColumn }: NameUse & { kind: 'set' },
+	{ node, mayBeColumn }: NameUse & { kind: 'set' },
 	{ renames, columnNames }: RenameOptions,
 ): Renaming {
 	const [{ text: first }, second] = node.parts;
 
 	if (!second) {
-		return isCommonTable || mayBeColumn || columnNames.has(first) ? { edits: [] } : { edits: [], bareName: first };
+		return { edits: [] };
 	}
 
 	const reference = `${first}.${second.text}`;
@@ -355,23 +365,13 @@ function renameJoinTable(
 		resolveArgument(node, database),
 	);
 
-	return {
-		...renameArgument(node, candidates.find((candidate) => renames.has(candidate)) ?? candidates[0], renames),
-		bareName: node.table ?? '',
-	};
+	return renameArgument(node, candidates.find((candidate) => renames.has(candidate)) ?? candidates[0], renames);
 }
 
 function renameDictionary(node: TableArgument, { renames, defaultDatabase }: RenameOptions): Renaming {
 	const name: string = resolveArgument(node, defaultDatabase);
 
-	if (node.database !== null) {
-		return renameArgument(node, name, renames);
-	}
-
-	return {
-		...(node.form === 'text' && renames.has(name) ? renameArgument(node, name, renames) : { edits: [] }),
-		bareName: node.table ?? '',
-	};
+	return node.database !== null || renames.has(name) ? renameArgument(node, name, renames) : { edits: [] };
 }
 
 function renameArgument(node: SourceRange, reference: string, renames: RenameOptions['renames']): Renaming {
@@ -390,7 +390,7 @@ export function joinParts(parts: readonly RenamedSql[], separator: string): Rena
 		sql: parts.map(({ sql }) => sql).join(separator),
 		references: unite(({ references }) => references),
 		tableFunctions: unite(({ tableFunctions }) => tableFunctions),
-		bareNames: unite(({ bareNames }) => bareNames),
+		computedNames: unite(({ computedNames }) => computedNames),
 	};
 }
 

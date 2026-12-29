@@ -12,6 +12,7 @@
  * ARRAY JOIN keeps its alias, because the next one may use it: ARRAY JOIN parcels AS parcel ARRAY JOIN parcel.items
  */
 import type { Expression, SourceRange } from '@/app/schema/parser';
+import { splitAnd } from '@/app/schema/rules/expressions';
 import type { Context, Environment } from './context';
 import { explainNames } from './explanations';
 import { evaluate } from './expressions';
@@ -61,12 +62,6 @@ export function addInfluences(
 
 function findShownRange({ start, end, alias }: Expression, clause: InfluenceClause): SourceRange {
 	return { start, end: clause === 'ARRAY JOIN' && alias ? alias.end : end };
-}
-
-function splitAnd(expression: Expression): Expression[] {
-	return expression.kind === 'function' && expression.name === 'and' && !expression.alias && expression.arguments
-		? expression.arguments.flatMap(splitAnd)
-		: [expression];
 }
 
 function isSame(left: Condition, right: Condition): boolean {

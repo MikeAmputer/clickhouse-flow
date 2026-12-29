@@ -4,6 +4,15 @@
  * `commonTables` are the names from WITH that are visible at this place. A table with such a name is not a real table:
  *
  *   WITH recent AS (SELECT * FROM shop.orders) SELECT * FROM recent
+ *
+ * ClickHouse copies WITH of the first SELECT of a UNION, EXCEPT or INTERSECT into the others. A SELECT that has the same
+ * name in its own WITH keeps that one. The first SELECT may be in brackets, but not together with a second one:
+ *
+ *   WITH 10 AS rate SELECT a * rate FROM t UNION ALL SELECT b * rate FROM t2       copied
+ *   (WITH 10 AS rate SELECT a * rate FROM t) UNION ALL SELECT b * rate FROM t2     copied
+ *   (WITH 10 AS rate SELECT ... UNION ALL SELECT ...) UNION ALL SELECT ...         not copied into the last one
+ *
+ * `findSharedSelect` returns that first SELECT. See src/Interpreters/ApplyWithGlobalVisitor.cpp.
  */
 import type {
 	CommonTable,
@@ -26,6 +35,8 @@ export type Visitor = {
 	visitExpression?: (expression: Expression, commonTables: CommonTableNames) => void;
 	visitTable?: (table: TableSource, join: JoinKind, commonTables: CommonTableNames) => void;
 	visitCommonTable?: (table: CommonTable) => void;
+	visitSelect?: (select: Select) => void;
+	visitQuery?: (query: Query) => void;
 };
 
 const noNames: CommonTableNames = new Set();
@@ -61,9 +72,10 @@ function walkStorage(storage: Storage | null, visitor: Visitor): void {
 }
 
 export function walkQuery(query: Query, visitor: Visitor, commonTables: CommonTableNames = noNames): void {
-	const [first] = query.selects;
-	const shared: CommonTableNames = first?.kind === 'select' ? addCommonTables(commonTables, first) : commonTables;
+	const first: Select | null = findSharedSelect(query);
+	const shared: CommonTableNames = first ? addCommonTables(commonTables, first) : commonTables;
 
+	visitor.visitQuery?.(query);
 	query.selects.forEach((select, index) => {
 		walkSelectOrQuery(select, visitor, index === 0 ? commonTables : shared);
 	});
@@ -72,6 +84,20 @@ export function walkQuery(query: Query, visitor: Visitor, commonTables: CommonTa
 		walkTables(pipe.tables, visitor, shared);
 		pipe.queries.forEach((select) => walkSelectOrQuery(select, visitor, shared));
 	});
+}
+
+export function findSharedSelect({ selects }: Query): Select | null {
+	const [first] = selects;
+
+	if (first?.kind === 'query') {
+		return first.selects.length === 1 && first.pipes.length === 0 ? findSharedSelect(first) : null;
+	}
+
+	return first ?? null;
+}
+
+export function listWithExpressions({ with: elements }: Select): Expression[] {
+	return elements.filter((element) => element.kind !== 'common-table');
 }
 
 export function walkExpressions(
@@ -142,6 +168,7 @@ function walkSelectOrQuery(select: Select | Query, visitor: Visitor, commonTable
 function walkSelect(select: Select, visitor: Visitor, outerTables: CommonTableNames): void {
 	const commonTables: CommonTableNames = addCommonTables(outerTables, select);
 
+	visitor.visitSelect?.(select);
 	select.with.forEach((element) => {
 		if (element.kind !== 'common-table') {
 			walkExpression(element, visitor, commonTables);

@@ -1,6 +1,7 @@
 /**
- * Finds the table that a function or an engine gets in its arguments. The list and the rules follow
- * src/Databases/DDLDependencyVisitor.cpp of ClickHouse (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0).
+ * Finds the table that a function or an engine gets in its arguments. functions.ts and engines.ts say which argument it
+ * is. The lists there and the rules here follow src/Databases/DDLDependencyVisitor.cpp of ClickHouse (Copyright 2016-2026
+ * ClickHouse, Inc., Apache License 2.0).
  *
  * In these arguments a name without quotes means the same as a string, so there are four ways to write a full name. The
  * database and the table may also be two arguments:
@@ -20,18 +21,23 @@
  *   by-count    two arguments if there are `separateAt` of them in total: loop('shop', 'orders'), loop(shop.orders)
  *   by-dot      one argument if it has a dot: remote('host', 'shop.orders', 'user'), remote('host', 'shop', 'orders')
  *
+ * dictGet, dictHas, joinGet, dictionary() and the like also take a constant instead of a name. ClickHouse looks for an
+ * alias first, and only then for a dictionary with that name. A column is never meant, because it is not a constant:
+ *
+ *   WITH 'shop.countries' AS d SELECT dictGet(d, ...)        alias, `literal` is the string that it stands for
+ *   dictGet(concat('shop', '.countries'), ...)               computed, we cannot read it
+ *
+ * names.ts follows the aliases for all features, and passes what the name stands for to `readNameArgument`.
+ *
  * The counts are those of ClickHouse 26.11 and newer. timeSeriesSelector has two of them: in 26.11 the times and the
  * columns are arguments too, in 27.1 they have names. Arguments with names are not counted.
- *
- * To support a new function or engine, add it to `tableArgumentRules`. `dictGet*` stands for every name that starts with
- * dictGet. The tests take their cases from this list.
  */
-import { readName, type Expression, type FunctionCall, type Name, type SourceRange } from './parser';
+import { readName, type Expression, type FunctionCall, type Name, type SourceRange } from '@/app/schema/parser';
+import { isNamedArgument } from './expressions';
 
 export type TableArgumentKind = 'dictionary' | 'join-table' | 'dictionary-table' | 'other';
 
 export type TableArgumentRule = {
-	functions: readonly string[];
 	kind: TableArgumentKind;
 	position: number;
 	form: 'full-name' | 'separate' | 'by-count' | 'by-dot';
@@ -45,6 +51,7 @@ export type TableArgument = SourceRange & {
 		| { form: 'text'; isString: boolean }
 		| { form: 'names'; names: readonly Name[] }
 		| { form: 'separate'; databaseRange: SourceRange }
+		| { form: 'alias'; literal: SourceRange }
 	);
 
 type ArgumentText = {
@@ -53,69 +60,37 @@ type ArgumentText = {
 	names: readonly Name[];
 };
 
-export const tableArgumentRules: readonly TableArgumentRule[] = [
-	{
-		functions: ['dictGet*', 'dictHas', 'dictIsIn', 'naiveBayesClassifier*'],
-		kind: 'dictionary',
-		position: 0,
-		form: 'full-name',
-	},
-	{ functions: ['joinGet*'], kind: 'join-table', position: 0, form: 'full-name' },
-	{ functions: ['dictionary'], kind: 'dictionary-table', position: 0, form: 'full-name' },
-	{ functions: ['Dictionary'], kind: 'other', position: 0, form: 'full-name' },
-	{
-		functions: [
-			'merge',
-			'Merge',
-			'Buffer',
-			'hasColumnInTable',
-			'mergeTreeIndex',
-			'mergeTreeProjection',
-			'mergeTreeTextIndex',
-			'mergeTreeAnalyzeIndexes',
-			'mergeTreeCodecBlockCounts',
-		],
-		kind: 'other',
-		position: 0,
-		form: 'separate',
-	},
-	{ functions: ['Distributed'], kind: 'other', position: 1, form: 'separate' },
-	{
-		functions: ['remote', 'remoteSecure', 'cluster', 'clusterAllReplicas', 'Remote', 'RemoteSecure'],
-		kind: 'other',
-		position: 1,
-		form: 'by-dot',
-	},
-	{
-		functions: [
-			'loop',
-			'Alias',
-			'timeSeriesSamples',
-			'timeSeriesData',
-			'timeSeriesTags',
-			'timeSeriesTimeRanges',
-			'timeSeriesMetricFamilies',
-			'timeSeriesMetrics',
-		],
-		kind: 'other',
-		position: 0,
-		form: 'by-count',
-		separateAt: [2],
-	},
-	{ functions: ['timeSeriesSelector'], kind: 'other', position: 0, form: 'by-count', separateAt: [3, 6] },
-	{ functions: ['prometheusQuery'], kind: 'other', position: 0, form: 'by-count', separateAt: [4] },
-	{ functions: ['prometheusQueryRange'], kind: 'other', position: 0, form: 'by-count', separateAt: [6] },
-];
+export function findNameArgument(call: FunctionCall, rule: TableArgumentRule | null): Expression | null {
+	return rule && rule.kind !== 'other' ? (listTableArguments(call)[rule.position] ?? null) : null;
+}
 
-export function findTableArgumentRule(name: string): TableArgumentRule | null {
-	const matches = (pattern: string): boolean =>
-		pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern;
+export function readNameArgument(
+	call: FunctionCall,
+	rule: TableArgumentRule,
+	name: Expression,
+	value: Expression,
+): TableArgument | null {
+	if (value === name) {
+		return readTableArgument(call, rule);
+	}
 
-	return tableArgumentRules.find(({ functions }) => functions.some(matches)) ?? null;
+	const read: TableArgument | null =
+		value.kind === 'string' ? readTableArgument({ ...call, arguments: [value] }, rule) : null;
+
+	return (
+		read && {
+			form: 'alias',
+			literal: { start: value.start, end: value.end },
+			database: read.database,
+			table: read.table,
+			start: name.start,
+			end: name.end,
+		}
+	);
 }
 
 export function readTableArgument(call: FunctionCall, rule: TableArgumentRule): TableArgument | null {
-	const args: Expression[] = (call.arguments ?? []).filter((argument) => !isNamedArgument(argument));
+	const args: Expression[] = listTableArguments(call);
 	const first: Expression | undefined = args[rule.position];
 	const second: Expression | undefined = args[rule.position + 1];
 	const argument: ArgumentText | null = readArgumentText(first);
@@ -181,9 +156,6 @@ function isSeparate({ form, position, separateAt = [] }: TableArgumentRule, coun
 	}
 }
 
-function isNamedArgument(argument: Expression): boolean {
-	return (
-		argument.kind === 'settings' ||
-		(argument.kind === 'function' && argument.name === 'equals' && argument.arguments?.[0]?.kind === 'identifier')
-	);
+function listTableArguments(call: FunctionCall): Expression[] {
+	return (call.arguments ?? []).filter((argument) => !isNamedArgument(argument));
 }
