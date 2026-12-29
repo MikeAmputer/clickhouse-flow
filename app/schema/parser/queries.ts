@@ -3,7 +3,9 @@
  * ParserPipeOperators.cpp in src/Parsers of ClickHouse (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0).
  * [x] may be missing, a | b is one of the two:
  *
- *   query          select or (query), separated by UNION | EXCEPT | INTERSECT [ALL | DISTINCT], then |> operator ...
+ *   statement      query [SETTINGS]
+ *   query          select or (query), separated by UNION | EXCEPT | INTERSECT [ALL | DISTINCT],
+ *                  then |> operator [SETTINGS] ...
  *   select         [WITH [RECURSIVE] element, ...] [FROM tables] SELECT [ALL | DISTINCT [ON (...)]] [TOP n] list
  *                  [FROM tables] [PREWHERE] [WHERE] [GROUP BY] [WITH ROLLUP | CUBE | TOTALS] [HAVING] [WINDOW]
  *                  [QUALIFY] [ORDER BY | SHUFFLE] [LIMIT ... BY] [LIMIT] [OFFSET] [FETCH] [SETTINGS]
@@ -14,6 +16,8 @@
  *                  [[AS] alias] [(aliases)] [FINAL] [SAMPLE a [OFFSET b]] [STREAM]
  *
  * We accept clauses in any order. A query may start with FROM, and then it may have no SELECT.
+ *
+ * `SELECT a, FROM t` has a comma too many, but `SELECT a, from FROM t` reads a column named `from`.
  */
 
 import type {
@@ -31,6 +35,7 @@ import type {
 	Query,
 	Select,
 	SetOperator,
+	Setting,
 	SubqueryExpression,
 	TableElement,
 	TableName,
@@ -54,6 +59,7 @@ import {
 	type AliasMode,
 } from './expressions';
 import { createSelect, joinNames } from './nodes';
+import { findOperator } from './operators';
 
 const clauseStarts: readonly string[] = [
 	'SELECT',
@@ -114,6 +120,16 @@ const explainKinds: ReadonlySet<string> = new Set(
 	'AST SYNTAX QUERY TREE PLAN PIPELINE ANALYZE ESTIMATE TABLE OVERRIDE CURRENT TRANSACTION WHATIF SUBSTRAIT'.split(' '),
 );
 
+export function parseQueryStatement(cursor: Cursor): Query {
+	const query: Query = parseQuery(cursor);
+
+	if (cursor.takeKeyword('SETTINGS')) {
+		parseSettings(cursor);
+	}
+
+	return query;
+}
+
 export function parseQuery(cursor: Cursor): Query {
 	const start: number = cursor.position;
 	const selects: (Select | Query)[] = [parseQueryElement(cursor)];
@@ -160,7 +176,7 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 		return null;
 	}
 
-	while (explainKinds.has(cursor.current.keyword)) {
+	while (explainKinds.has(cursor.current.keyword) && !cursor.isSymbol('=', 1)) {
 		cursor.advance();
 	}
 
@@ -406,7 +422,7 @@ function parseSelectList(cursor: Cursor, isBoundary: () => boolean): Expression[
 	const items: Expression[] = [];
 
 	do {
-		if (items.length > 0 && (isGroupEnd(cursor) || cursor.isKeyword('FROM'))) {
+		if (items.length > 0 && isAfterLastComma(cursor)) {
 			break;
 		}
 
@@ -414,6 +430,23 @@ function parseSelectList(cursor: Cursor, isBoundary: () => boolean): Expression[
 	} while (cursor.takeSymbol(','));
 
 	return items;
+}
+
+function isAfterLastComma(cursor: Cursor): boolean {
+	if (!cursor.isKeyword('FROM')) {
+		return isGroupEnd(cursor) || cursor.isSymbol('|>');
+	}
+
+	const start: number = cursor.position;
+
+	cursor.advance();
+
+	const isColumnName: boolean =
+		cursor.isSymbol(',') || cursor.isAnyKeyword(['FROM', 'AS']) || findOperator(cursor) !== null;
+
+	cursor.position = start;
+
+	return !isColumnName;
 }
 
 function parseGroupBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
@@ -815,6 +848,14 @@ function parsePipe(cursor: Cursor): Pipe {
 		pipe.expressions.push(...parseSelectList(cursor, () => cursor.isSymbol('|>')));
 	} else {
 		parsePipeClause(cursor, pipe);
+	}
+
+	const settingsStart: number = cursor.position;
+
+	if (pipe.queries.length === 0 && cursor.takeKeyword('SETTINGS')) {
+		const settings: Setting[] = parseSettings(cursor);
+
+		pipe.expressions.push({ kind: 'settings', settings, ...cursor.rangeFrom(settingsStart) });
 	}
 
 	return { ...pipe, ...cursor.rangeFrom(start) };

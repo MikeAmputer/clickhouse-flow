@@ -12,6 +12,7 @@ const kinds = {
 	select: '`SELECT`',
 	insert: '`INSERT ... SELECT`',
 	explain: '`EXPLAIN SELECT`',
+	create: '`REPLACE ... AS SELECT`',
 };
 const forms = { formatted: 'as the server writes them', written: 'as written in the test' };
 

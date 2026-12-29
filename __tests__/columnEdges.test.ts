@@ -283,6 +283,22 @@ describe('dictionaries', () => {
 		);
 	});
 
+	test.each([
+		['EXTRACT(day FROM created)', 'visits.created'],
+		['dateDiff(day, created, now())', 'visits.created'],
+		['position(created IN users)', 'visits.created'],
+	])('a unit or a word after IN is not a source in %s', (expression, source) => {
+		const lineage: ColumnLineage = resolve(
+			defineTable('visits', 'day; created; users'),
+			defineTable('users', 'id'),
+			defineDictionary('d', 'v', `QUERY 'SELECT ${expression} AS v FROM shop.visits'`),
+		);
+
+		expect(describeEdges(lineage)).toContain(`${source} > d.v derive query`);
+		expect(describeEdges(lineage)).not.toContain('visits.day > d.v derive query');
+		expect(describeGaps(lineage)).toEqual([]);
+	});
+
 	test('a dictionary from another server has no edges and no gaps', () => {
 		expect(
 			resolve(orders, defineDictionary('d', 'id', "HOST 'other.example.com' QUERY 'SELECT id FROM shop.orders'")),

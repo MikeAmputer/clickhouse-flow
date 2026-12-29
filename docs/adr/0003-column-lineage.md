@@ -64,6 +64,7 @@ flowchart LR
 - After `IN`, a name is first an expression, then something in `FROM`, then a name from `WITH`, and then a table. `id IN goods` uses all columns of `goods`. The links between tables and the sandbox take this answer from here too, through `setNames.ts`.
 - An alias is not visible inside its own expression: in `sum(amount) AS amount`, the inner `amount` is the column. The same holds for a subquery: in `WITH (SELECT day FROM days) AS day`, the inner `day` is the column.
 - With `USING`, the value comes from the left table, for `RIGHT JOIN` from the right one, for `FULL JOIN` from both.
+- A part of a column counts as the whole column: `payload.user` is `payload`, `derive`.
 - `*` has no `MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns. `COLUMNS('^price')`, `* LIKE 'price%'` and `* ILIKE 'price%'` do find `MATERIALIZED` and `ALIAS` columns.
 - Patterns are matched with RE2, as in ClickHouse, and never with `RegExp`: JavaScript reads some of them differently, such as `[[:alpha:]]`, and can be very slow on others.
 - `UNION` matches columns by position and takes the names of the first `SELECT`.
@@ -137,7 +138,7 @@ Every alias is used twice, so without care the work doubles 40 times. ClickHouse
 - **Results are kept.** Each `SELECT` and each lambda keeps the result of every expression that was resolved in it. An alias is resolved again only in another place, where its names may mean something else.
 - **The number of steps is limited.** A step is one expression that is resolved. Some queries still double, for example `x0 + (SELECT x0) AS x1`, because an alias of an outer `SELECT` is resolved again in every subquery. After `maxSteps` the resolver stops, reports `too-complex` and writes a warning to the log. MCP writes it on the server, the canvas in the console of the browser.
 
-The default is 100,000 steps for one query or one default expression, which takes about a second at most. None of the 168,138 queries in ClickHouse's own tests needs more than 1,300.
+The default is 100,000 steps for one query or one default expression, which takes about a second at most. This is far more than the queries in ClickHouse's own tests need.
 
 ## One column
 
@@ -162,19 +163,9 @@ The default is 100,000 steps for one query or one default expression, which take
 
 ## Check against a real server
 
-`EXPLAIN QUERY TREE` shows how ClickHouse resolved a query. The test in `dev/tests/columnLineage/` runs the queries of ClickHouse's own tests through both, and compares sources, transforms, influences and names. On ClickHouse 26.12.9, with all 15,925 SQL tests:
+`EXPLAIN QUERY TREE` shows how ClickHouse resolved a query. The test in `dev/tests/columnLineage/` runs the queries of ClickHouse's own tests through both, and compares sources, transforms, influences and names.
 
-| | Compared | Equal | Server shows only a value | Different, with a gap | Different, without a gap |
-|---|---|---|---|---|---|
-| Views | 1,410 | 1,395 (98.9%) | 0 | 13 | 2 |
-| Other queries | 184,211 | 180,121 (97.8%) | 308 | 3,103 | 679 |
-
-The last column is the one to look at. We know these reasons:
-
-- **The server says less or more, and we are right.** `ARRAY JOIN n` of a `Nested` lists all of its columns, and a scalar subquery is replaced by its value. For `2 IN (SELECT tags FROM events)` it adds an `arrayJoin` of its own, which repeats the values of the set and not the rows of the query. For `id IN goods` it shows the table without its columns.
-- **A setting changes the rules**, such as `asterisk_include_alias_columns` or `prefer_column_name_to_alias`. We use the defaults.
-- **Rare syntax**: `SELECT *` without `FROM`, `* APPLY(f) EXCEPT(id)`, `* APPLY(f, 'prefix_')`, `untuple`, `LIMIT 1 BY ALL`, `LATERAL` and `PASTE` joins, `count(DISTINCT *)`, `USING` with the name of an alias from the same `SELECT`, `ARRAY JOIN loc` when `loc` is both a `Nested` and an `ALIAS` column.
-- **A part of a column** counts as the whole column: `payload.user` is `payload`, `derive`.
+The results, and the reasons for the known differences, are in the [README of the test](../../dev/tests/columnLineage/README.md#results).
 
 ## Other options
 

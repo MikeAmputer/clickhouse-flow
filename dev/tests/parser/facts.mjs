@@ -11,7 +11,10 @@
  * The same syntax may have two forms in the two trees. `simplifyServerNode` and `simplifyOurNode` bring them together
  * before the facts are read. Only a difference in form belongs there, never a mistake of our parser.
  */
-const ignoredFunctions = new Set(['array', 'tuple', 'negate', 'cast', 'fill', 'viewexplain']);
+const ignoredFunctions = new Set([
+	...['array', 'tuple', 'negate', 'cast', 'accuratecastornull', 'trycast'],
+	...['fill', 'viewexplain', 'sqlstandardvalues', 'globalvariable'],
+]);
 const sameFunctions = {
 	between: ['and', 'greaterorequals', 'lessorequals'],
 	notbetween: ['or', 'less', 'greater'],
@@ -29,6 +32,7 @@ const sameFunctions = {
 	isnottruepredicate: ['isdistinctfrom'],
 	isnotfalsepredicate: ['isdistinctfrom'],
 };
+const madeUpNameRegex = /^_a\d*$/;
 const queryClauses = {
 	prewhere: 'PREWHERE',
 	where: 'WHERE',
@@ -65,7 +69,7 @@ const readFunctionName = (name) => {
 	const lower = name
 		.toLowerCase()
 		.replaceAll('_', '')
-		.replace(/distinct$/, '');
+		.replace(/distinct(if)?$/, '$1');
 
 	return sameFunctions[lower] ?? [lower.startsWith('tointerval') ? 'interval' : lower];
 };
@@ -97,8 +101,8 @@ const collect = (root, simplify, readers) => {
 		tables: found.tables.sort(),
 		commonTables: found.commonTables.sort(),
 		clauses: found.clauses.sort(),
-		names: unique(found.names.map((name) => nameOf(name))).filter(Boolean),
-		aliases: unique(found.aliases),
+		names: unique(found.names.map((name) => nameOf(name))).filter((name) => name && !madeUpNameRegex.test(name)),
+		aliases: unique(found.aliases.map((alias) => nameOf(alias))).filter((alias) => alias && !alias.startsWith('@@')),
 		functions: unique(found.functions.flatMap(readFunctionName)).filter((name) => !ignoredFunctions.has(name)),
 	};
 };

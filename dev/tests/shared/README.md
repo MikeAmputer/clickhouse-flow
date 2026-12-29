@@ -58,7 +58,7 @@ The last lines compare it with the baseline, or with the earlier report if there
 |---|---|
 | The file is finished now, or the difference is gone | It came from the server or from timing. If the code has changed since then, it may also be fixed |
 | `Not finished` again | The server cannot run this file. The report says at which statement it stopped |
-| The difference is new or the same again | It is stable, so look at the query: our code, or a known reason from the README or the ADR of the test |
+| The difference is new or the same again | It is stable, so look at the query: our code, or a known reason from the README of the test |
 
 ## Exceptions
 

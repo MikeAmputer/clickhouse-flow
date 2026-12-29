@@ -1,6 +1,6 @@
 # Column lineage test
 
-Checks `app/schema/columnLineage` against a real ClickHouse server, on the queries of ClickHouse's own tests. `docs/adr/0003-column-lineage.md` says which differences are expected.
+Checks `app/schema/columnLineage` against a real ClickHouse server, on the queries of ClickHouse's own tests. How the resolver works is in [ADR 3](../../../docs/adr/0003-column-lineage.md).
 
 It is not a part of `npm test`: run it after changing how columns are resolved.
 
@@ -38,6 +38,34 @@ All options, and how to check a problem again without a full run, are in the [RE
 | Different, without a gap | We differ and did not say so. **These are the mistakes to look at** |
 
 The exit code is 1 only if the resolver threw an error, or a file failed for a reason other than a lost server.
+
+## Results
+
+ClickHouse 26.12.9, with all 15,925 SQL tests, on 2026-12-30:
+
+| Queries | Compared | Equal | Server shows only a value | Different, with a gap | Different, without a gap |
+|---|---|---|---|---|---|
+| Views | 1,410 | 1,395 (98.9%) | 0 | 13 | 2 |
+| `SELECT` | 166,332 | 162,762 (97.9%) | 308 | 2,630 | 632 |
+| `INSERT ... SELECT` | 14,392 | 14,044 (97.6%) | 0 | 337 | 11 |
+| `CREATE TABLE ... AS SELECT` | 775 | 698 (90.1%) | 0 | 73 | 4 |
+| `EXPLAIN SELECT` | 2,776 | 2,682 (96.6%) | 0 | 61 | 33 |
+| **All** | 185,685 | 181,581 (97.8%) | 308 | 3,114 | 682 |
+
+Update the table after a full run that changes it.
+
+### Known differences
+
+- **The server says less or more, and we are right.** `ARRAY JOIN n` of a `Nested` lists all of its columns, and a scalar subquery is replaced by its value. For `2 IN (SELECT tags FROM events)` it adds an `arrayJoin` of its own, which repeats the values of the set and not the rows of the query. For `id IN goods` it shows the table without its columns.
+- **A setting changes the rules**, such as `asterisk_include_alias_columns` or `prefer_column_name_to_alias`. We use the defaults.
+- **Rare syntax**: `SELECT *` without `FROM`, `* APPLY(f) EXCEPT(id)`, `* APPLY(f, 'prefix_')`, `untuple`, `LIMIT 1 BY ALL`, `LATERAL` and `PASTE` joins, `count(DISTINCT *)`, `USING` with the name of an alias from the same `SELECT`, `ARRAY JOIN loc` when `loc` is both a `Nested` and an `ALIAS` column.
+- **A part of a column** counts as the whole column: `payload.user` is `payload`, `derive`.
+
+To see if a change made something worse, use `--baseline`.
+
+### Steps
+
+The report does not count the steps of `columnLineageConfig.maxSteps`. When the default of 100,000 was chosen, no query of these tests needed more than 1,300.
 
 ## What is skipped
 

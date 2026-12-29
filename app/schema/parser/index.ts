@@ -12,7 +12,7 @@ import type { CreateStatement, DataType, Expression, Parsed, Query, Storage } fr
 import { Cursor, fail } from './Cursor';
 import { parseDataType as parseTypeAt } from './dataTypes';
 import { parseExpressionList } from './expressions';
-import { parseQuery } from './queries';
+import { parseQueryStatement } from './queries';
 import { parseCreateStatement, parseFunctionStatement, parseStorage } from './statements';
 
 export * from './ast';
@@ -43,7 +43,7 @@ export function parseEngineDefinition(sql: string): Parsed<Storage> | null {
 }
 
 export function parseSelectQuery(sql: string): Parsed<Query> | null {
-	return run(sql, parseQuery);
+	return run(sql, parseQueryStatement);
 }
 
 export function parseExpressions(sql: string): Parsed<Expression[]> | null {

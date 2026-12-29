@@ -8,6 +8,9 @@
  *
  * The server turns each `|>` of a query into a subquery and repeats its WITH there, so the facts that depend on the number
  * of subqueries are not compared for such a query.
+ *
+ * It also writes some calls in another way: `EXTRACT(YEAR FROM x)` becomes `toYear(x)`, and `x < ANY (SELECT ...)`
+ * becomes `x < (SELECT max(...) ...)`. The names of functions are not compared for a text with such a call.
  */
 import { parseCreate, parseCreateFunction, parseSelectQuery } from '../shared/source.mjs';
 import { describeOurTree, describeServerTree } from './facts.mjs';
@@ -21,6 +24,18 @@ const parsers = {
 };
 
 const pipeFacts = new Set(['tables', 'commonTables', 'clauses', 'aliases']);
+
+const rewrittenCallRegex = new RegExp(
+	[
+		/\bextract\s*\(\s*\w+\s+from\b/,
+		/\b(date_?part|(date|timestamp)_?(add|sub))\s*\(/,
+		/(=|<|>|~|\*|\bto|like|\bregexp|\bfrom)\s*(any|some|all)\s*\(/,
+		/\bat\s+local\b/,
+	]
+		.map(({ source }) => source)
+		.join('|'),
+	'i',
+);
 
 const listMissing = (own, other) => own.filter((value) => !other.includes(value)).join(', ');
 
@@ -46,7 +61,10 @@ export const compareStatement = (kind, text, tree) => {
 
 	const theirs = describeServerTree(tree);
 	const ours = describeOurTree(parsed.value);
-	const facts = Object.keys(theirs).filter((name) => !(parsed.value.pipes?.length > 0 && pipeFacts.has(name)));
+	const hasPipes = JSON.stringify(parsed.value).includes('"pipes":[{');
+	const isCompared = (name) =>
+		!(hasPipes && pipeFacts.has(name)) && !(name === 'functions' && rewrittenCallRegex.test(text));
+	const facts = Object.keys(theirs).filter(isCompared);
 	const difference = facts.find((name) => theirs[name].join('\n') !== ours[name].join('\n'));
 
 	return difference

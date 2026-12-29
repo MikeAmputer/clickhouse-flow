@@ -129,6 +129,21 @@ describe('expressions', () => {
 		['INTERVAL 1 DAY', 'interval(1)'],
 		['extract(DAY FROM d.src)', 'extract(DAY, d.src)'],
 		["trim(BOTH ' ' FROM a)", "trim(' ', a)"],
+		['EXTRACT(epoch FROM day)', 'EXTRACT(epoch, day)'],
+		["extract(day, 'a+')", "extract(day, 'a+')"],
+		['dateDiff(day, a, b)', 'dateDiff(day, a, b)'],
+		['timestamp_add(SQL_TSI_MONTH, 1, a)', 'timestamp_add(SQL_TSI_MONTH, 1, a)'],
+		['position(a || b IN t)', 'position(concat(a, b), t)'],
+		['position(a, b IN (1, 2))', 'position(a, in(b, tuple(1, 2)))'],
+		['substring(a x FROM 1 FOR 2 y)', 'substring(a as x, 1, 2 as y)'],
+		["trim(LEADING 'a' x FROM b y)", "trim('a' as x, b as y)"],
+		['position(a x IN b y)', 'position(a as x, b as y)'],
+		["CAST(a x, 'UInt8' y)", "CAST(a as x, 'UInt8' as y)"],
+		['CASE WHEN a x THEN b AS y ELSE c z END', 'case(a as x, b as y, c as z)'],
+		['ARRAY[a, b]', 'array(a, b)'],
+		['ARRAY[]', 'array()'],
+		['array[f(a, b)]', 'arrayElement(array, f(a, b))'],
+		['a AS {x:Identifier}', 'a as {x:Identifier}'],
 		['count(DISTINCT a)', 'count(a)'],
 		['f(1)(a)', 'f(a)'],
 		['interval', 'interval'],
@@ -137,6 +152,20 @@ describe('expressions', () => {
 		['(a,)', 'tuple(a)'],
 	])('reads %s', (sql, expected) => {
 		expect(print(readExpression(sql))).toBe(expected);
+	});
+
+	it.each([
+		['EXTRACT(DAY FROM a)', 'literal'],
+		['dateAdd(DAY, 1, a)', 'literal'],
+		['date_sub(d, 1, a)', 'literal'],
+		['timestampDiff(hours, a, b)', 'literal'],
+		['dateDiff(`day`, a, b)', 'identifier'],
+		['dateAdd(day.x, 1, a)', 'identifier'],
+		['toStartOfInterval(day, 1)', 'identifier'],
+	])('reads the first argument of %s as %s', (sql, kind) => {
+		const call = readExpression(sql);
+
+		expect(call.kind === 'function' && call.arguments?.[0].kind).toBe(kind);
 	});
 
 	it('keeps the position of every part', () => {
@@ -176,6 +205,8 @@ describe('queries', () => {
 		['SELECT 1 FROM d.v(id = 1) JOIN d.t AS t (a, b)', ['first d.v(equals(id, 1))', 'join d.t as t']],
 		['SELECT 1 FROM a SAMPLE 1/10 OFFSET 1/2 WHERE 1', ['first a']],
 		['SELECT from FROM a', ['first a']],
+		['SELECT b, from FROM a WHERE (from IS NOT NULL)', ['first a']],
+		['SELECT from, from + 1, from AS c, FROM a', ['first a']],
 		["SELECT Settings['a'], b FROM a", ['first a']],
 	])('finds the tables of %s', (sql, expected) => {
 		expect(readSelect(sql).tables.map(printTable)).toEqual(expected);
@@ -301,6 +332,16 @@ describe('queries', () => {
 		expect(query.selects).toHaveLength(2);
 		expect(query.pipes[0].expressions.map(print)).toEqual(['x']);
 	});
+});
+
+test.each([
+	'(SELECT a FROM d.t) UNION ALL (SELECT b FROM d.u) SETTINGS max_threads = 1',
+	'(SELECT a FROM d.t) SETTINGS max_threads = 1',
+	'FROM d.t |> WHERE a > 1 |> SELECT a, |> LIMIT 1 SETTINGS max_threads = 1',
+	'SELECT * FROM (FROM d.t |> LIMIT 1 SETTINGS max_threads = 1 |> WHERE a) AS s',
+	'SELECT * FROM (EXPLAIN PLAN tree = 1, estimates = 1 SELECT a FROM d.t)',
+])('reads all of %s', (sql) => {
+	expect(parseSelectQuery(sql)?.unreadable).toEqual([]);
 });
 
 test('the expressions of a stream are kept apart from the conditions of a join', () => {
