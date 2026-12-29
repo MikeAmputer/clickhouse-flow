@@ -64,6 +64,18 @@ describe('SchemaModel entries', () => {
 		expect(model.getTables((e) => e.kind)).toEqual(['table']);
 	});
 
+	test.each([
+		['View', '', 'view'],
+		['LiveView', '', 'view'],
+		['WindowView', '', 'view'],
+		['Dictionary', '', 'dictionary'],
+		['Dictionary', "Dictionary('d.dict')", 'table'],
+	])('the engine %s "%s" has the kind %s', (engine, engineFull, kind) => {
+		const model = new SchemaModel([makeTable('d', 't', { engine, engineFull })], [], false);
+
+		expect(model.getTables((entry) => entry.kind)).toEqual([kind]);
+	});
+
 	test('MaterializedView engine without REFRESH is a plain materialized view', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv TO d.t AS SELECT 1');
 		const model = new SchemaModel([view], [], false);
@@ -1121,6 +1133,7 @@ describe('SchemaModel Distributed links', () => {
 		const model = new SchemaModel([local, distributed], [], false);
 
 		expect(pairsOf(model, 'distributed')).toEqual([['d.local', 'd.dist']]);
+		expect(model.getDataFlow()).toEqual(model.getEdges());
 		expect(pairsOf(model)).toEqual([['d.local', 'd.dist']]);
 		expect(pairsOf(model, 'join')).toEqual([]);
 	});
@@ -1130,6 +1143,10 @@ describe('SchemaModel Distributed links', () => {
 		const model = new SchemaModel([local, distributed, view], [], false);
 
 		expect(pairsOf(model, 'distributed')).toEqual([['d.dist', 'd.local']]);
+		expect(model.getDataFlow()).toEqual([
+			...model.getEdges(),
+			{ source: 'd.local', target: 'd.dist', type: 'distributed' },
+		]);
 		expect(pairsOf(model)).toEqual([
 			['d.mv', 'd.dist'],
 			['d.dist', 'd.local'],

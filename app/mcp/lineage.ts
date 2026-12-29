@@ -1,4 +1,4 @@
-import type { SchemaModel, EdgeType, TableEdge, TableEntry } from '@/app/schema/SchemaModel';
+import type { SchemaModel, EdgeType, TableEntry } from '@/app/schema/SchemaModel';
 
 export type LineageEdgeType = EdgeType | 'refresh';
 
@@ -23,7 +23,6 @@ export type Walk = {
 };
 
 export function getEdges(model: SchemaModel): Edge[] {
-	const tableEdges: TableEdge[] = model.getEdges();
 	const edges: Map<string, Edge> = new Map();
 	const entries: Map<string, TableEntry> = new Map(
 		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
@@ -36,13 +35,7 @@ export function getEdges(model: SchemaModel): Edge[] {
 		}
 	};
 
-	tableEdges.forEach(({ source, target, type }) => add(source, target, type));
-
-	tableEdges.forEach(({ source, target, type }) => {
-		if (type === 'distributed' && entries.get(source)?.definition.distributed?.localTable === target) {
-			add(target, source, type);
-		}
-	});
+	model.getDataFlow().forEach(({ source, target, type }) => add(source, target, type));
 
 	entries.forEach((entry) => {
 		if (entry.kind === 'refreshable-materialized-view') {

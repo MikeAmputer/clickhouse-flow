@@ -3,6 +3,13 @@ import { ButtonBase, IconButton, Paper } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import type { TableGap } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
+import {
+	describeGap,
+	listExplanations,
+	summarizeInfluences,
+	type ExplainedTable,
+	type InfluenceSummary,
+} from '@/app/schema/columnSummary';
 import { keyOfColumn, type ColumnPath, type ColumnTrace, type TraceDirection } from '@/app/schema/columnTrace';
 import { menuHighlightColor } from '@/app/ui/menuColors';
 import { influenceTextColor, markColor, rowColors } from './colors';
@@ -11,17 +18,12 @@ import PanelSearchField from './PanelSearchField';
 import PanelSection from './PanelSection';
 import TransformMark from './TransformMark';
 import {
-	describeGap,
 	describeInfluence,
 	findOrigin,
-	listExplanations,
 	listSteps,
 	splitCondition,
-	summarizeInfluences,
 	traceDirections,
 	type ColumnOrigin,
-	type ExplainedTable,
-	type InfluenceSummary,
 	type LineEnd,
 	type TraceStep,
 } from './traceView';
@@ -247,7 +249,7 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 };
 
 const ExplanationSection: React.FC<ExplanationSectionProps> = ({ trace, nameOf }) => {
-	const tables: ExplainedTable[] = listExplanations(trace);
+	const tables: ExplainedTable[] = listExplanations(traceDirections.map((direction) => trace[direction]));
 
 	return (
 		tables.length > 0 && (

@@ -8,7 +8,6 @@
  *   TraceStep      a row in the tree of the panel. A column that is used twice is opened only once: `isRepeated` marks
  *                  the other places. `openLevels` are the levels with more columns below this row
  *   ExpressionPart a piece of an expression. A name that needs an explanation is a piece of its own
- *   ExplainedTable what the names in the expressions of one view stand for, each only once
  */
 import type {
 	ColumnEdge,
@@ -16,8 +15,6 @@ import type {
 	ExplainedText,
 	Explanation,
 	InfluenceCondition,
-	TableGap,
-	TableInfluence,
 } from '@/app/schema/columnEdges';
 import type { ColumnRef, InfluenceKind, Transform } from '@/app/schema/columnLineage';
 import {
@@ -73,18 +70,6 @@ export type TraceStep = {
 	isRepeated: boolean;
 	hasNext: boolean;
 	openLevels: readonly number[];
-};
-
-export type InfluenceSummary = {
-	source: ColumnRef;
-	target: string;
-	kinds: InfluenceKind[];
-	conditions: InfluenceCondition[];
-};
-
-export type ExplainedTable = {
-	table: string;
-	explanations: Explanation[];
 };
 
 export const traceDirections: readonly TraceDirection[] = ['upstream', 'downstream'];
@@ -153,31 +138,6 @@ export function findOrigin(edges: readonly ColumnEdge[], column: ColumnRef): Col
 		expressions: transform === 'copy' ? [] : expressions,
 		isDefault: via === 'default',
 	};
-}
-
-export function listExplanations(trace: ColumnTrace): ExplainedTable[] {
-	const byTable: Map<string, Map<string, Explanation>> = new Map();
-
-	const add = (table: string, explanations: readonly Explanation[]): void => {
-		const known: Map<string, Explanation> = byTable.get(table) ?? new Map<string, Explanation>();
-
-		explanations.forEach((explanation) => known.set(JSON.stringify(explanation), explanation));
-
-		if (known.size > 0) {
-			byTable.set(table, known);
-		}
-	};
-
-	traceDirections
-		.flatMap((direction) => trace[direction].edges)
-		.filter(({ transform }) => transform !== 'copy')
-		.forEach(({ target: { table }, explanations }) => add(table, explanations));
-
-	traceDirections
-		.flatMap((direction) => trace[direction].influences)
-		.forEach(({ target, conditions }) => conditions.forEach(({ explanations }) => add(target, explanations)));
-
-	return [...byTable].map(([table, known]) => ({ table, explanations: [...known.values()] }));
 }
 
 export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean): CanvasTrace {
@@ -279,51 +239,8 @@ export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceS
 	return steps;
 }
 
-export function summarizeInfluences(influences: readonly TableInfluence[]): InfluenceSummary[] {
-	const summaries: Map<string, InfluenceSummary> = new Map();
-
-	influences.forEach(({ source, target, kind, conditions }) => {
-		const key: string = JSON.stringify([source.table, source.column, target]);
-		const known: InfluenceSummary = summaries.get(key) ?? { source, target, kinds: [], conditions: [] };
-
-		summaries.set(key, {
-			...known,
-			kinds: [...new Set([...known.kinds, kind])],
-			conditions: [
-				...new Map(
-					[...known.conditions, ...conditions].map((condition) => [
-						JSON.stringify([condition.clause, condition.expression]),
-						condition,
-					]),
-				).values(),
-			],
-		});
-	});
-
-	return [...summaries.values()];
-}
-
 export function describeInfluence(kinds: readonly InfluenceKind[]): string {
 	const verbs: string[] = kinds.map((kind) => influenceVerbs[kind]);
 
 	return verbs.length > 1 ? `${verbs.slice(0, -1).join(', ')} and ${verbs.at(-1)}` : verbs.join('');
-}
-
-export function describeGap({ kind, name }: Pick<TableGap, 'kind' | 'name'>): string {
-	switch (kind) {
-		case 'missing-table':
-			return `reads ${name}, which is not loaded`;
-		case 'unknown-columns':
-			return `reads all columns of ${name}, which are not known`;
-		case 'external-source':
-			return `reads ${name}, which is outside of the loaded schema`;
-		case 'unresolved-name':
-			return `uses ${name}, which is not a known column`;
-		case 'unmatched-column':
-			return `has the column ${name}, which was not found in its query`;
-		case 'unsupported':
-			return `depends on ${name}, which ch-flow cannot follow`;
-		case 'unreadable':
-			return `has a part that could not be read: ${name}`;
-	}
 }

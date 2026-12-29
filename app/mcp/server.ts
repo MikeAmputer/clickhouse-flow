@@ -26,10 +26,28 @@ import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type LineageEdgeType, type Walk } from './lineage';
 import { findCycles } from '@/app/utils/cycles';
+import { resolveColumnLineage, type TableGap } from '@/app/schema/columnEdges';
+import type { ColumnRef } from '@/app/schema/columnLineage';
+import {
+	composeColumnFlow,
+	traceColumn,
+	type ColumnPath,
+	type ColumnTrace,
+	type TraceDirection,
+} from '@/app/schema/columnTrace';
+import {
+	describeColumnPath,
+	findColumnUses,
+	type ColumnSide,
+	type ColumnSidePage,
+	type ColumnUse,
+	type Page,
+} from './columnLineage';
 import { describeRefreshError, describeStats, type RefreshError } from './stats';
 
 type Schema = {
 	databases: string[];
+	model: SchemaModel;
 	entries: Map<string, TableEntry>;
 	edges: Edge[];
 	unresolved: UnresolvedReference[];
@@ -66,9 +84,14 @@ type LineageSide = {
 	partlyRead?: string[];
 };
 
-type Page = {
-	limit: number;
-	offset: number;
+type TracedColumn = {
+	name: string;
+	note?: string;
+};
+
+type ColumnLineageSide = ColumnSide & {
+	tables: Omit<LineageTable, 'depth'>[];
+	unresolvedReferences?: DescribedReference[];
 };
 
 type UsageLine = {
@@ -81,10 +104,17 @@ type Creation = {
 	createdBy?: string;
 };
 
-type UsageMatch = Creation & {
-	table: string;
-	engine: string;
-	lines: UsageLine[];
+type UsageMatch = Creation &
+	ColumnUse & {
+		table: string;
+		engine: string;
+		uncertain?: boolean;
+		lines: UsageLine[];
+	};
+
+type OtherMentions = {
+	total: number;
+	tables: string[];
 };
 
 type UsageSearch = {
@@ -92,6 +122,9 @@ type UsageSearch = {
 	searchedFor?: string;
 	note?: string;
 	matches: TableEntry[];
+	uses?: ReadonlyMap<string, ColumnUse>;
+	uncertain?: ReadonlySet<string>;
+	otherMentions?: string[];
 };
 
 type ListedRefresh = {
@@ -151,7 +184,7 @@ type RankedMatch = {
 class ToolError extends Error {}
 
 const instructions = `ch-flow exposes the schema, data lineage and table stats of ClickHouse databases: tables, views, materialized views and dictionaries, and how data flows between them. It is read-only and never returns table rows.
-Start with list_databases to get the connection names. Use list_tables to see what a database contains, search to find a table by its name, its columns or their Enum values, get_table for its definition, and get_lineage to trace where its data comes from or what depends on it. Before renaming or dropping a column or table, use find_usages: search only matches names and Enum values and does not look inside definitions. Use get_table_stats for size and freshness, and compare to see how the schemas of two connections differ.
+Start with list_databases to get the connection names. Use list_tables to see what a database contains, search to find a table by its name, its columns or their Enum values, get_table for its definition, and get_lineage to trace where its data comes from or what depends on it, for a whole table or for one column. Before renaming or dropping a column or table, use find_usages: search only matches names and Enum values and does not look inside definitions. For a column, write it with its table, as in "orders.amount", and then use get_lineage with this column to see what is affected further away. Use get_table_stats for size and freshness, and compare to see how the schemas of two connections differ.
 For questions about a whole database, such as the biggest tables, failing refreshes or broken references, use list_tables with sortBy, stats or brokenReferences instead of reading tables one by one.
 ClickHouse creates some tables itself, to keep the rows of a materialized view or of a TimeSeries table. createdBy names that object. Read from it and not from the created table.
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
@@ -162,6 +195,9 @@ const edgeTypes =
 const unresolvedReferences =
 	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing.';
 
+const columnLineage =
+	'With "column", one column is traced instead: edges then lead from column to column. transform is "copy" (the value as it is), "derive" (computed from it) or "aggregate" (computed from many rows). expressions is how the column "to" is computed, one per SELECT of a UNION. via is "query", "write" (passed on by name to or from another table), "computed" (a MATERIALIZED or ALIAS column) or "default" (only when an insert leaves the column out). Columns that filter, join, multiply (ARRAY JOIN), group or sort rows give no value, so they are not in edges: rowsAffectedBy lists those that decide which rows the traced column is made from, affectsRowsOf the objects whose rows are chosen by the traced column or by one made from it. Changing a column can break those too. namesInExpressions explains aliases used in expressions and conditions. mayBeIncomplete lists what could not be followed: say so when you present the result. unresolvedReferences and the paging work as without a column, but totalColumns is counted.';
+
 const connection = z.string().describe('Connection name, as returned by list_databases');
 const table = z.string().describe('Table, view or dictionary, as "database.name" or just "name" if unambiguous');
 
@@ -170,12 +206,10 @@ const annotations = { readOnlyHint: true, openWorldHint: false };
 const plainNameRegex = /^[\p{L}\p{N}_.]+$/u;
 const fieldNumberRegex = /^\d+$/;
 
-const enginesWithoutStorage: Set<string> = new Set([
-	'View',
-	'LiveView',
-	'WindowView',
-	'MaterializedView',
-	'Dictionary',
+const missingTableKinds: ReadonlySet<TableGap['kind']> = new Set([
+	'missing-table',
+	'missing-target',
+	'missing-local-table',
 ]);
 
 async function withConnection<T>(
@@ -222,6 +256,7 @@ function toSchema({ databases, tables, columns }: SchemaSide): Schema {
 
 	return {
 		databases,
+		model,
 		entries: new Map(model.getTables((entry): [string, TableEntry] => [entry.fullName, entry])),
 		edges: getEdges(model),
 		unresolved: model.getUnresolvedReferences(),
@@ -296,7 +331,7 @@ function resolveTable(schema: Schema, name: string): TableEntry {
 }
 
 function caveat(schema: Schema): string {
-	return `Inferred from the CREATE statements of objects in ${schema.databases.join(', ')}. It can miss dependencies, and does not see other databases, application queries, dashboards or external jobs. No result is not proof that nothing depends on a table.`;
+	return `Inferred from the CREATE statements of objects in ${schema.databases.join(', ')}. It can miss dependencies, and does not see other databases, application queries, dashboards or external jobs. No result is not proof that nothing depends on a table or a column.`;
 }
 
 function findUnresolved(
@@ -327,19 +362,6 @@ function findPartlyRead(schema: Schema, names: string[]): string[] {
 	});
 }
 
-function describeKind(entry: TableEntry): string {
-	switch (entry.table.engine) {
-		case 'View':
-		case 'LiveView':
-		case 'WindowView':
-			return 'view';
-		case 'Dictionary':
-			return 'dictionary';
-		default:
-			return entry.kind;
-	}
-}
-
 function describeCreation(entry: TableEntry | undefined): Creation {
 	return entry?.createdBy ? { createdBy: entry.createdBy } : {};
 }
@@ -350,7 +372,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 
 	return {
 		table: fullName,
-		kind: describeKind(entry),
+		kind: entry.kind,
 		engine: info.engineFull || info.engine,
 		...describeCreation(entry),
 		...(entry.kind === 'refreshable-materialized-view' && { refresh: entry.refresh }),
@@ -415,6 +437,119 @@ function describeWalk(
 	};
 }
 
+function findColumn({ fullName, columns }: TableEntry, name: string): TracedColumn {
+	const names: string[] = columns.map((column) => column.name);
+	const unquoted: string = withoutBackticks(name);
+	const wanted: string = unquoted.toLowerCase();
+	const exact: string | undefined =
+		names.find((candidate) => [name, unquoted].includes(candidate)) ??
+		names.find((candidate) => candidate.toLowerCase() === wanted);
+
+	if (exact !== undefined) {
+		return { name: exact };
+	}
+
+	const whole: string | undefined = names.find((candidate) => wanted.startsWith(`${candidate.toLowerCase()}.`));
+
+	if (whole !== undefined) {
+		return {
+			name: whole,
+			note: `Traced the whole column "${whole}", because lineage does not follow a field of a column on its own. The expressions show which fields are used.`,
+		};
+	}
+
+	const parts: string[] = names.filter((candidate) => candidate.toLowerCase().startsWith(`${wanted}.`));
+
+	throw new ToolError(
+		parts.length > 0
+			? `"${name}" is stored in ${fullName} as several columns. Use one of: ${parts.join(', ')}`
+			: `"${name}" is not a column of ${fullName}. Use get_table to see its columns.`,
+	);
+}
+
+function describeColumnSide(
+	schema: Schema,
+	path: ColumnPath,
+	start: ColumnRef,
+	direction: TraceDirection,
+	page: Page,
+): ColumnLineageSide {
+	const traced: string[] = [
+		...new Set([start.table, ...path.edges.flatMap(({ source, target }) => [source.table, target.table])]),
+	];
+	const unresolved: DescribedReference[] = findUnresolved(
+		schema,
+		traced,
+		direction === 'upstream' ? 'reads' : 'writes',
+	).filter(({ type }) => type !== 'refresh');
+	const isListed = (table: string, name: string): boolean =>
+		unresolved.some((reference) => reference.referencedBy === table && reference.name === name);
+	const gaps: ColumnPath['gaps'] = path.gaps.filter(
+		({ kind, table: name, name: missing }) => !missingTableKinds.has(kind) || !isListed(name, missing),
+	);
+	const { side, tables }: ColumnSidePage = describeColumnPath({ ...path, gaps }, start, direction, page);
+	const { totalColumns, nextOffset, ...rest }: ColumnSide = side;
+
+	return {
+		totalColumns,
+		...(nextOffset !== undefined && { nextOffset }),
+		tables: tables.map((name) => ({
+			table: name,
+			engine: schema.entries.get(name)?.table.engine ?? '',
+			...describeCreation(schema.entries.get(name)),
+		})),
+		...rest,
+		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
+	};
+}
+
+function describeColumnLineage(
+	schema: Schema,
+	entry: TableEntry,
+	columnName: string,
+	directions: TraceDirection[],
+	depth: number | undefined,
+	page: Page,
+): object {
+	const { name, note }: TracedColumn = findColumn(entry, columnName);
+	const start: ColumnRef = { table: entry.fullName, column: name };
+	const trace: ColumnTrace = traceColumn(composeColumnFlow(schema.model), start, depth);
+
+	return {
+		...start,
+		...(note !== undefined && { note }),
+		...Object.fromEntries(
+			directions.map((direction) => [direction, describeColumnSide(schema, trace[direction], start, direction, page)]),
+		),
+		lineageCaveat: caveat(schema),
+	};
+}
+
+function describeTableLineage(
+	schema: Schema,
+	{ fullName }: TableEntry,
+	directions: TraceDirection[],
+	depth: number | undefined,
+	page: Page,
+): object {
+	return {
+		table: fullName,
+		...Object.fromEntries(
+			directions.map((direction) => [
+				direction,
+				describeWalk(
+					schema,
+					fullName,
+					walk(schema.edges, fullName, direction, depth),
+					direction === 'upstream' ? 'reads' : 'writes',
+					page,
+				),
+			]),
+		),
+		lineageCaveat: caveat(schema),
+	};
+}
+
 function composeUsageRegex(name: string): RegExp {
 	const escaped: string = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll("'", "\\\\?'");
 
@@ -463,11 +598,13 @@ function findUsages(schema: Schema, name: string): TableEntry[] {
 		.sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
-function describeUsage(entry: TableEntry, name: string): UsageMatch {
+function describeUsage(entry: TableEntry, { name, uses, uncertain }: UsageSearch): UsageMatch {
 	return {
 		table: entry.fullName,
 		engine: entry.table.engine,
 		...describeCreation(entry),
+		...uses?.get(entry.fullName),
+		...(uncertain?.has(entry.fullName) && { uncertain: true }),
 		lines: describeUsageLines(entry, composeUsageRegex(name)),
 	};
 }
@@ -496,6 +633,59 @@ function isEnumValue(entry: TableEntry, name: string): boolean {
 		.some((field) => parseEnumType(field.type)?.values.some((value) => [name, `'${name}'`].includes(value.name)));
 }
 
+function findQualifiedColumns(schema: Schema, name: string): ColumnRef[] {
+	const wanted: string = name.toLowerCase();
+
+	return [...schema.entries.values()].flatMap(({ fullName, table: { name: tableName }, columns }) =>
+		columns
+			.filter((column) =>
+				[tableName, fullName].some((qualifier) => `${qualifier}.${column.name}`.toLowerCase() === wanted),
+			)
+			.map((column): ColumnRef => ({ table: fullName, column: column.name })),
+	);
+}
+
+function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string): UsageSearch {
+	const owners: ReadonlySet<string> = new Set(columns.map((column) => column.table));
+	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(resolveColumnLineage(schema.model), columns);
+	const mentions: TableEntry[] = findUsages(schema, name);
+	const written: ReadonlySet<string> = new Set(
+		[...schema.entries.values()]
+			.filter((entry) => owners.has(entry.fullName) && entry.kind === 'table')
+			.map((entry) => entry.fullName),
+	);
+	const linked: ReadonlySet<string> = new Set(
+		schema.model
+			.getDataFlow()
+			.flatMap(({ source, target }) => [
+				...(owners.has(source) ? [target] : []),
+				...(written.has(target) ? [source] : []),
+			]),
+	);
+	const isCertain = ({ fullName }: TableEntry): boolean => owners.has(fullName) || uses.has(fullName);
+	const isLinked = ({ fullName, definition }: TableEntry): boolean =>
+		linked.has(fullName) || listUnreadable(definition).length > 0;
+	const uncertain: TableEntry[] = mentions.filter((entry) => !isCertain(entry) && isLinked(entry));
+	const others: TableEntry[] = mentions.filter((entry) => !isCertain(entry) && !isLinked(entry));
+
+	return {
+		name,
+		searchedFor: name,
+		note: `Followed the column ${columns.map((column) => `${column.table}.${column.column}`).join(', ')} itself, one step in each direction. For everything further away, use get_lineage with this column. The lines are those that contain "${name}": an object that reads the column with SELECT * can have none.`,
+		matches: [
+			...[...schema.entries.values()].filter(isCertain).sort((a, b) => a.fullName.localeCompare(b.fullName)),
+			...uncertain,
+		],
+		uses,
+		uncertain: new Set(uncertain.map((entry) => entry.fullName)),
+		otherMentions: others.map((entry) => entry.fullName),
+	};
+}
+
+function describeOtherMentions(names: string[], limit: number): OtherMentions {
+	return { total: names.length, tables: names.slice(0, limit) };
+}
+
 function searchUsages(schema: Schema, identifier: string): UsageSearch {
 	const name: string = withoutBackticks(identifier);
 	const dot: number = name.lastIndexOf('.');
@@ -504,7 +694,6 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 		return { name, matches: findUsages(schema, name) };
 	}
 
-	const qualifier: string = name.slice(0, dot);
 	const last: string = name.slice(dot + 1);
 	const searchFor = (text: string, note: string): UsageSearch => {
 		const asWritten: Set<string> = new Set(findUsages(schema, name).map((entry) => entry.fullName));
@@ -526,16 +715,10 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 		);
 	}
 
-	const isColumn: boolean = [...schema.entries.values()].some(
-		(entry) =>
-			(entry.fullName === qualifier || entry.table.name === qualifier) &&
-			entry.columns.some((column) => column.name.toLowerCase() === last.toLowerCase()),
-	);
+	const columns: ColumnRef[] = findQualifiedColumns(schema, name);
 
-	if (isColumn) {
-		return searchLast(
-			`Searched for "${last}", because definitions refer to a column by its name alone or through an alias. Matches can include same-named columns of other tables.`,
-		);
+	if (columns.length > 0) {
+		return searchColumnUsages(schema, columns, last);
 	}
 
 	const field: NestedField | undefined = [...schema.entries.values()].flatMap(
@@ -655,7 +838,7 @@ function findStoringTable(
 	entry: TableEntry | undefined,
 	seen: Set<string> = new Set(),
 ): TableEntry | null {
-	if (!entry || seen.has(entry.fullName) || enginesWithoutStorage.has(entry.table.engine)) {
+	if (!entry || seen.has(entry.fullName) || entry.kind !== 'table') {
 		return null;
 	}
 
@@ -978,7 +1161,7 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. An object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. otherMentions names objects that contain the name, but do not read from or write to the table. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
 				identifier: z.string().trim().min(1).describe('Column, table or other name, or an Enum value, to look for'),
@@ -989,12 +1172,15 @@ export function createChFlowMcpServer(): McpServer {
 		(args) =>
 			respond(async () => {
 				const schema: Schema = await loadSchema(args.connection);
-				const { name, matches, ...search }: UsageSearch = searchUsages(schema, args.identifier);
+				const search: UsageSearch = searchUsages(schema, args.identifier);
+				const { searchedFor, note, matches, otherMentions = [] }: UsageSearch = search;
 
 				return {
-					...search,
+					...(searchedFor !== undefined && { searchedFor }),
+					...(note !== undefined && { note }),
 					total: matches.length,
-					matches: matches.slice(0, args.limit).map((entry) => describeUsage(entry, name)),
+					matches: matches.slice(0, args.limit).map((entry) => describeUsage(entry, search)),
+					...(otherMentions.length > 0 && { otherMentions: describeOtherMentions(otherMentions, args.limit) }),
 				};
 			}),
 	);
@@ -1017,10 +1203,16 @@ export function createChFlowMcpServer(): McpServer {
 	server.registerTool(
 		'get_lineage',
 		{
-			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). Lineage is per table, not per column: read the definitions of the returned views to see which columns they use. A large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. cyclic is true when a traced table, the start table included, is on a cycle: tables that feed each other, such as a Distributed table and a view that reads it, or a dictionary and the view that fills its source table. cycles then lists each such group in full, even the members the depth limit or paging left out. A table on a cycle is both upstream and downstream of itself: the start table is not repeated in tables, but the edges that lead back to it are listed. ${edgeTypes} ${unresolvedReferences}`,
+			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). ${columnLineage} Without a column: a large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. cyclic is true when a traced table, the start table included, is on a cycle: tables that feed each other, such as a Distributed table and a view that reads it, or a dictionary and the view that fills its source table. cycles then lists each such group in full, even the members the depth limit or paging left out. A table on a cycle is both upstream and downstream of itself: the start table is not repeated in tables, but the edges that lead back to it are listed. ${edgeTypes} ${unresolvedReferences}`,
 			inputSchema: z.object({
 				connection,
 				table,
+				column: z
+					.string()
+					.trim()
+					.min(1)
+					.optional()
+					.describe('Trace only this column of the table. Without it, whole tables are traced.'),
 				direction: z.enum(['upstream', 'downstream', 'both']).default('both'),
 				depth: z.number().int().min(1).optional().describe('Maximum number of hops. Unlimited when omitted.'),
 				limit: z
@@ -1029,7 +1221,9 @@ export function createChFlowMcpServer(): McpServer {
 					.min(1)
 					.max(1000)
 					.default(100)
-					.describe('Maximum number of tables returned per direction, closest first, with the edges that lead to them'),
+					.describe(
+						'Maximum number of tables, or of columns with "column", returned per direction, closest first, with the edges that lead to them',
+					),
 				offset: z.number().int().min(0).default(0).describe('The nextOffset of a previous response, for the rest'),
 			}),
 			annotations,
@@ -1037,31 +1231,13 @@ export function createChFlowMcpServer(): McpServer {
 		(args) =>
 			respond(async () => {
 				const schema: Schema = await loadSchema(args.connection);
-				const { fullName } = resolveTable(schema, args.table);
+				const entry: TableEntry = resolveTable(schema, args.table);
 				const page: Page = { limit: args.limit, offset: args.offset };
+				const directions: TraceDirection[] = args.direction === 'both' ? ['upstream', 'downstream'] : [args.direction];
 
-				return {
-					table: fullName,
-					...(args.direction !== 'downstream' && {
-						upstream: describeWalk(
-							schema,
-							fullName,
-							walk(schema.edges, fullName, 'upstream', args.depth),
-							'reads',
-							page,
-						),
-					}),
-					...(args.direction !== 'upstream' && {
-						downstream: describeWalk(
-							schema,
-							fullName,
-							walk(schema.edges, fullName, 'downstream', args.depth),
-							'writes',
-							page,
-						),
-					}),
-					lineageCaveat: caveat(schema),
-				};
+				return args.column === undefined
+					? describeTableLineage(schema, entry, directions, args.depth, page)
+					: describeColumnLineage(schema, entry, args.column, directions, args.depth, page);
 			}),
 	);
 

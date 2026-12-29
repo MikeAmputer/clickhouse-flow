@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useRef, useState, type CSSProperties } f
 import { Alert, Button, CircularProgress, Dialog } from '@mui/material';
 import type { ColumnRef } from '../../schema/columnLineage';
 import { insertSandboxRows, type SandboxFailure } from '../../sandbox/actions';
-import { findSandboxObject, findViewTarget, type SandboxRole, type SandboxSelection } from '../../sandbox/selection';
+import {
+	findSandboxObject,
+	findViewTarget,
+	isUnsupportedView,
+	type SandboxRole,
+	type SandboxSelection,
+} from '../../sandbox/selection';
 import { maxRequestBytes } from '../../sandbox/transfer';
 import type { SandboxObject } from '../../sandbox/session';
 import type { ActiveSandbox } from '../../sandbox/useSandbox';
@@ -421,7 +427,7 @@ function describeLeftOut(selection: SandboxSelection, name: string, engine: stri
 		return `${name} is not copied to the sandbox. Reads and writes go to ${target}, which is not copied either.`;
 	}
 
-	if (engine === 'LiveView' || engine === 'WindowView') {
+	if (isUnsupportedView(engine)) {
 		return `${name} is not copied to the sandbox, because the sandbox does not support ${engine} tables.`;
 	}
 

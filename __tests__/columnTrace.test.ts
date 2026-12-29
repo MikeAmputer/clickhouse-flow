@@ -1,15 +1,14 @@
 import type { ColumnEdge, ExplainedText, InfluenceCondition, TableGap, TableInfluence } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
+import { listExplanations, summarizeInfluences } from '@/app/schema/columnSummary';
 import { traceColumn, type ColumnFlow, type ColumnTrace } from '@/app/schema/columnTrace';
 import {
 	composeCanvasTrace,
 	describeInfluence,
 	describeOrigin,
 	findOrigin,
-	listExplanations,
 	listSteps,
 	splitCondition,
-	summarizeInfluences,
 	type CanvasTrace,
 	type ColumnOrigin,
 } from '@/app/components/columnLineage/traceView';
@@ -102,6 +101,28 @@ describe('traceColumn', () => {
 		expect(trace.downstream.edges).toEqual([]);
 	});
 
+	test('stops at the depth limit and says so', () => {
+		const flow: ColumnFlow = composeFlow([link('a.id', 'b.id'), link('b.id', 'c.id'), link('c.id', 'a.id')], {
+			influences: [influence('b.id', 'x'), influence('c.id', 'y')],
+			gaps: [{ table: 'z', kind: 'unsupported', name: 'untuple(id)' }],
+			tables: [['c', 'z']],
+		});
+		const trace = (depth: number): [string[], string[], number, boolean] => {
+			const { edges, influences, gaps, isTruncated } = traceColumn(flow, toRef('a.id'), depth).downstream;
+
+			return [
+				edges.map(({ target }) => toText(target)),
+				influences.map(({ target }) => target),
+				gaps.length,
+				isTruncated,
+			];
+		};
+
+		expect(trace(1)).toEqual([['b.id'], ['x'], 0, true]);
+		expect(trace(2)).toEqual([['b.id', 'c.id'], ['x', 'y'], 1, false]);
+		expect(trace(3)).toEqual([['b.id', 'c.id', 'a.id'], ['x', 'y'], 1, false]);
+	});
+
 	test('ends in a cycle', () => {
 		const edges = [link('a.id', 'b.id'), link('b.id', 'a.id'), link('a.id', 'a.id')];
 		const trace = traceColumn(composeFlow(edges), toRef('a.id'));
@@ -153,6 +174,29 @@ describe('traceColumn', () => {
 		});
 
 		expect(traceColumn(flow, toRef('totals.total')).downstream.gaps).toEqual([gaps[0]]);
+	});
+});
+
+describe('tables that are not loaded', () => {
+	const trace = (gap: TableGap, start: string): Record<'upstream' | 'downstream', TableGap[]> => {
+		const { upstream, downstream } = traceColumn(composeFlow(sales, { gaps: [gap] }), toRef(start));
+
+		return { upstream: upstream.gaps, downstream: downstream.gaps };
+	};
+
+	test('a missing target counts downstream, for the table that writes to it', () => {
+		const gap: TableGap = { table: 'totals_mv', kind: 'missing-target', name: 'lost' };
+
+		expect(trace(gap, 'orders.amount')).toEqual({ upstream: [], downstream: [gap] });
+		expect(trace(gap, 'totals_mv.total')).toEqual({ upstream: [], downstream: [gap] });
+		expect(trace(gap, 'totals.total')).toEqual({ upstream: [], downstream: [] });
+	});
+
+	test('a missing local table counts upstream', () => {
+		const gap: TableGap = { table: 'orders', kind: 'missing-local-table', name: 'lost' };
+
+		expect(trace(gap, 'totals.total')).toEqual({ upstream: [gap], downstream: [] });
+		expect(trace(gap, 'orders.amount')).toEqual({ upstream: [gap], downstream: [] });
 	});
 });
 
@@ -398,7 +442,9 @@ test('names in expressions are listed once per view', () => {
 		},
 	];
 
-	expect(listExplanations(traceColumn(composeFlow(edges, { influences }), toRef('orders.items')))).toEqual([
+	const { upstream, downstream }: ColumnTrace = traceColumn(composeFlow(edges, { influences }), toRef('orders.items'));
+
+	expect(listExplanations([upstream, downstream])).toEqual([
 		{ table: 'items_mv', explanations: [item, total] },
 		{ table: 'report', explanations: [item, total] },
 	]);

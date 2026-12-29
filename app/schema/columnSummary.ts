@@ -1,0 +1,93 @@
+/**
+ * Prepares a trace for people and agents. The panel of the canvas and MCP use it.
+ *
+ *   InfluenceSummary   one column and one table that it influences, with all kinds and conditions
+ *   ExplainedTable     what the names in the expressions of one view stand for, each only once
+ */
+import type { Explanation, InfluenceCondition, TableGap, TableInfluence } from './columnEdges';
+import type { ColumnRef, InfluenceKind } from './columnLineage';
+import type { ColumnPath } from './columnTrace';
+
+export type InfluenceSummary = {
+	source: ColumnRef;
+	target: string;
+	kinds: InfluenceKind[];
+	conditions: InfluenceCondition[];
+};
+
+export type ExplainedTable = {
+	table: string;
+	explanations: Explanation[];
+};
+
+export function summarizeInfluences(influences: readonly TableInfluence[]): InfluenceSummary[] {
+	const summaries: Map<string, InfluenceSummary> = new Map();
+
+	influences.forEach(({ source, target, kind, conditions }) => {
+		const key: string = JSON.stringify([source.table, source.column, target]);
+		const known: InfluenceSummary = summaries.get(key) ?? { source, target, kinds: [], conditions: [] };
+
+		summaries.set(key, {
+			...known,
+			kinds: [...new Set([...known.kinds, kind])],
+			conditions: [
+				...new Map(
+					[...known.conditions, ...conditions].map((condition) => [
+						JSON.stringify([condition.clause, condition.expression]),
+						condition,
+					]),
+				).values(),
+			],
+		});
+	});
+
+	return [...summaries.values()];
+}
+
+export function listExplanations(paths: readonly Pick<ColumnPath, 'edges' | 'influences'>[]): ExplainedTable[] {
+	const byTable: Map<string, Map<string, Explanation>> = new Map();
+
+	const add = (table: string, explanations: readonly Explanation[]): void => {
+		const known: Map<string, Explanation> = byTable.get(table) ?? new Map<string, Explanation>();
+
+		explanations.forEach((explanation) => known.set(JSON.stringify(explanation), explanation));
+
+		if (known.size > 0) {
+			byTable.set(table, known);
+		}
+	};
+
+	paths
+		.flatMap(({ edges }) => edges)
+		.filter(({ transform }) => transform !== 'copy')
+		.forEach(({ target: { table }, explanations }) => add(table, explanations));
+
+	paths
+		.flatMap((path) => path.influences)
+		.forEach(({ target, conditions }) => conditions.forEach(({ explanations }) => add(target, explanations)));
+
+	return [...byTable].map(([table, known]) => ({ table, explanations: [...known.values()] }));
+}
+
+export function describeGap({ kind, name }: Pick<TableGap, 'kind' | 'name'>): string {
+	switch (kind) {
+		case 'missing-table':
+			return `reads ${name}, which is not loaded`;
+		case 'missing-target':
+			return `writes to ${name}, which is not loaded`;
+		case 'missing-local-table':
+			return `reads ${name}, which is not loaded and may be on another server`;
+		case 'unknown-columns':
+			return `reads all columns of ${name}, which are not known`;
+		case 'external-source':
+			return `reads ${name}, which is outside of the loaded schema`;
+		case 'unresolved-name':
+			return `uses ${name}, which is not a known column`;
+		case 'unmatched-column':
+			return `has the column ${name}, which was not found in its query`;
+		case 'unsupported':
+			return `depends on ${name}, which ch-flow cannot follow`;
+		case 'unreadable':
+			return `has a part that could not be read: ${name}`;
+	}
+}

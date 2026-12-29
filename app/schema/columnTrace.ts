@@ -10,11 +10,20 @@
  *   for `status` of `orders`    downstream, because the view uses it
  *
  * Gaps of a path say why it may be incomplete. Downstream, a gap counts only if it may hide a use of the column. This
- * may also be in a table that is not on the path, but reads from one that is.
+ * may also be in a table that is not on the path, but reads from one that is. A target that is not loaded counts only
+ * downstream, for the table that writes to it.
+ *
+ * `isTruncated` is true if there are more columns behind the depth limit.
  */
-import type { ColumnEdge, ColumnLineage, TableGap, TableInfluence } from './columnEdges';
+import {
+	resolveColumnLineage,
+	type ColumnEdge,
+	type ColumnLineage,
+	type TableGap,
+	type TableInfluence,
+} from './columnEdges';
 import type { ColumnRef } from './columnLineage';
-import type { TableEdge } from './SchemaModel';
+import type { SchemaModel, TableEdge } from './SchemaModel';
 
 export type ColumnFlow = {
 	lineage: ColumnLineage;
@@ -27,6 +36,7 @@ export type ColumnPath = {
 	edges: ColumnEdge[];
 	influences: TableInfluence[];
 	gaps: TableGap[];
+	isTruncated: boolean;
 };
 
 export type ColumnTrace = Record<TraceDirection, ColumnPath> & {
@@ -39,10 +49,12 @@ type Walk = {
 	edges: ColumnEdge[];
 	columns: ReadonlySet<string>;
 	tables: ReadonlySet<string>;
+	isTruncated: boolean;
 };
 
 const gapsOfOtherSources: ReadonlySet<TableGap['kind']> = new Set([
 	'missing-table',
+	'missing-local-table',
 	'unknown-columns',
 	'external-source',
 ]);
@@ -53,9 +65,13 @@ export const farEnds: Record<TraceDirection, EdgeEnd> = { upstream: 'source', do
 
 export const keyOfColumn = ({ table, column }: ColumnRef): string => JSON.stringify([table, column]);
 
-export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRef): ColumnTrace {
-	const up: Walk = walk(lineage.edges, start, 'upstream');
-	const down: Walk = walk(lineage.edges, start, 'downstream');
+export function composeColumnFlow(model: SchemaModel): ColumnFlow {
+	return { lineage: resolveColumnLineage(model), tableEdges: model.getDataFlow() };
+}
+
+export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRef, maxDepth = Infinity): ColumnTrace {
+	const up: Walk = walk(lineage.edges, start, 'upstream', maxDepth);
+	const down: Walk = walk(lineage.edges, start, 'downstream', maxDepth);
 	const readers: ReadonlySet<string> = new Set(
 		tableEdges.filter(({ source }) => down.tables.has(source)).map(({ target }) => target),
 	);
@@ -67,18 +83,24 @@ export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRe
 			influences: lineage.influences.filter(({ target }) => up.tables.has(target)),
 			gaps: lineage.gaps.filter(
 				({ table, kind, name }) =>
-					up.tables.has(table) && (kind !== 'unmatched-column' || up.columns.has(keyOfColumn({ table, column: name }))),
+					up.tables.has(table) &&
+					kind !== 'missing-target' &&
+					(kind !== 'unmatched-column' || up.columns.has(keyOfColumn({ table, column: name }))),
 			),
+			isTruncated: up.isTruncated,
 		},
 		downstream: {
 			edges: down.edges,
 			influences: lineage.influences.filter(({ source }) => down.columns.has(keyOfColumn(source))),
-			gaps: lineage.gaps.filter(({ table, kind }) => readers.has(table) && !gapsOfOtherSources.has(kind)),
+			gaps: lineage.gaps.filter(({ table, kind }) =>
+				kind === 'missing-target' ? down.tables.has(table) : readers.has(table) && !gapsOfOtherSources.has(kind),
+			),
+			isTruncated: down.isTruncated,
 		},
 	};
 }
 
-function walk(edges: readonly ColumnEdge[], start: ColumnRef, direction: TraceDirection): Walk {
+function walk(edges: readonly ColumnEdge[], start: ColumnRef, direction: TraceDirection, maxDepth: number): Walk {
 	const near: EdgeEnd = nearEnds[direction];
 	const far: EdgeEnd = farEnds[direction];
 	const byNear: Map<string, ColumnEdge[]> = new Map();
@@ -95,23 +117,29 @@ function walk(edges: readonly ColumnEdge[], start: ColumnRef, direction: TraceDi
 	});
 
 	const found: ColumnEdge[] = [];
-	const columns: Set<string> = new Set([keyOfColumn(start)]);
 	const tables: Set<string> = new Set([start.table]);
-	const queue: string[] = [keyOfColumn(start)];
+	const depths: Map<string, number> = new Map([[keyOfColumn(start), 0]]);
+	let isTruncated = false;
 
-	for (const key of queue) {
-		(byNear.get(key) ?? []).forEach((edge) => {
-			const next: string = keyOfColumn(edge[far]);
+	for (const [key, depth] of depths) {
+		const next: ColumnEdge[] = byNear.get(key) ?? [];
+
+		if (depth >= maxDepth) {
+			isTruncated ||= next.some((edge) => !depths.has(keyOfColumn(edge[far])));
+			continue;
+		}
+
+		next.forEach((edge) => {
+			const farKey: string = keyOfColumn(edge[far]);
 
 			found.push(edge);
 			tables.add(edge[far].table);
 
-			if (!columns.has(next)) {
-				columns.add(next);
-				queue.push(next);
+			if (!depths.has(farKey)) {
+				depths.set(farKey, depth + 1);
 			}
 		});
 	}
 
-	return { edges: found, columns, tables };
+	return { edges: found, columns: new Set(depths.keys()), tables, isTruncated };
 }

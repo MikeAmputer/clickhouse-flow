@@ -16,6 +16,7 @@ export type SandboxSelection = {
 
 const storingEngineRegex = /MergeTree$|^(?:Memory|Log|TinyLog|StripeLog|Null|Set|Join)$/;
 const queueEngineRegex = /^(?:Kafka|RabbitMQ|NATS|FileLog|\w*Queue)$/;
+const unsupportedViews: ReadonlySet<string> = new Set(['LiveView', 'WindowView']);
 const viewRoles: ReadonlySet<SandboxRole> = new Set(['view', 'materialized-view', 'refreshable-view']);
 
 export function selectSandboxObjects(model: SchemaModel): SandboxSelection {
@@ -26,7 +27,7 @@ export function selectSandboxObjects(model: SchemaModel): SandboxSelection {
 	const redirects: Map<string, string> = findRedirects(entries);
 	const remoteDictionaries: Set<string> = new Set(
 		Array.from(entries)
-			.filter(([, entry]) => isDictionary(entry) && entry.definition.loading?.isRemote)
+			.filter(([, entry]) => entry.kind === 'dictionary' && entry.definition.loading?.isRemote)
 			.map(([name]) => name),
 	);
 	const links: SandboxLink[] = tableLinks
@@ -100,6 +101,10 @@ export function isQueueEngine(engine: string): boolean {
 	return queueEngineRegex.test(engine);
 }
 
+export function isUnsupportedView(engine: string): boolean {
+	return unsupportedViews.has(engine);
+}
+
 export function isViewRole(role: SandboxRole | undefined): boolean {
 	return role !== undefined && viewRoles.has(role);
 }
@@ -150,11 +155,11 @@ function findRole(
 		return 'table';
 	}
 
-	if (!isInLineage || isUnsupportedView(entry)) {
+	if (!isInLineage || isUnsupportedView(entry.table.engine)) {
 		return null;
 	}
 
-	if (isDictionary(entry)) {
+	if (entry.kind === 'dictionary') {
 		return 'dictionary';
 	}
 
@@ -185,7 +190,7 @@ function passesRowsOn(
 		following.add(next);
 	}
 
-	return target !== undefined && !following.has(entry) && !isUnsupportedView(target);
+	return target !== undefined && !following.has(entry) && !isUnsupportedView(target.table.engine);
 }
 
 function hasOwnRows(engine: string): boolean {
@@ -196,21 +201,17 @@ function readsDictionary({ table, definition }: TableEntry, entries: ReadonlyMap
 	const dictionary: TableEntry | undefined =
 		table.engine === 'Dictionary' ? entries.get(definition.dictionarySource ?? '') : undefined;
 
-	return dictionary !== undefined && isDictionary(dictionary);
+	return dictionary?.kind === 'dictionary';
 }
 
 function findViewRole(entry: TableEntry): SandboxRole | null {
-	if (entry.kind !== 'table') {
-		return entry.kind === 'materialized-view' ? 'materialized-view' : 'refreshable-view';
+	switch (entry.kind) {
+		case 'view':
+		case 'materialized-view':
+			return entry.kind;
+		case 'refreshable-materialized-view':
+			return 'refreshable-view';
+		default:
+			return null;
 	}
-
-	return entry.table.engine === 'View' ? 'view' : null;
-}
-
-function isDictionary({ table }: TableEntry): boolean {
-	return table.engine === 'Dictionary' && !table.engineFull;
-}
-
-function isUnsupportedView({ table }: TableEntry): boolean {
-	return table.engine === 'LiveView' || table.engine === 'WindowView';
 }

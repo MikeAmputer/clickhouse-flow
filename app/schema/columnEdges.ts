@@ -4,7 +4,10 @@
  *   edges        a value of the source column gets into the target column
  *   influences   the source column filters, joins, multiplies, groups or sorts the rows of the target table.
  *                `conditions` say how: WHERE status = 'paid'
- *   gaps         what could not be followed, by table. See columnLineage/types.ts
+ *   gaps         what could not be followed, by table. See columnLineage/types.ts. Two kinds are only about tables:
+ *
+ *     missing-target        a table that is not loaded, and that a view, a Buffer or a Distributed table writes to
+ *     missing-local-table   the local table of a Distributed table is not loaded. It may be on another server
  *
  * `expressions` of an edge compute the target column. A UNION has one for each of its SELECTs, but the same one only
  * once.
@@ -31,6 +34,7 @@ import {
 	type Condition,
 	type ExplainedName,
 	type ExpressionLineage,
+	type GapKind,
 	type InfluenceClause,
 	type InfluenceKind,
 	type LineageGap,
@@ -86,8 +90,12 @@ export type TableInfluence = {
 	conditions: InfluenceCondition[];
 };
 
-export type TableGap = LineageGap & {
+export type TableGapKind = GapKind | 'missing-target' | 'missing-local-table';
+
+export type TableGap = {
 	table: string;
+	kind: TableGapKind;
+	name: string;
 };
 
 export type ColumnLineage = {
@@ -112,6 +120,7 @@ const computedKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS', 'EP
 const neverWrittenKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS']);
 
 export function resolveColumnLineage(model: SchemaModel): ColumnLineage {
+	const tableEdges: TableEdge[] = model.getDataFlow();
 	const entries: ReadonlyMap<string, TableEntry> = new Map(
 		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
 	);
@@ -129,7 +138,8 @@ export function resolveColumnLineage(model: SchemaModel): ColumnLineage {
 			resolveDictionaryTable(entry, tables),
 			{ edges: [], influences: [], gaps: findUnreadable(entry) },
 		]),
-		...model.getEdges().map((edge) => resolveWrite(edge, tables)),
+		...tableEdges.map((edge) => resolveWrite(edge, tables)),
+		{ edges: [], influences: [], gaps: findMissingTables(model, tableEdges, entries) },
 	];
 
 	return {
@@ -406,6 +416,31 @@ function isTarget({ definition, table }: TableEntry, name: string): boolean {
 	const target: CreateStatement['target'] | undefined = definition.statement?.target;
 
 	return target ? `${target.database?.text ?? table.database}.${target.table.text}` === name : false;
+}
+
+function findMissingTables(
+	model: SchemaModel,
+	tableEdges: readonly TableEdge[],
+	entries: ReadonlyMap<string, TableEntry>,
+): TableGap[] {
+	const written: ReadonlySet<string> = new Set(
+		tableEdges.filter(({ type }) => type === 'data').map(({ target }) => target),
+	);
+
+	return model.getUnresolvedReferences().flatMap(({ table, reference: name, direction, type }): TableGap[] => {
+		if (direction === 'writes') {
+			return [{ table, kind: 'missing-target', name }];
+		}
+
+		if (type === 'distributed') {
+			return [
+				{ table, kind: 'missing-local-table', name },
+				...(written.has(table) ? [{ table, kind: 'missing-target' as const, name }] : []),
+			];
+		}
+
+		return entries.get(table)?.definition.dictionarySource === name ? [{ table, kind: 'missing-table', name }] : [];
+	});
 }
 
 function findUnreadable({ fullName, definition }: TableEntry): TableGap[] {

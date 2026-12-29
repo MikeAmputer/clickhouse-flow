@@ -58,12 +58,13 @@ It describes one object and knows nothing about the others. `SchemaModel` connec
 
 Some facts come ready from the server, so we do not parse them: columns with their types, and the sorting, primary, partition and sampling keys.
 
-The model has three methods:
+The model has four methods:
 
 | Method | Returns |
 |---|---|
-| `getTables(mapper)` | Every object: its row from `system.tables`, its columns and its `ObjectDefinition` |
+| `getTables(mapper)` | Every object: its kind, its row from `system.tables`, its columns and its `ObjectDefinition` |
 | `getEdges()` | `{ source, target, type }`, where the type is `data`, `join` or `distributed` |
+| `getDataFlow()` | The same, but a `Distributed` table that is written also has the edge from its local table. For following data, not for drawing |
 | `getUnresolvedReferences()` | Names that point to tables we did not load. A dictionary without a database is not one of them: it may come from the server config |
 
 The schema is not cached. Each load of the canvas, each opened sandbox and each MCP call that needs the schema reads it again and builds a new model. For the canvas and the comparison, this happens in the browser. For MCP and the sandbox, it happens on the server.
@@ -117,7 +118,7 @@ node --no-warnings dev/check-parser.mjs <path to a checkout of ClickHouse>
 |---|---|---|
 | Canvas | `app/page.tsx` | `utils/tableProps.ts`, `columnProps.ts` and `engine.ts` prepare the text of a table. `utils/tableLayout.ts` places tables and edges |
 | Comparison | `app/utils/comparison.ts` | `diff.ts` builds a model for each side and compares them. `canonical.ts` first removes differences that do not matter, such as spaces, quotes and the database name |
-| MCP | `app/mcp/server.ts` | `lineage.ts` walks the edges. It adds `refresh` edges (`DEPENDS ON`) and lets `Distributed` edges go both ways |
+| MCP | `app/mcp/server.ts` | `lineage.ts` walks the edges. It adds `refresh` edges (`DEPENDS ON`) |
 | Sandbox | `app/sandbox/actions.ts` | `selection.ts` chooses the objects, `plan.ts` writes the statements, `rewrite.ts` replaces names and engines, `session.ts` runs everything |
 
 The lineage of columns is built from the finished model, see [ADR 0003](0003-column-lineage.md). The canvas shows it for one column at a time.

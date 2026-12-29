@@ -232,7 +232,7 @@ describe('tables', () => {
 		]);
 	});
 
-	test('a Distributed table reads from its local table, or writes to it', () => {
+	test('a Distributed table reads from its local table, and also writes to it if something writes there', () => {
 		const distributed: TestObject = defineTable('all_ids', 'id', "Distributed('main', 'shop', 'orders')");
 		const view: TestObject = defineMaterializedView('ids_mv', 'id', 'TO shop.all_ids', 'SELECT id FROM shop.source');
 
@@ -241,8 +241,26 @@ describe('tables', () => {
 			'source.id > ids_mv.id copy query',
 			'ids_mv.id > all_ids.id copy write',
 			'all_ids.id > orders.id copy write',
+			'orders.id > all_ids.id copy write',
 		]);
 	});
+});
+
+test('a Distributed table reads an ALIAS of its local table, but does not write it', () => {
+	const edges: string[] = describeEdges(
+		resolve(
+			defineTable('local', 'id; day ALIAS now()'),
+			defineTable('all', 'id; day', "Distributed('cluster', 'shop', 'local')"),
+			defineTable('input', 'id', "Buffer('shop', 'all', 1, 10, 60, 100, 10000, 100000, 10000000)"),
+		),
+	);
+
+	expect(edges).toEqual([
+		'input.id > all.id copy write',
+		'all.id > local.id copy write',
+		'local.id > all.id copy write',
+		'local.day > all.day copy write',
+	]);
 });
 
 describe('dictionaries', () => {
@@ -275,6 +293,41 @@ describe('gaps', () => {
 
 		expect(lineage.edges).toEqual([]);
 		expect(describeGaps(lineage)).toEqual(['v: missing-table shop.lost']);
+	});
+
+	const distributed: TestObject = defineTable('all', 'id', "Distributed('main', 'shop', 'lost')");
+	const writer: TestObject = defineMaterializedView('mv', 'id', 'TO shop.all', 'SELECT id FROM shop.orders');
+
+	test.each([
+		[
+			'the target of a materialized view',
+			[orders, defineMaterializedView('mv', 'id', 'TO shop.lost', 'SELECT id FROM shop.orders')],
+			['mv: missing-target shop.lost'],
+		],
+		[
+			'the target of a Buffer',
+			[defineTable('b', 'id', "Buffer('shop', 'lost', 1, 10, 60, 100, 10000, 100000, 10000000)")],
+			['b: missing-target shop.lost'],
+		],
+		['the local table of a Distributed table', [distributed], ['all: missing-local-table shop.lost']],
+		[
+			'the local table of a Distributed table that a view writes to',
+			[orders, distributed, writer],
+			['all: missing-local-table shop.lost', 'all: missing-target shop.lost'],
+		],
+		['the table of a dictionary', [defineDictionary('d', 'id', "TABLE 'lost'")], ['d: missing-table shop.lost']],
+		[
+			'the dictionary of ENGINE = Dictionary',
+			[defineTable('t', 'id', "Dictionary('shop.lost')")],
+			['t: missing-table shop.lost'],
+		],
+		[
+			'a table that a view reads and looks up, only once each',
+			[orders, defineView('v', 'id', 'SELECT id FROM shop.lost WHERE id IN (SELECT id FROM shop.gone)')],
+			['v: missing-table shop.gone', 'v: missing-table shop.lost'],
+		],
+	])('%s is not loaded', (_, objects, expected) => {
+		expect(describeGaps(resolve(...objects)).sort()).toEqual(expected);
 	});
 
 	test('a table function', () => {

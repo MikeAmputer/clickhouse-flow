@@ -8,6 +8,12 @@
  *   distributed   between a Distributed table and its local table. It starts at the Distributed table if a view or a
  *                 Buffer writes there, and at the local table otherwise
  *
+ * `getDataFlow` adds the other direction for a Distributed table that is written: its readers get the rows of the local
+ * table. Use it to follow data. The canvas draws only the edges of `getEdges`.
+ *
+ * `kind` of an entry tells a dictionary from a table with ENGINE = Dictionary, which only shows the rows of one.
+ * LiveView and WindowView are views too.
+ *
  * If a view reads one table in both ways, the edge is `data`. If a table is not loaded, there is no edge to it, but an
  * unresolved reference. There is none if the name may mean something else: a column, a table on another server, or a
  * dictionary from the config of the server.
@@ -145,6 +151,14 @@ export class SchemaModel {
 		];
 	}
 
+	public getDataFlow(): TableEdge[] {
+		const reads: TableEdge[] = this.distributedEdges
+			.filter(({ source, target }) => this.tables.get(source)?.definition.distributed?.localTable === target)
+			.map(({ source, target, type }) => ({ source: target, target: source, type }));
+
+		return [...this.getEdges(), ...reads];
+	}
+
 	public getUnresolvedReferences(): UnresolvedReference[] {
 		return Array.from(this.unresolvedReferences.values());
 	}
@@ -207,7 +221,9 @@ type TableEntryBase = {
 	createdBy: string | null;
 };
 
-export type PlainTableEntry = TableEntryBase & { kind: 'table' };
+type PlainKind = 'table' | 'view' | 'dictionary';
+
+export type PlainTableEntry = TableEntryBase & { kind: PlainKind };
 
 export type MaterializedViewEntry = TableEntryBase & { kind: 'materialized-view' };
 
@@ -223,12 +239,20 @@ function createEntry(fullName: string, table: ChTable): TableEntry {
 	const base: TableEntryBase = { fullName, table, definition, columns: [], createdBy: null };
 
 	if (table.engine !== 'MaterializedView') {
-		return { ...base, kind: 'table' };
+		return { ...base, kind: readPlainKind(table) };
 	}
 
 	const { refresh }: ObjectDefinition = definition;
 
 	return refresh ? { ...base, kind: 'refreshable-materialized-view', refresh } : { ...base, kind: 'materialized-view' };
+}
+
+function readPlainKind({ engine, engineFull }: ChTable): PlainKind {
+	if (viewEngines.has(engine)) {
+		return 'view';
+	}
+
+	return engine === 'Dictionary' && !engineFull ? 'dictionary' : 'table';
 }
 
 type TableTransition = {
@@ -240,6 +264,7 @@ type TableTransition = {
 	mayBeInConfig?: boolean;
 };
 
+const viewEngines: ReadonlySet<string> = new Set(['View', 'LiveView', 'WindowView']);
 const writingEngines: ReadonlySet<string> = new Set(['MaterializedView', 'Buffer']);
 
 function composeFullTableName(database: string, table: string): string {

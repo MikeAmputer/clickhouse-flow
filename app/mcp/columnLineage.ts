@@ -1,0 +1,184 @@
+/**
+ * Shapes the lineage of one column for MCP.
+ *
+ *   ColumnSide   one direction of a trace, for `get_lineage` with a column. A page has the next columns of the path, the
+ *                edges that lead to them and the influences that belong to them. What may be missing is on every page
+ *   ColumnUse    how an object uses a column directly, for `find_usages`:
+ *
+ *     madeFromIt    its columns that take their value from the column
+ *     feedsIt       its columns that are written into the column
+ *     affectsRows   what the column does to its rows, such as `filter`
+ */
+import type {
+	ColumnEdge,
+	ColumnEdgeVia,
+	ColumnLineage,
+	InfluenceCondition,
+	TableInfluence,
+} from '@/app/schema/columnEdges';
+import type { ColumnRef, InfluenceKind, Transform } from '@/app/schema/columnLineage';
+import { describeGap, listExplanations, summarizeInfluences } from '@/app/schema/columnSummary';
+import { farEnds, keyOfColumn, type ColumnPath, type EdgeEnd, type TraceDirection } from '@/app/schema/columnTrace';
+
+export type Page = {
+	limit: number;
+	offset: number;
+};
+
+export type DescribedColumnEdge = {
+	from: string;
+	to: string;
+	transform: Transform;
+	via: ColumnEdgeVia;
+	expressions?: string[];
+};
+
+export type DescribedInfluence = {
+	column: string;
+	table: string;
+	kinds: InfluenceKind[];
+	conditions: string[];
+};
+
+export type IncompleteTable = {
+	table: string;
+	reason: string;
+};
+
+export type NamedText = {
+	usedIn: string;
+	name: string;
+	standsFor: string;
+};
+
+export type ColumnSide = {
+	totalColumns: number;
+	nextOffset?: number;
+	edges: DescribedColumnEdge[];
+	truncated: boolean;
+	rowsAffectedBy?: DescribedInfluence[];
+	affectsRowsOf?: DescribedInfluence[];
+	mayBeIncomplete?: IncompleteTable[];
+	namesInExpressions?: NamedText[];
+};
+
+export type ColumnSidePage = {
+	side: ColumnSide;
+	tables: string[];
+};
+
+export type ColumnUse = {
+	madeFromIt?: string[];
+	feedsIt?: string[];
+	affectsRows?: InfluenceKind[];
+};
+
+const composeName = ({ table, column }: ColumnRef): string => `${table}.${column}`;
+
+export function describeColumnPath(
+	path: ColumnPath,
+	start: ColumnRef,
+	direction: TraceDirection,
+	{ limit, offset }: Page,
+): ColumnSidePage {
+	const far: EdgeEnd = farEnds[direction];
+	const startKey: string = keyOfColumn(start);
+	const reached: ReadonlyMap<string, ColumnRef> = new Map(
+		path.edges.map((edge): [string, ColumnRef] => [keyOfColumn(edge[far]), edge[far]]),
+	);
+	const columns: ColumnRef[] = [...reached].filter(([key]) => key !== startKey).map(([, column]) => column);
+	const page: ColumnRef[] = columns.slice(offset, offset + limit);
+	const onPage: ColumnRef[] = offset === 0 ? [start, ...page] : page;
+	const keysOnPage: ReadonlySet<string> = new Set(onPage.map(keyOfColumn));
+	const tablesBefore: ReadonlySet<string> = new Set(
+		offset === 0 ? [] : [start, ...columns.slice(0, offset)].map(({ table }) => table),
+	);
+	const newTables: ReadonlySet<string> = new Set(
+		onPage.map(({ table }) => table).filter((table) => !tablesBefore.has(table)),
+	);
+	const edges: ColumnEdge[] = path.edges.filter((edge) => keysOnPage.has(keyOfColumn(edge[far])));
+	const influences: TableInfluence[] = path.influences.filter(({ source, target }) =>
+		direction === 'upstream' ? newTables.has(target) : keysOnPage.has(keyOfColumn(source)),
+	);
+	const described: DescribedInfluence[] = describeInfluences(influences);
+	const incomplete: IncompleteTable[] = listIncomplete(path);
+	const names: NamedText[] = listNames({ edges, influences });
+	const next: number = offset + page.length;
+
+	return {
+		side: {
+			totalColumns: columns.length,
+			...(next < columns.length && { nextOffset: next }),
+			edges: edges.map(describeEdge),
+			truncated: path.isTruncated,
+			...(described.length > 0 && { [direction === 'upstream' ? 'rowsAffectedBy' : 'affectsRowsOf']: described }),
+			...(incomplete.length > 0 && { mayBeIncomplete: incomplete }),
+			...(names.length > 0 && { namesInExpressions: names }),
+		},
+		tables: [...new Set(page.map(({ table }) => table))],
+	};
+}
+
+function describeEdge({ source, target, transform, via, expressions }: ColumnEdge): DescribedColumnEdge {
+	return {
+		from: composeName(source),
+		to: composeName(target),
+		transform,
+		via,
+		...(transform !== 'copy' && expressions.length > 0 && { expressions: expressions.map(({ text }) => text) }),
+	};
+}
+
+function describeInfluences(influences: readonly TableInfluence[]): DescribedInfluence[] {
+	return summarizeInfluences(influences).map(({ source, target, kinds, conditions }) => ({
+		column: composeName(source),
+		table: target,
+		kinds,
+		conditions: conditions.map(describeCondition),
+	}));
+}
+
+function describeCondition({ clause, expression }: InfluenceCondition): string {
+	return [clause, expression].filter((part) => part !== null).join(' ');
+}
+
+function listIncomplete({ gaps }: Pick<ColumnPath, 'gaps'>): IncompleteTable[] {
+	return [
+		...new Map(
+			gaps
+				.map((gap): IncompleteTable => ({ table: gap.table, reason: describeGap(gap) }))
+				.map((incomplete) => [JSON.stringify(incomplete), incomplete]),
+		).values(),
+	];
+}
+
+function listNames(path: Pick<ColumnPath, 'edges' | 'influences'>): NamedText[] {
+	return listExplanations([path]).flatMap(({ table, explanations }) =>
+		explanations.map(({ name, text }): NamedText => ({ usedIn: table, name, standsFor: text })),
+	);
+}
+
+export function findColumnUses(lineage: ColumnLineage, columns: readonly ColumnRef[]): Map<string, ColumnUse> {
+	const wanted: ReadonlySet<string> = new Set(columns.map(keyOfColumn));
+	const uses: Map<string, ColumnUse> = new Map();
+
+	const add = <Key extends keyof ColumnUse>(table: string, key: Key, value: string): void => {
+		const use: ColumnUse = uses.get(table) ?? {};
+
+		uses.set(table, { ...use, [key]: [...new Set([...(use[key] ?? []), value])] });
+	};
+
+	lineage.edges.forEach(({ source, target, via }) => {
+		if (wanted.has(keyOfColumn(source))) {
+			add(target.table, 'madeFromIt', target.column);
+		} else if (via === 'write' && wanted.has(keyOfColumn(target))) {
+			add(source.table, 'feedsIt', source.column);
+		}
+	});
+
+	lineage.influences
+		.filter(({ source }) => wanted.has(keyOfColumn(source)))
+		.forEach(({ target, kind }) => add(target, 'affectsRows', kind));
+
+	return uses;
+}

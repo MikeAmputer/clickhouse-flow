@@ -103,13 +103,17 @@ We do not put the explanation into the expression: the result would be a query t
 
 ClickHouse makes a name for an expression without an alias: `amount + 1` becomes `plus(amount, 1)`. We do not repeat these rules. Such a column of a view is matched by its position.
 
+If something writes to a `Distributed` table, it passes the rows to its local table, and its readers still get all rows of the local table. So the edges go in both directions. The canvas draws one edge between the two tables, but the lineage of a column uses both.
+
 An edge between two tables exists only if the schema model has an edge between them too. So a feature can show columns inside the table lineage that it already has.
 
 ## Gaps
 
 | Kind | Example |
 |---|---|
-| `missing-table` | The table is in a database that is not in the config |
+| `missing-table` | A view or a dictionary reads a table in a database that is not in the config |
+| `missing-target` | A materialized view, a `Buffer` or a `Distributed` table writes to a table that is not loaded |
+| `missing-local-table` | The local table of a `Distributed` table is not loaded. It may be on another server |
 | `unknown-columns` | `SELECT * FROM s3(...)` |
 | `external-source` | `SELECT id FROM remote(...)`. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server |
 | `unresolved-name` | A name that is not a known column |
@@ -124,7 +128,19 @@ An edge between two tables exists only if the schema model has an edge between t
 | | To the sources | To the uses |
 |---|---|---|
 | Influences | Of the tables on the path: they choose the rows of the value | Of the columns on the path: they choose rows somewhere else |
-| Gaps | Of the tables on the path | Of the tables that read from the path, if the gap may hide a use |
+| Gaps | Of the tables on the path, but not their missing targets | Of the tables that read from the path, if the gap may hide a use, and the missing targets of the tables on the path |
+
+### In MCP
+
+`get_lineage` with a `column` returns the same trace as the panel, with the same names: `rowsAffectedBy`, `affectsRowsOf`, `mayBeIncomplete` and `namesInExpressions`. There is one difference: MCP already has `unresolvedReferences` for tables that are not loaded. A table that is listed there is not repeated in `mayBeIncomplete`. A local table on another cluster is not a broken reference, so it stays in `mayBeIncomplete`.
+
+`find_usages` for `orders.amount` uses the edges and influences of this column, one step far. A search for the word `amount` also finds the columns of other tables. But the resolver keeps only what gets into the result: in `SELECT ref FROM (SELECT id, ref FROM orders)`, `id` has no edge, and the view still breaks without it. So no mention is dropped:
+
+| Object | In the answer |
+|---|---|
+| Uses the column, also with `SELECT *` | A match that says how |
+| Reads from or writes to the table and contains the word, but no use was found | A match with `uncertain` |
+| Contains the word and is not linked to the table | Only its name, in `otherMentions` |
 
 ## Check against a real server
 
@@ -172,12 +188,14 @@ The last column is the one to look at. We know these reasons:
 | The list of aggregate functions | `app/schema/columnLineage/aggregates.ts` |
 | Edges for the whole schema | `app/schema/columnEdges.ts` |
 | The path of one column in both directions | `app/schema/columnTrace.ts` |
+| What the panel and MCP share: gaps as sentences, influences and names listed once | `app/schema/columnSummary.ts` |
 | The tool on the canvas | `app/components/columnLineage/` |
+| `get_lineage` with a column, and the uses for `find_usages` | `app/mcp/columnLineage.ts` |
 | The check against a server | `dev/check-columns.mjs` |
 
 ## Consequences
 
-- The canvas shows the lineage of one column at a time. MCP does not show column lineage yet, and can use the same result.
+- The canvas and MCP show the lineage of one column at a time, from the same result.
 - Changes of the name rules in ClickHouse must be followed by hand. The check shows them.
 - A new aggregate function that is not in the list gives `derive` instead of `aggregate`. Its sources are still right.
 - A feature must show the gaps. A missing edge is no proof that a column is not used.
