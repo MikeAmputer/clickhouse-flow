@@ -3,7 +3,7 @@ import { IconButton, InputBase, Paper, Typography } from '@mui/material';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import CloseIcon from '@mui/icons-material/Close';
-import { normalizeQuery, type SearchMatches } from '../utils/search';
+import { normalizeQuery, type SearchMatches } from '../canvas/search';
 
 export type SearchContextValue = {
 	query: string;

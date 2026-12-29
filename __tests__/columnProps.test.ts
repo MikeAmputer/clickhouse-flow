@@ -1,5 +1,5 @@
 import type { ColumnProps } from '@/app/components/ColumnRow';
-import { toColumnProps, toRetypedColumnProps, withStatus } from '@/app/utils/columnProps';
+import { toColumnProps, toRetypedColumnProps, withStatus } from '@/app/canvas/columnProps';
 
 const column = (type: string): Pick<ColumnProps, 'name' | 'type' | 'defaultKind' | 'defaultExpression'> => ({
 	name: 'tags',

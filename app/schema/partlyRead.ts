@@ -6,10 +6,10 @@
  *
  * Strings and numbers are written as ?, because they can be private values.
  */
+import { warnOnceAnHour } from '@/app/utils/warnings';
 import { listUnreadable } from './definition';
 import { tokenize, type Token } from './parser';
 import type { TableEntry } from './SchemaModel';
-import { warnOnceAnHour } from './warnings';
 
 const maxShownLength = 200;
 const hiddenKinds: ReadonlySet<Token['kind']> = new Set(['string', 'number', 'error']);

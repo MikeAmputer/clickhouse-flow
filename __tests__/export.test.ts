@@ -1,5 +1,5 @@
 import { elementToSVG } from 'dom-to-svg';
-import { exportReactFlow, type ExportScope } from '@/app/utils/export';
+import { exportReactFlow, type ExportScope } from '@/app/canvas/export';
 
 jest.mock('dom-to-svg', () => ({ elementToSVG: jest.fn() }));
 jest.mock('jspdf', () => jest.fn());

@@ -1,4 +1,4 @@
-import { findSatelliteAnchors, type SatelliteCandidate } from '../app/utils/satellites';
+import { findSatelliteAnchors, type SatelliteCandidate } from '../app/canvas/satellites';
 import type { TableEdge } from '../app/schema/SchemaModel';
 
 const table = (id: string, engine: string): SatelliteCandidate => ({ id, engine });

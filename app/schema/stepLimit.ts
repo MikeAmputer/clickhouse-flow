@@ -4,8 +4,8 @@
  *
  * MCP writes to the log of the server, the canvas to the console of the browser.
  */
+import { warnOnceAnHour } from '@/app/utils/warnings';
 import type { ColumnLineage } from './columnEdges';
-import { warnOnceAnHour } from './warnings';
 
 export function warnAboutStepLimit(connection: string, { gaps }: Pick<ColumnLineage, 'gaps'>): void {
 	gaps

@@ -4,13 +4,13 @@ import SandboxPanel from './sandbox/SandboxPanel';
 import { edgeTypes, nodeTypes, type CustomNodeType } from '../nodes';
 import { statsInputHandleId, type StatsNodeData } from './StatsNode';
 import { statsEdgeStyle } from './StatsEdge';
-import { formatTableStats } from '../utils/tableStats';
-import type { EdgeBox, EdgePoint } from '../utils/floatingEdge';
-import { findFreeSpot, type BoxSize } from '../utils/freeSpot';
-import { exportReactFlow, type ExportScope } from '../utils/export';
-import { exportWithSettledLayout } from '../utils/exportLayout';
-import { flowMenuActions, type ExportFormat, type LockMode, type MenuHandlers } from '../utils/flowMenu';
-import { findBoxAt, type IdBox } from '../utils/hitTest';
+import { formatTableStats } from '../canvas/tableStats';
+import type { EdgeBox, EdgePoint } from '../canvas/floatingEdge';
+import { findFreeSpot, type BoxSize } from '../canvas/freeSpot';
+import { exportReactFlow, type ExportScope } from '../canvas/export';
+import { exportWithSettledLayout } from '../canvas/exportLayout';
+import { flowMenuActions, type ExportFormat, type LockMode, type MenuHandlers } from '../canvas/flowMenu';
+import { findBoxAt, type IdBox } from '../canvas/hitTest';
 import { toColumnEdges } from './columnLineage/columnEdges';
 import { ColumnLineageContext } from './columnLineage/ColumnLineageContext';
 import ColumnLineagePanel from './columnLineage/ColumnLineagePanel';
@@ -30,12 +30,12 @@ import type {
 	ComparisonSummary as ComparisonSummaryData,
 	EdgeStatus,
 	FlowEdge,
-} from '../utils/comparison';
+} from '../canvas/comparison';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import ComparisonSummary from './ComparisonSummary';
 import SearchPanel, { SearchContext, type SearchContextValue } from './SearchPanel';
-import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../utils/search';
+import { findMatches, sortByLineage, type NodePosition, type SearchMatches } from '../canvas/search';
 import {
 	assignHandles,
 	layoutTables,
@@ -44,8 +44,8 @@ import {
 	type EdgeRoute,
 	type NodeBox,
 	type NodeSize,
-} from '../utils/tableLayout';
-import { findSatelliteAnchors } from '../utils/satellites';
+} from '../canvas/tableLayout';
+import { findSatelliteAnchors } from '../canvas/satellites';
 import { findSandboxObject, listSandboxTables, type SandboxSelection } from '../sandbox/selection';
 import type { ActiveSandbox } from '../sandbox/useSandbox';
 

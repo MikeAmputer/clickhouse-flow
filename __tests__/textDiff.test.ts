@@ -1,4 +1,4 @@
-import { diffLines, type DiffLine, type DiffRow } from '../app/utils/textDiff';
+import { diffLines, type DiffLine, type DiffRow } from '../app/canvas/textDiff';
 
 const describeLine = (line: DiffLine | null): string =>
 	line?.segments.map((segment) => (segment.changed ? `[${segment.text}]` : segment.text)).join('') ?? '';

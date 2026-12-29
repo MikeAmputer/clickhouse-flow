@@ -15,7 +15,7 @@ import { styled } from '@mui/material/styles';
 import CloseIcon from '@mui/icons-material/Close';
 import { Handle, Position, useReactFlow } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
-import type { StatLine } from '../utils/tableStats';
+import type { StatLine } from '../canvas/tableStats';
 
 export type StatsNodeData = {
 	title: string;

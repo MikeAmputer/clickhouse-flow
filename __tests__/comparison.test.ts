@@ -1,4 +1,4 @@
-import { buildComparisonFlow, type ComparisonFlow } from '../app/utils/comparison';
+import { buildComparisonFlow, type ComparisonFlow } from '../app/canvas/comparison';
 import type { ComparisonSideInfo } from '../app/actions';
 import type { TableProps } from '../app/components/TableCard';
 import type { ChColumn } from '../app/db/columns';

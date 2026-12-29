@@ -7,7 +7,7 @@ import { rowColors } from './columnLineage/colors';
 import type { ColumnMark } from './columnLineage/traceView';
 import TransformExpression from './columnLineage/TransformExpression';
 import { diffColors } from '../ui/diffColors';
-import { columnMatches, enumValueMatches, normalizeQuery } from '../utils/search';
+import { columnMatches, enumValueMatches, normalizeQuery } from '../canvas/search';
 
 export type ColumnDiffProps = {
 	status: 'added' | 'removed' | 'changed';

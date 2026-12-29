@@ -13,8 +13,8 @@ import {
 	type SidePoint,
 	type TableLink,
 } from './edgeEnds';
-import type { EdgeBox, EdgePoint } from '@/app/utils/floatingEdge';
-import type { EdgeEnds, HandleSide } from '@/app/utils/tableLayout';
+import type { EdgeBox, EdgePoint } from '@/app/canvas/floatingEdge';
+import type { EdgeEnds, HandleSide } from '@/app/canvas/tableLayout';
 
 export type FlowTableEdge = Edge<EdgeEnds, 'ch-table'>;
 

@@ -5,7 +5,7 @@
  * export has no traces of the search. A match can cover several elements, such as `orders.amount`.
  */
 import { useEffect, useState, type RefObject } from 'react';
-import { normalizeQuery } from '@/app/utils/search';
+import { normalizeQuery } from '@/app/canvas/search';
 
 export type PanelSearch = {
 	query: string;

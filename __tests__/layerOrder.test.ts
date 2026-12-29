@@ -1,4 +1,4 @@
-import { findReturningLinks, type LayerLink } from '../app/utils/layerOrder';
+import { findReturningLinks, type LayerLink } from '../app/canvas/layerOrder';
 
 const link = (source: string, target: string): LayerLink => ({ source, target, isJoin: false });
 

@@ -8,7 +8,7 @@ import {
 	adaptTextForPdf,
 	createTextMeasure,
 	roundTableCorners,
-} from '@/app/utils/exportSvg';
+} from '@/app/canvas/exportSvg';
 
 const jbMonoRegularFamily = 'JetBrainsMonoRegular';
 const jbMonoRegularPath = '/fonts/JetBrainsMono-Regular.ttf';

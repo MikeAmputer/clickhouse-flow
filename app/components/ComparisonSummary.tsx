@@ -4,7 +4,7 @@ import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import CloseIcon from '@mui/icons-material/Close';
 import { diffColors } from '../ui/diffColors';
-import type { ComparisonStatus, ComparisonSummary as Summary } from '../utils/comparison';
+import type { ComparisonStatus, ComparisonSummary as Summary } from '../canvas/comparison';
 
 type SummaryItem = {
 	status: ComparisonStatus;

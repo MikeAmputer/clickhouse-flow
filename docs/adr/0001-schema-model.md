@@ -117,8 +117,8 @@ node --no-warnings dev/check-parser.mjs <path to a checkout of ClickHouse>
 
 | Feature | Starts in | What it does with the model |
 |---|---|---|
-| Canvas | `app/page.tsx` | `utils/tableProps.ts`, `columnProps.ts` and `engine.ts` prepare the text of a table. `utils/tableLayout.ts` places tables and edges |
-| Comparison | `app/utils/comparison.ts` | `diff.ts` builds a model for each side and compares them. `canonical.ts` first removes differences that do not matter, such as spaces, quotes and the database name |
+| Canvas | `app/page.tsx` | `canvas/tableProps.ts`, `columnProps.ts` and `engine.ts` prepare the text of a table. `canvas/tableLayout.ts` places tables and edges |
+| Comparison | `app/canvas/comparison.ts` | `diff.ts` builds a model for each side and compares them. `canonical.ts` first removes differences that do not matter, such as spaces, quotes and the database name |
 | MCP | `app/mcp/server.ts` | `lineage.ts` walks the edges. It adds `refresh` edges (`DEPENDS ON`) |
 | Sandbox | `app/sandbox/actions.ts` | `selection.ts` chooses the objects, `plan.ts` writes the statements, `rewrite.ts` replaces names and engines, `session.ts` runs everything |
 

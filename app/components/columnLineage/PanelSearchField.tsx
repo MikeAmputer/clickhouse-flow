@@ -4,7 +4,7 @@ import CancelIcon from '@mui/icons-material/Cancel';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import SearchIcon from '@mui/icons-material/Search';
-import { normalizeQuery } from '@/app/utils/search';
+import { normalizeQuery } from '@/app/canvas/search';
 import type { PanelSearch } from './usePanelSearch';
 
 export type PanelSearchFieldProps = {

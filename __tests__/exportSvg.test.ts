@@ -1,4 +1,4 @@
-import { adaptTextForPdf, type TextMeasure } from '@/app/utils/exportSvg';
+import { adaptTextForPdf, type TextMeasure } from '@/app/canvas/exportSvg';
 
 type TextRun = [text: string | null, family: string | null];
 

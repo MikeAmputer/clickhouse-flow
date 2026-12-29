@@ -1,7 +1,7 @@
 import React from 'react';
 import { BaseEdge, getStraightPath, useInternalNodes } from '@xyflow/react';
 import type { Edge, EdgeProps, InternalNode } from '@xyflow/react';
-import { getFloatingEdgeEnds, type EdgeBox } from '../utils/floatingEdge';
+import { getFloatingEdgeEnds, type EdgeBox } from '../canvas/floatingEdge';
 
 export type StatsEdge = Edge<Record<string, never>, 'ch-stats'>;
 

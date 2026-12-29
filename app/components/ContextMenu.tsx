@@ -10,7 +10,7 @@ import {
 	type MenuContext,
 	type MenuHandlers,
 	type MenuItemModel,
-} from '../utils/flowMenu';
+} from '../canvas/flowMenu';
 
 export type ContextMenuState = {
 	x: number;
