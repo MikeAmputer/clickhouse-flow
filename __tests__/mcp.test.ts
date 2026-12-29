@@ -369,6 +369,35 @@ describe('tools', () => {
 		});
 	});
 
+	describe('a computed name of a dictionary', () => {
+		const expressions = ["concat('flow', '.rates')"];
+
+		beforeEach(() => {
+			const statement = `CREATE VIEW flow.odd AS SELECT dictGet(${expressions[0]}, 'rate', id) FROM flow.daily`;
+
+			jest.mocked(getTables).mockResolvedValue([...tables, makeTable('odd', 'View', statement)]);
+		});
+
+		test('is reported by get_table', async () => {
+			expect(await callJson('get_table', { connection: 'flow', table: 'odd' })).toMatchObject({
+				computedNames: expressions,
+			});
+			expect(await callJson('get_table', { connection: 'flow', table: 'report' })).not.toHaveProperty('computedNames');
+		});
+
+		test('is reported by get_lineage upstream, where the link is missing', async () => {
+			const lineageOf = { connection: 'flow', table: 'odd' };
+
+			expect(await callJson('get_lineage', lineageOf)).toMatchObject({
+				upstream: { computedNames: [{ table: 'flow.odd', expressions }] },
+			});
+			expect(await callJson('get_lineage', { ...lineageOf, direction: 'downstream' })).not.toHaveProperty([
+				'downstream',
+				'computedNames',
+			]);
+		});
+	});
+
 	describe('get_lineage paging', () => {
 		const lineage = (args: object): Promise<unknown> =>
 			callJson('get_lineage', { connection: 'flow', table: 'events', direction: 'downstream', ...args });

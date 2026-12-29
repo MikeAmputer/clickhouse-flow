@@ -39,6 +39,8 @@ import { isAggregateFunction, readCall, type CallReading } from '@/app/schema/ru
 import { findCommonTable } from './commonTables';
 import {
 	addGap,
+	addSetMeaning,
+	addTableMention,
 	findArgumentUse,
 	scopeAround,
 	type Context,
@@ -48,7 +50,7 @@ import {
 	type Scope,
 } from './context';
 import { explainNames } from './explanations';
-import { findName, readParts, resolveIdentifier } from './identifiers';
+import { findName, hasKnownTable, type FoundName, readParts, resolveIdentifier } from './identifiers';
 import { addInfluences } from './influences';
 import { expandMatcher } from './items';
 import { enterLambda, findNamedLambda } from './lambdas';
@@ -226,18 +228,31 @@ function listWindowExpressions(window: WindowDefinition | Name | null, scope: Sc
 }
 
 function findSetSources(context: Context, set: Identifier, environment: Environment): ColumnSource[] | null {
-	if (findName(set, environment) !== null) {
+	const { scope }: Environment = environment;
+	const name: FoundName | null = findName(set, environment);
+
+	if (name) {
+		const isOuterColumn: boolean =
+			name.kind === 'columns' && !scope.relations.some(({ relation }) => relation === name.relation);
+
+		addSetMeaning(context, set, isOuterColumn ? 'unknown' : 'local');
+
 		return null;
 	}
 
-	const { scope }: Environment = environment;
 	const parts: string[] = readParts(set);
 	const isWord: boolean = parts.length === 1;
 	const relation: Relation | undefined = isWord
 		? scope.relations.find((joined) => joined.relation.names.includes(parts[0]))?.relation
 		: undefined;
 
+	if (relation) {
+		addTableMention(context, set, relation, parts.length);
+	}
+
 	if (relation?.hasUnknownColumns) {
+		addSetMeaning(context, set, 'local');
+
 		return null;
 	}
 
@@ -246,11 +261,15 @@ function findSetSources(context: Context, set: Identifier, environment: Environm
 		(isWord ? findCommonTable(context, parts[0], scope) : null);
 
 	if (columns) {
+		addSetMeaning(context, set, 'local');
+
 		return strengthen(
 			columns.flatMap(({ sources }) => sources),
 			'derive',
 		);
 	}
+
+	addSetMeaning(context, set, hasKnownTable(set, environment) ? 'unknown' : 'table');
 
 	const table: string = isWord ? `${context.databases.table}.${parts[0]}` : parts.join('.');
 	const known: readonly CatalogColumn[] | null = context.catalog(table);

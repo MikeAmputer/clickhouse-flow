@@ -13,6 +13,8 @@
  *   mayBeInConfig     true if that dictionary has no database, so it may come from the config of the server
  *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...)
  *   projections       projections of a table, as text
+ *   computedNames     expressions that give the name of a dictionary or a Join table: concat('shop', '.countries'). The name
+ *                     is known only when the query runs, so there is no link to that table
  *   unreadable        parts of the statement that the parser could not read, usually none
  *
  * For example, CREATE TABLE shop.orders (...) ENGINE = Distributed('main', '', 'orders_local') gives
@@ -32,8 +34,6 @@ import {
 	parseExpressions,
 	parseSelectQuery,
 	textOf,
-	walkExpressions,
-	walkQuery,
 	type CreateStatement,
 	type DictionaryDefinition,
 	type Expression,
@@ -46,7 +46,6 @@ import {
 	type SourceRange,
 	type Storage,
 	type TableName,
-	type Visitor,
 } from './parser';
 import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './names';
 import { resolveArgument } from './references';
@@ -74,7 +73,7 @@ export type SourceText = {
 	parameter: 'QUERY' | 'WHERE';
 	text: string;
 	names: NameUse[];
-	selects: SourceRange[];
+	conditions: Expression[];
 };
 
 export type DictionaryLoading = {
@@ -101,6 +100,7 @@ export type ObjectDefinition = {
 	dictionarySource: string | null;
 	mayBeInConfig: boolean;
 	projections: Projection[];
+	computedNames: string[];
 	unreadable: string[];
 };
 
@@ -130,6 +130,7 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 	const target: TableName | null = statement?.target ?? null;
 	const storage: Storage | null = statement?.kind === 'table' ? statement.storage : null;
 	const engine: FunctionCall | null = storage?.engine ?? null;
+	const names: NameUse[] = statement ? findStatementNames(statement) : [];
 	const loading: DictionaryLoading | null = readLoading(statement, createCommand, database);
 	const link: EngineLink | null = engine && readEngineLink(engine);
 	const linkedTable: string | null = link?.table.table
@@ -138,7 +139,7 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 
 	return {
 		statement,
-		names: statement ? findStatementNames(statement) : [],
+		names,
 		storage,
 		refresh: statement?.refresh ? readRefreshStrategy(statement.refresh, database) : null,
 		viewTarget: target ? `${target.database?.text ?? database}.${target.table.text}` : null,
@@ -151,8 +152,18 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		dictionarySource: link?.kind === 'dictionary' ? linkedTable : (loading?.table ?? null),
 		mayBeInConfig: link?.kind === 'dictionary' && link.table.database === null,
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
+		computedNames: [
+			...new Set([
+				...listComputedNames(createCommand, names),
+				...listComputedNames(loading?.sourceText?.text ?? '', loading?.sourceText?.names ?? []),
+			]),
+		],
 		unreadable: findUnreadable(createCommand, parsed),
 	};
+}
+
+function listComputedNames(sql: string, names: readonly NameUse[]): string[] {
+	return names.flatMap((use) => (use.kind === 'computed-name' ? [textOf(sql, use.node)] : []));
 }
 
 function findUnreadable(sql: string, parsed: Parsed<unknown> | null): string[] {
@@ -209,14 +220,14 @@ function readLoading(
 					parameter: 'QUERY',
 					text: queryText,
 					names: query ? findQueryNames(query) : [],
-					selects: query ? listSelects((visitor) => walkQuery(query, visitor)) : [],
+					conditions: [],
 				}
 			: condition
 				? {
 						parameter: 'WHERE',
 						text: condition,
 						names: findExpressionNames(parsedCondition?.value ?? [], table),
-						selects: listSelects((visitor) => walkExpressions(parsedCondition?.value ?? [], visitor)),
+						conditions: parsedCondition?.value ?? [],
 					}
 				: null,
 		unreadable: [
@@ -229,18 +240,6 @@ function readLoading(
 			? { min: Number(lifetime.minimum ?? lifetime.maximum), max: Number(lifetime.maximum) }
 			: null,
 	};
-}
-
-function listSelects(walk: (visitor: Visitor) => void): SourceRange[] {
-	const selects: SourceRange[] = [];
-
-	walk({
-		visitSelect: (select) => {
-			selects.push(select);
-		},
-	});
-
-	return selects;
 }
 
 function readParameter(pair: KeyValue, createCommand: string): SourceParameter {

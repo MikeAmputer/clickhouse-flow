@@ -27,7 +27,6 @@ import {
 	resolveExpressionColumns,
 	resolveQueryColumns,
 	type Catalog,
-	type CatalogColumn,
 	type ColumnExpression,
 	type ColumnRef,
 	type ColumnSource,
@@ -44,9 +43,10 @@ import {
 	type QueryLineage,
 	type Transform,
 } from './columnLineage';
+import { createCatalog, findQueryDatabases, sourceTextDatabases } from './catalog';
 import { listUnreadable, type ObjectDefinition } from './definition';
 import { parseExpressions, textOf, type Expression, type Query } from './parser';
-import { findJoinGetDatabases, serverDefaultDatabase } from './references';
+import { findJoinGetDatabases } from './references';
 import type { SchemaModel, TableEdge, TableEntry } from './SchemaModel';
 
 export type ColumnEdgeVia = 'query' | 'write' | 'default' | 'computed';
@@ -117,19 +117,12 @@ type Tables = {
 	maxSteps: number;
 };
 
-const computedKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS', 'EPHEMERAL']);
 const neverWrittenKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS']);
 
 export function resolveColumnLineage(model: SchemaModel, maxSteps: number): ColumnLineage {
 	const tableEdges: TableEdge[] = model.getDataFlow();
 	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
-	const columns: ReadonlyMap<string, CatalogColumn[]> = new Map(
-		[...entries].map(([name, entry]) => [
-			name,
-			entry.columns.map((column) => ({ name: column.name, isInAsterisk: !computedKinds.has(column.defaultKind) })),
-		]),
-	);
-	const tables: Tables = { entries, catalog: (table) => columns.get(table) ?? null, maxSteps };
+	const tables: Tables = { entries, catalog: createCatalog(entries), maxSteps };
 	const parts: ColumnLineage[] = [
 		...[...entries.values()].flatMap((entry) => [
 			...listQueries(entry).map((source) => resolveQuery(entry, source, tables)),
@@ -156,7 +149,7 @@ function listQueries({ table, definition }: TableEntry): QuerySource[] {
 		sources.push({
 			sql: table.createCommand,
 			query: statement.query,
-			databases: { table: null, dictionary: table.database, joinTable: findJoinGetDatabases(table) },
+			databases: findQueryDatabases(table),
 			matchesByPosition: false,
 		});
 	}
@@ -165,11 +158,7 @@ function listQueries({ table, definition }: TableEntry): QuerySource[] {
 		sources.push({
 			sql: loading.sourceText.text,
 			query: loading.query,
-			databases: {
-				table: serverDefaultDatabase,
-				dictionary: serverDefaultDatabase,
-				joinTable: [serverDefaultDatabase],
-			},
+			databases: sourceTextDatabases,
 			matchesByPosition: true,
 		});
 	}

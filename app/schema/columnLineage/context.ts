@@ -11,10 +11,20 @@
  *                 expressions with an alias that are being resolved. Their aliases are not visible, as in sum(amount) AS amount.
  *                 A subquery keeps them in its scope: in WITH (SELECT day FROM days) AS day the inner `day` is a column
  *   Resolved      a result that a Scope or a LambdaLevel keeps, see expressions.ts
+ *   TableMention  a place where the query writes the name of a Relation: `orders` in orders.id and in id IN orders
  */
 import type { ArgumentUse, NameUse } from '@/app/schema/names';
-import type { CommonTable, Expression, Select, WindowDefinition } from '@/app/schema/parser';
-import type { Catalog, ColumnSource, GapKind, Influence, LineageGap, NameDatabases, OutputColumn } from './types';
+import type { CommonTable, Expression, Identifier, Select, SourceRange, WindowDefinition } from '@/app/schema/parser';
+import type {
+	Catalog,
+	ColumnSource,
+	GapKind,
+	Influence,
+	LineageGap,
+	NameDatabases,
+	OutputColumn,
+	SetMeaning,
+} from './types';
 
 export type RelationColumn = OutputColumn & { isInAsterisk: boolean };
 
@@ -64,6 +74,11 @@ export type Environment = {
 	resolving: ReadonlySet<Expression>;
 };
 
+export type TableMention = {
+	relation: Relation;
+	range: SourceRange;
+};
+
 export type Context = {
 	sql: string;
 	catalog: Catalog;
@@ -75,7 +90,11 @@ export type Context = {
 	gaps: Map<string, LineageGap>;
 	openCommonTables: Set<CommonTable>;
 	commonTableColumns: Map<CommonTable, OutputColumn[]>;
+	setMeanings: Map<number, SetMeaning>;
+	tableMentions: Map<number, TableMention>;
 };
+
+const setMeaningOrder: readonly SetMeaning[] = ['local', 'unknown', 'table'];
 
 export function createContext(
 	sql: string,
@@ -95,6 +114,8 @@ export function createContext(
 		gaps: new Map(),
 		openCommonTables: new Set(),
 		commonTableColumns: new Map(),
+		setMeanings: new Map(),
+		tableMentions: new Map(),
 	};
 }
 
@@ -138,6 +159,25 @@ export function listScopes(scope: Scope): Scope[] {
 
 export function addGap(context: Context, kind: GapKind, name: string): void {
 	context.gaps.set(JSON.stringify([kind, name]), { kind, name });
+}
+
+export function addSetMeaning({ setMeanings }: Context, { start }: Identifier, meaning: SetMeaning): void {
+	const known: SetMeaning | undefined = setMeanings.get(start);
+
+	if (!known || setMeaningOrder.indexOf(meaning) > setMeaningOrder.indexOf(known)) {
+		setMeanings.set(start, meaning);
+	}
+}
+
+export function addTableMention(
+	{ tableMentions }: Context,
+	{ start, parts }: Identifier,
+	relation: Relation,
+	partCount: number,
+): void {
+	if (partCount > 0 && !relation.columns.some(({ name }) => name === parts[0].text)) {
+		tableMentions.set(start, { relation, range: { start, end: parts[partCount - 1].end } });
+	}
 }
 
 function isArgumentUse(use: NameUse): use is ArgumentUse {

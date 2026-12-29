@@ -121,6 +121,10 @@ The name of a dictionary may also be an alias. `names.ts` follows it once, for l
 
 The source of a dictionary may read other tables and dictionaries, in its `QUERY` or in its `WHERE`. They get links like those of a view, but a name without a database is always in `default` there, not in the database of the dictionary. `references.ts` has the rules.
 
+A name after `IN` may be a table, a column or an alias. `setNames.ts` asks column lineage which one it is, so links and the sandbox follow the same order as ClickHouse.
+
+The name of a dictionary or a `Join` table may also be computed: `dictGet(concat('shop', '.countries'), ...)`. It is known only when the query runs, so there is no link. `computedNames` of the definition lists such expressions: the canvas and MCP warn about them, and the sandbox does not create such a view.
+
 To support new syntax: find it in the C++ source, change the matching file, add a case to `__tests__/parser.test.ts`, then compare with a real server:
 
 ```bash

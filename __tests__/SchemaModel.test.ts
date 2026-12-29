@@ -1518,6 +1518,14 @@ describe('SchemaModel unresolved references', () => {
 			expect(readMissing('SELECT id FROM db.lost WHERE id IN gone')).toEqual(['db.lost', 'default.gone']);
 		});
 
+		test('has no link to a table if it is a column', () => {
+			const tables: ChTable[] = [makeTable('db', 'src'), makeTable('default', 'ids')];
+			const loaded: ChTable = dictionary("QUERY 'SELECT id FROM db.src WHERE id IN ids'");
+			const model = new SchemaModel([...tables, loaded], [makeColumn('db', 'src', 'ids', 1)], true);
+
+			expect(pairsOf(model)).toEqual([['db.src', 'db.dict']]);
+		});
+
 		test('keeps its link when the table exists', () => {
 			const tables: ChTable[] = [makeTable('db', 'src'), makeTable('default', 'allowed')];
 

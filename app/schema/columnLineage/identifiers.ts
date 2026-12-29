@@ -30,6 +30,7 @@
 import type { Expression, Identifier } from '@/app/schema/parser';
 import {
 	addGap,
+	addTableMention,
 	createEnvironment,
 	listScopes,
 	type Context,
@@ -51,6 +52,8 @@ export type UsedColumn = {
 export type FoundColumns = {
 	sources: ColumnSource[];
 	columns: UsedColumn[];
+	relation: Relation;
+	qualifiers: number;
 };
 
 export type FoundName =
@@ -78,6 +81,8 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 			return name.isPart ? strengthen(sources, 'derive') : sources;
 		}
 		case 'columns':
+			addTableMention(context, identifier, name.relation, name.qualifiers);
+
 			return name.sources;
 	}
 
@@ -85,6 +90,10 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 	const scopes: Scope[] = listScopes(environment.scope);
 	const owner: Scope | undefined = scopes.find(({ relations }) =>
 		relations.some(({ relation }) => countOwnQualifiers(relation, parts) > 0),
+	);
+
+	owner?.relations.forEach(({ relation }) =>
+		addTableMention(context, identifier, relation, countOwnQualifiers(relation, parts)),
 	);
 
 	for (const scope of owner ? [owner] : scopes) {
@@ -129,6 +138,14 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 	return null;
 }
 
+export function hasKnownTable(identifier: Identifier, { scope }: Environment): boolean {
+	const parts: string[] = readParts(identifier);
+
+	return listScopes(scope)
+		.flatMap(({ relations }) => relations)
+		.some(({ relation }) => countOwnQualifiers(relation, parts) > 0);
+}
+
 export function nameColumn(scope: Scope, parts: readonly string[]): string {
 	const all: Relation[] = scope.relations.map(({ relation }) => relation);
 	const owner: Relation | undefined = all.some(({ columns }) => findExact(columns, parts))
@@ -156,8 +173,7 @@ export function findInRelation(relation: Relation, parts: readonly string[]): Fo
 	const isWhole: boolean = findExact(relation.columns, parts) !== undefined;
 
 	return (
-		(qualifiers > 0 && !isWhole ? findColumn(relation.columns, parts, qualifiers) : null) ??
-		findColumn(relation.columns, parts, 0)
+		(qualifiers > 0 && !isWhole ? findColumn(relation, parts, qualifiers) : null) ?? findColumn(relation, parts, 0)
 	);
 }
 
@@ -237,6 +253,7 @@ function findInRelations({ relations }: Scope, parts: readonly string[]): FoundC
 			return side === 'right'
 				? here
 				: {
+						...found,
 						sources: strengthen([...found.sources, ...here.sources], 'derive'),
 						columns: [...found.columns, ...here.columns],
 					};
@@ -263,11 +280,9 @@ function findExact(columns: readonly RelationColumn[], parts: readonly string[])
 	return columns.find(({ name }) => name === path) ?? columns.find(({ name }) => squeeze(name) === squeeze(path));
 }
 
-function findColumn(
-	columns: readonly RelationColumn[],
-	allParts: readonly string[],
-	qualifiers: number,
-): FoundColumns | null {
+function findColumn(relation: Relation, allParts: readonly string[], qualifiers: number): FoundColumns | null {
+	const { columns }: Relation = relation;
+	const place: Pick<FoundColumns, 'relation' | 'qualifiers'> = { relation, qualifiers };
 	const parts: string[] = allParts.slice(qualifiers);
 	const toUsed = (column: RelationColumn): UsedColumn => ({
 		name: [...allParts.slice(0, qualifiers), column.name].join('.'),
@@ -276,7 +291,7 @@ function findColumn(
 	const exact: RelationColumn | undefined = findExact(columns, parts);
 
 	if (exact) {
-		return { sources: exact.sources, columns: [toUsed(exact)] };
+		return { ...place, sources: exact.sources, columns: [toUsed(exact)] };
 	}
 
 	const owner: RelationColumn | undefined = parts
@@ -284,13 +299,14 @@ function findColumn(
 		.flatMap((prefix) => columns.find(({ name }) => name === prefix) ?? [])[0];
 
 	if (owner) {
-		return { sources: strengthen(owner.sources, 'derive'), columns: [toUsed(owner)] };
+		return { ...place, sources: strengthen(owner.sources, 'derive'), columns: [toUsed(owner)] };
 	}
 
 	const nested: RelationColumn[] = columns.filter(({ name }) => name.startsWith(`${parts.join('.')}.`));
 
 	return nested.length > 0
 		? {
+				...place,
 				sources: mergeSources(
 					strengthen(
 						nested.flatMap(({ sources }) => sources),

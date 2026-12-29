@@ -1,21 +1,20 @@
 import type { ConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
-import {
-	hasColumn,
-	type SchemaModel,
-	type RefreshableMaterializedViewEntry,
-	type TableEntry,
-} from '@/app/schema/SchemaModel';
+import type { SchemaModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/SchemaModel';
+import { createCatalog } from '@/app/schema/catalog';
+import type { Catalog } from '@/app/schema/columnLineage';
 import type { ObjectDefinition, SourceParameter, SourceText } from '@/app/schema/definition';
 import { listPossiblePatterns } from '@/app/schema/innerTables';
-import { findMentionedNames, type NameUse } from '@/app/schema/names';
+import { findMentionedNames } from '@/app/schema/names';
 import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
 import { findBaseEngine } from '@/app/schema/rules/engines';
 import { addDefaultDatabase, findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
+import { listStatementNames, resolveSourceNames, type SourceNames } from '@/app/schema/setNames';
 import {
 	composeColumnList,
 	composeLocalEngine,
 	quoteTable,
+	renameCondition,
 	renameTables,
 	rewriteDictionary,
 	type LocalEngine,
@@ -97,7 +96,7 @@ type PlanContext = {
 	selection: SandboxSelection;
 	entries: ReadonlyMap<string, TableEntry>;
 	renames: ReadonlyMap<string, QualifiedName>;
-	columnNames: ReadonlySet<string>;
+	catalog: Catalog;
 	mentionedNames: ReadonlyMap<string, ReadonlySet<string>>;
 	plan: SandboxPlan;
 };
@@ -168,7 +167,14 @@ export function planSandbox(
 	target: SandboxTarget,
 ): SandboxPlan {
 	const members: Set<string> = new Set(lineage.filter((name) => selection.roles.has(name)));
-	const entries: TableEntry[] = model.getTables((entry) => entry).filter((entry) => members.has(entry.fullName));
+	const catalog: Catalog = createCatalog(model.getEntries());
+	const entries: TableEntry[] = model
+		.getTables((entry) => entry)
+		.filter((entry) => members.has(entry.fullName))
+		.map((entry) => ({
+			...entry,
+			definition: { ...entry.definition, names: listStatementNames(entry, catalog) },
+		}));
 
 	const context: PlanContext = {
 		model,
@@ -176,7 +182,7 @@ export function planSandbox(
 		selection,
 		entries: new Map(entries.map((entry): [string, TableEntry] => [entry.fullName, entry])),
 		renames: composeRenames(selection, lineage, target),
-		columnNames: new Set(entries.flatMap((entry) => entry.columns.map((column) => column.name))),
+		catalog,
 		mentionedNames: new Map(
 			entries.map(({ fullName, definition }): [string, ReadonlySet<string>] => {
 				const query: Query | null = definition.statement?.query ?? null;
@@ -528,7 +534,8 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 	}
 }
 
-function findDictionarySourceCopy({ definition }: TableEntry, context: PlanContext): DictionarySource {
+function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): DictionarySource {
+	const { definition }: TableEntry = entry;
 	const { loading, dictionarySource: sourceTable }: ObjectDefinition = definition;
 	const type: string | null = loading?.sourceType ?? null;
 	const parameters: SourceParameter[] = loading?.parameters ?? [];
@@ -558,7 +565,7 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		.map((parameter) => parameter.text);
 
 	const sourceText: SourceText | null = loading?.sourceText ?? null;
-	const renamed: RenamedSql | null = sourceText && renameSourceText(sourceText, sourceTable, context);
+	const renamed: RenamedSql | null = sourceText && renameSourceText(entry, sourceText, context);
 	const problem: string | null =
 		renamed &&
 		findIsolationProblem(
@@ -608,13 +615,15 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 	};
 }
 
-function renameSourceText(source: SourceText, loadedTable: string | null, context: PlanContext): RenamedSql {
-	const { renames, columnNames, entries }: PlanContext = context;
-	const names: NameUse[] = addDefaultDatabase(source, loadedTable, (tables, column) =>
-		hasColumn(entries, tables, column),
-	);
+function renameSourceText(entry: TableEntry, { text }: SourceText, { renames, catalog }: PlanContext): RenamedSql {
+	const { names, tableMentions }: SourceNames = resolveSourceNames(entry, catalog);
 
-	return renameTables({ sql: source.text, names }, { renames, defaultDatabase: serverDefaultDatabase, columnNames });
+	return renameCondition(
+		{ sql: text, names: addDefaultDatabase(names) },
+		{ renames, defaultDatabase: serverDefaultDatabase },
+		tableMentions,
+		renames.get(entry.definition.dictionarySource ?? '') ?? null,
+	);
 }
 
 function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocation {
@@ -749,10 +758,10 @@ function findIsolationProblem(
 	return null;
 }
 
-function composeRenameOptions({ table }: TableEntry, { renames, columnNames }: PlanContext): RenameOptions {
+function composeRenameOptions({ table }: TableEntry, { renames }: PlanContext): RenameOptions {
 	const [defaultDatabase, ...otherJoinGetDatabases] = findJoinGetDatabases(table);
 
-	return { renames, defaultDatabase, otherJoinGetDatabases, columnNames };
+	return { renames, defaultDatabase, otherJoinGetDatabases };
 }
 
 function findRequirements({ references }: RenamedSql, { renames }: PlanContext): string[] {

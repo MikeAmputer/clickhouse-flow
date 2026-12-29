@@ -9,16 +9,28 @@
  *   influences    shop.orders.status, filter
  *                 shop.orders.id, group
  *
+ * `resolveQueryNames` and `resolveConditionNames` return only what the names mean. `tableMentions` are the places where a
+ * condition writes the name of its table: `orders` in orders.id > 1. A name is left out if the table also has a column
+ * `orders`: if that is a Tuple with an element `id`, ClickHouse takes the element, and we do not know the types.
+ *
  * It follows the name rules of the analyzer of ClickHouse with its default settings, and is compared with a real server
  * by dev/check-columns.mjs. What it cannot follow is listed in `gaps`: it never guesses.
  */
-import { findExpressionNames, findQueryNames } from '@/app/schema/names';
+import { findExpressionNames, findQueryNames, type NameUse } from '@/app/schema/names';
 import type { Expression, Query } from '@/app/schema/parser';
-import { createContext, createEnvironment, createScope, type Context, type Scope } from './context';
-import { evaluate } from './expressions';
+import { createContext, createEnvironment, createScope, type Context, type Relation, type Scope } from './context';
+import { collectAliases, evaluate, evaluateAll } from './expressions';
 import { resolveQuery } from './queries';
 import { createTableRelation } from './relations';
-import type { Catalog, ColumnSource, ExpressionLineage, NameDatabases, OutputColumn, QueryLineage } from './types';
+import type {
+	Catalog,
+	ColumnSource,
+	ExpressionLineage,
+	NameDatabases,
+	OutputColumn,
+	QueryLineage,
+	ResolvedNames,
+} from './types';
 
 export type * from './types';
 
@@ -51,4 +63,44 @@ export function resolveExpressionColumns(
 	const sources: ColumnSource[] = evaluate(context, expression, createEnvironment(scope));
 
 	return { sources, gaps: [...context.gaps.values()] };
+}
+
+export function resolveQueryNames(
+	sql: string,
+	query: Query,
+	names: readonly NameUse[],
+	catalog: Catalog,
+	databases: NameDatabases,
+	maxSteps: number,
+): ResolvedNames {
+	const context: Context = createContext(sql, names, catalog, databases, maxSteps);
+
+	resolveQuery(context, query, null);
+
+	return { sets: context.setMeanings, tableMentions: [] };
+}
+
+export function resolveConditionNames(
+	sql: string,
+	conditions: readonly Expression[],
+	names: readonly NameUse[],
+	table: string,
+	catalog: Catalog,
+	databases: NameDatabases,
+	maxSteps: number,
+): ResolvedNames {
+	const context: Context = createContext(sql, names, catalog, databases, maxSteps);
+	const scope: Scope = createScope(null);
+	const relation: Relation = createTableRelation(context, table, null);
+
+	scope.relations.push({ relation, side: 'left', using: [] });
+	conditions.forEach((condition) => collectAliases(condition, scope.aliases));
+	evaluateAll(context, conditions, createEnvironment(scope));
+
+	return {
+		sets: context.setMeanings,
+		tableMentions: [...context.tableMentions.values()]
+			.filter((mention) => mention.relation === relation)
+			.map(({ range }) => range),
+	};
 }

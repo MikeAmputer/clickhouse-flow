@@ -23,6 +23,7 @@ function makeTable(fullName: string, presentationName: string, columnNames: stri
 		sortingKey: '',
 		primaryKey: '',
 		samplingKey: '',
+		computedNames: [],
 		refreshable: null,
 		asSelect: null,
 		createCommand: '',

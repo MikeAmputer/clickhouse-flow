@@ -27,6 +27,12 @@
  * An item without an alias gets its name from ClickHouse: `price + 1` becomes `plus(price, 1)`. ch-flow keeps the text
  * without spaces, and `isNameExact` is false.
  *
+ *   SetMeaning     what a name after IN is. `local`: a column, an alias, an argument of a lambda or something in FROM or
+ *                  WITH. `table`: another table. `unknown`: `o.ids` where `o` is in FROM, but has no column `ids`, or a
+ *                  column of the SELECT around it, which only the new analyzer of ClickHouse sees
+ *
+ * If a name after IN means different things in different places, because it is in an alias, `table` wins.
+ *
  * `Catalog` returns the columns of a table by its full name, or null if it is not loaded.
  *
  * `NameDatabases` are the databases of names that are written without one. See references.ts.
@@ -125,6 +131,13 @@ export type QueryLineage = {
 export type ExpressionLineage = {
 	sources: ColumnSource[];
 	gaps: LineageGap[];
+};
+
+export type SetMeaning = 'local' | 'unknown' | 'table';
+
+export type ResolvedNames = {
+	sets: ReadonlyMap<number, SetMeaning>;
+	tableMentions: SourceRange[];
 };
 
 export type CatalogColumn = {

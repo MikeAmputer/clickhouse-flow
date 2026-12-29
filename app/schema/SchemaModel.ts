@@ -32,6 +32,9 @@ import {
 	type Lookup,
 	type TableRead,
 } from './references';
+import { listStatementNames, resolveSourceNames, type SourceNames } from './setNames';
+import { createCatalog } from './catalog';
+import type { Catalog } from './columnLineage';
 
 export class SchemaModel {
 	private tables: Map<string, TableEntry>;
@@ -76,12 +79,16 @@ export class SchemaModel {
 		});
 
 		const seenTransitions: Map<string, TableTransition> = new Map();
+		const catalog: Catalog = createCatalog(this.tables);
+
+		this.tables.forEach((entry) => {
+			entry.columns.sort((a, b) => a.position - b.position);
+		});
 
 		this.tables.forEach((entry, key) => {
-			entry.columns.sort((a, b) => a.position - b.position);
 			const declaredTransitions: TableTransition[] = [
-				...composeStatementTransitions(entry, respectJoins),
-				...composeReferenceTransitions(entry, respectJoins, this.tables),
+				...composeStatementTransitions(entry, respectJoins, catalog),
+				...composeReferenceTransitions(entry, respectJoins, this.tables, catalog),
 			];
 			const tableTransitions: TableTransition[] = entry.createdBy
 				? [...declaredTransitions, { source: entry.createdBy, target: key, isJoin: false }]
@@ -282,11 +289,10 @@ function composeFullTableName(database: string, table: string): string {
 	return `${database}.${table}`;
 }
 
-function composeStatementTransitions(
-	{ fullName, table, definition }: TableEntry,
-	respectJoins: boolean,
-): TableTransition[] {
-	const { viewTarget, names }: ObjectDefinition = definition;
+function composeStatementTransitions(entry: TableEntry, respectJoins: boolean, catalog: Catalog): TableTransition[] {
+	const { fullName, table, definition }: TableEntry = entry;
+	const { viewTarget }: ObjectDefinition = definition;
+	const names: NameUse[] = listStatementNames(entry, catalog);
 	const targets: TableTransition[] = viewTarget ? [{ source: fullName, target: viewTarget, isJoin: false }] : [];
 
 	return [...targets, ...composeReadTransitions(findReads(names, table.database, null), fullName, respectJoins)];
@@ -305,13 +311,15 @@ function composeReadTransitions(reads: TableRead[], fullName: string, respectJoi
 }
 
 function composeReferenceTransitions(
-	{ fullName, table, definition }: TableEntry,
+	entry: TableEntry,
 	respectJoins: boolean,
 	tables: ReadonlyMap<string, TableEntry>,
+	catalog: Catalog,
 ): TableTransition[] {
+	const { fullName, table, definition }: TableEntry = entry;
 	const { names, bufferTarget, dictionarySource, mayBeInConfig, loading }: ObjectDefinition = definition;
 	const mayBeRemote: boolean = loading?.isRemote ?? false;
-	const sourceNames: NameUse[] = loading?.sourceText?.names ?? [];
+	const { names: sourceNames }: SourceNames = resolveSourceNames(entry, catalog);
 	const result: TableTransition[] = dictionarySource
 		? [{ source: dictionarySource, target: fullName, isJoin: false, mayBeRemote, mayBeInConfig }]
 		: [];
@@ -320,9 +328,7 @@ function composeReferenceTransitions(
 		result.push({ source: fullName, target: bufferTarget, isJoin: false });
 	}
 
-	const reads: TableRead[] = findReads(sourceNames, serverDefaultDatabase, serverDefaultDatabase, (sources, column) =>
-		hasColumn(tables, loading?.table ? [loading.table, ...sources] : sources, column),
-	);
+	const reads: TableRead[] = findReads(sourceNames, serverDefaultDatabase, serverDefaultDatabase);
 
 	result.push(
 		...composeReadTransitions(reads, fullName, respectJoins).map((transition) => ({ ...transition, mayBeRemote })),
@@ -346,10 +352,6 @@ function composeReferenceTransitions(
 	}
 
 	return result;
-}
-
-export function hasColumn(tables: ReadonlyMap<string, TableEntry>, names: readonly string[], column: string): boolean {
-	return names.some((name) => tables.get(name)?.columns.some((known) => known.name === column));
 }
 
 function findOwner({ database, name }: ChTable, owners: ReadonlyMap<string, string>): string | null {

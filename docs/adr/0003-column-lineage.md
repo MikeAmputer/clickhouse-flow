@@ -61,7 +61,7 @@ flowchart LR
 - A name is first an argument of a lambda, then an alias of the same `SELECT`, then a column of a table, and then something in the `SELECT` around it.
 - Inside one `SELECT`, an alias sees the names of the place where it is written. In `id + 1 AS a, arrayMap(id -> id + a, prices)`, the `id` in `a` is the column, not the argument. An alias inside a lambda is not visible outside of it. Older versions of ClickHouse take the argument.
 - An alias of an outer `SELECT` is resolved in the `SELECT` that uses it. In `WITH amount > 5 AS big SELECT id FROM orders WHERE id IN (SELECT id FROM refunds WHERE big)`, `amount` is a column of `refunds`.
-- After `IN`, a name is first an expression, then something in `FROM`, then a name from `WITH`, and then a table. `id IN goods` uses all columns of `goods`.
+- After `IN`, a name is first an expression, then something in `FROM`, then a name from `WITH`, and then a table. `id IN goods` uses all columns of `goods`. The links between tables and the sandbox take this answer from here too, through `setNames.ts`.
 - An alias is not visible inside its own expression: in `sum(amount) AS amount`, the inner `amount` is the column. The same holds for a subquery: in `WITH (SELECT day FROM days) AS day`, the inner `day` is the column.
 - With `USING`, the value comes from the left table, for `RIGHT JOIN` from the right one, for `FULL JOIN` from both.
 - `*` has no `MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns.

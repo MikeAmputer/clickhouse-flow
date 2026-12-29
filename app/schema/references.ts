@@ -9,21 +9,15 @@
  *                                   (as ClickHouse 26.3 and newer do), then the database of the object
  *   QUERY or WHERE of a dictionary  every name in it is in the database `default`: tables, dictionaries and Join tables
  *
- * There, `x IN ids` and in(x, ids) may also mean a column, and ClickHouse looks for a column first. So `mayBeColumn` is
- * true if any table that the text reads has a column `ids`.
+ * `addDefaultDatabase` writes `default` into these last names, for the sandbox.
  *
- * `addDefaultDatabase` writes `default` into all these names. The sandbox must never read a real table by mistake, so
- * here `ids` is a column only if a table of the same SELECT has it:
- *
- *   SELECT id FROM shop.orders WHERE id IN ids                         the column shop.orders.ids
- *   SELECT id FROM (SELECT id FROM shop.orders) WHERE id IN ids        the table default.ids
+ * `x IN ids` and in(x, ids) may also mean a column. setNames.ts removes such names first.
  *
  * A dictionary may also come from the config of the server. Such dictionaries have no database, and we don't load them. So
  * `mayBeInConfig` is true if the name of a dictionary has no database: if we don't find it, it isn't a broken reference.
  */
 import type { ChTable } from '@/app/db/tables';
-import type { SourceText } from './definition';
-import { contains, findInnermost, type NameUse } from './names';
+import type { NameUse } from './names';
 import type { Name, SourceRange } from './parser';
 import type { TableArgument } from './rules/tableArguments';
 
@@ -39,14 +33,11 @@ export type Lookup = {
 	mayBeInConfig: boolean;
 };
 
-export type HasColumn = (tables: readonly string[], column: string) => boolean;
-
 type ReadKind = (typeof readOrder)[number];
 
 type FoundRead = Omit<TableRead, 'mayBeInConfig'> & {
 	kind: ReadKind;
 	mayBeInConfig?: boolean;
-	bareSet?: string;
 };
 
 const readOrder = ['from', 'from-dictionary', 'comma', 'join', 'join-dictionary', 'in', 'in-function'] as const;
@@ -86,22 +77,7 @@ export function findLookups(
 	});
 }
 
-export function addDefaultDatabase(
-	{ names, selects }: SourceText,
-	loadedTable: string | null,
-	hasColumn: HasColumn,
-): NameUse[] {
-	const findSelect = (node: SourceRange): SourceRange | null =>
-		findInnermost(selects.filter((select) => contains(select, node)));
-	const listTablesOf = (select: SourceRange | null): string[] => [
-		...(select === null && loadedTable !== null ? [loadedTable] : []),
-		...names
-			.filter(({ kind }) => kind === 'table' || kind === 'dictionary-table')
-			.filter(({ node }) => findSelect(node) === select)
-			.flatMap((use) => findReads([use], serverDefaultDatabase, serverDefaultDatabase))
-			.map(({ name }) => name),
-	];
-
+export function addDefaultDatabase(names: readonly NameUse[]): NameUse[] {
 	return names.map((use): NameUse => {
 		switch (use.kind) {
 			case 'table':
@@ -115,12 +91,8 @@ export function addDefaultDatabase(
 			case 'set': {
 				const [name, table] = use.node.parts;
 
-				if (table || use.isCommonTable || use.mayBeColumn) {
-					return use;
-				}
-
-				return hasColumn(listTablesOf(findSelect(use.node)), name.text)
-					? { ...use, mayBeColumn: true }
+				return table || use.isCommonTable
+					? use
 					: { ...use, node: { ...use.node, parts: [composeDefaultName(name), name] } };
 			}
 			default:
@@ -133,12 +105,7 @@ function composeDefaultName({ start }: SourceRange): Name {
 	return { text: serverDefaultDatabase, isQuoted: false, start, end: start };
 }
 
-export function findReads(
-	names: readonly NameUse[],
-	database: string,
-	defaultDatabase: string | null,
-	hasColumn: HasColumn = () => false,
-): TableRead[] {
+export function findReads(names: readonly NameUse[], database: string, defaultDatabase: string | null): TableRead[] {
 	const resolve = (first: Name, second: Name | undefined, isCommonTable: boolean): string | null => {
 		if (second) {
 			return `${first.text}.${second.text}`;
@@ -181,7 +148,6 @@ export function findReads(
 									name,
 									isJoin: true,
 									mayBeColumn: use.mayBeColumn,
-									bareSet: second ? undefined : first.text,
 								},
 							];
 				}
@@ -190,18 +156,11 @@ export function findReads(
 			}
 		})
 		.sort((a, b) => readOrder.indexOf(a.kind) - readOrder.indexOf(b.kind));
-	const sources: FoundRead[] = reads.filter(({ kind }) => kind !== 'in' && kind !== 'in-function');
 
-	return reads.map(({ name, isJoin, mayBeColumn, mayBeInConfig = false, bareSet }) => ({
+	return reads.map(({ name, isJoin, mayBeColumn, mayBeInConfig = false }) => ({
 		name,
 		isJoin,
-		mayBeColumn:
-			mayBeColumn ||
-			(bareSet !== undefined &&
-				hasColumn(
-					sources.map((source) => source.name),
-					bareSet,
-				)),
+		mayBeColumn,
 		mayBeInConfig,
 	}));
 }

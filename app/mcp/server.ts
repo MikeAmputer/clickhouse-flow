@@ -85,6 +85,12 @@ type LineageSide = {
 	cycles?: string[][];
 	unresolvedReferences?: DescribedReference[];
 	partlyRead?: string[];
+	computedNames?: ComputedNames[];
+};
+
+type ComputedNames = {
+	table: string;
+	expressions: string[];
 };
 
 type TracedColumn = {
@@ -196,7 +202,7 @@ const edgeTypes =
 	'Edge types: "data" is a main source, a materialized view or a Buffer table writing to its target, or a TimeSeries table writing to its inner tables, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (in both directions when data is written through the Distributed table), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources.';
 
 const unresolvedReferences =
-	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing.';
+	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing. computedNames lists expressions that give the name of a dictionary or a Join table, such as concat(\'shop\', \'.countries\'). The name is known only when the query runs, so the link to that table is missing: say so when you present the lineage.';
 
 const columnLineage =
 	'With "column", one column is traced instead: edges then lead from column to column. transform is "copy" (the value as it is), "derive" (computed from it) or "aggregate" (computed from many rows). expressions is how the column "to" is computed, one per SELECT of a UNION. via is "query", "write" (passed on by name to or from another table), "computed" (a MATERIALIZED or ALIAS column) or "default" (only when an insert leaves the column out). Columns that filter, join, multiply (ARRAY JOIN), group or sort rows give no value, so they are not in edges: rowsAffectedBy lists those that decide which rows the traced column is made from, affectsRowsOf the objects whose rows are chosen by the traced column or by one made from it. Changing a column can break those too. namesInExpressions explains aliases used in expressions and conditions. mayBeIncomplete lists what could not be followed: say so when you present the result. unresolvedReferences and the paging work as without a column, but totalColumns is counted.';
@@ -366,6 +372,14 @@ function findPartlyRead(schema: Schema, names: string[]): string[] {
 	});
 }
 
+function findComputedNames(schema: Schema, names: string[]): ComputedNames[] {
+	return names.flatMap((name): ComputedNames[] => {
+		const expressions: string[] = schema.entries.get(name)?.definition.computedNames ?? [];
+
+		return expressions.length > 0 ? [{ table: name, expressions }] : [];
+	});
+}
+
 function describeCreation(entry: TableEntry | undefined): Creation {
 	return entry?.createdBy ? { createdBy: entry.createdBy } : {};
 }
@@ -394,6 +408,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 			.map((edge): Neighbor => ({ table: edge.to, type: edge.type })),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
 		...(listUnreadable(entry.definition).length > 0 && { partlyRead: true }),
+		...(entry.definition.computedNames.length > 0 && { computedNames: entry.definition.computedNames }),
 		lineageCaveat: caveat(schema),
 	};
 }
@@ -415,6 +430,7 @@ function describeWalk(
 	const names: string[] = [...onPage].filter((name) => !result.waitedOn.has(name));
 	const unresolved: DescribedReference[] = findUnresolved(schema, names, direction);
 	const partlyRead: string[] = findPartlyRead(schema, [...onPage]);
+	const computedNames: ComputedNames[] = direction === 'reads' ? findComputedNames(schema, names) : [];
 
 	const far: 'from' | 'to' = direction === 'writes' ? 'to' : 'from';
 	const next: number = offset + page.length;
@@ -438,6 +454,7 @@ function describeWalk(
 		...(cycles.length > 0 && { cycles }),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
 		...(partlyRead.length > 0 && { partlyRead }),
+		...(computedNames.length > 0 && { computedNames }),
 	};
 }
 
@@ -676,7 +693,7 @@ function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string):
 	);
 	const isCertain = ({ fullName }: TableEntry): boolean => owners.has(fullName) || uses.has(fullName);
 	const isLinked = ({ fullName, definition }: TableEntry): boolean =>
-		linked.has(fullName) || listUnreadable(definition).length > 0;
+		linked.has(fullName) || listUnreadable(definition).length > 0 || definition.computedNames.length > 0;
 	const uncertain: TableEntry[] = mentions.filter((entry) => !isCertain(entry) && isLinked(entry));
 	const others: TableEntry[] = mentions.filter((entry) => !isCertain(entry) && !isLinked(entry));
 

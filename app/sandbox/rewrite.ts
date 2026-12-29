@@ -6,7 +6,7 @@
  *
  *   FROM|JOIN database.table [AS alias]. Without an alias, `AS table` is added, so that columns qualified by the table
  *   name still resolve
- *   [NOT] IN database.table, in(expression, database.table), where a column of the same shape is left alone
+ *   [NOT] IN database.table, in(expression, database.table). setNames.ts removes the names of columns before
  *   database.table.column, which becomes table.column
  *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...), dictionary(...), joinGet*('database.table', ...)
  *
@@ -17,6 +17,9 @@
  *
  * A name that lacks its database is left as it is, unless it is an argument of a function. The QUERY and WHERE of a
  * dictionary get the database first, from `addDefaultDatabase` in references.ts.
+ *
+ * `renameCondition` is for the WHERE of a dictionary. ClickHouse writes `SELECT ... FROM <copy> WHERE <condition>` itself, so
+ * the copy cannot get an alias there. `orders.id > 1` gets the full name of the copy instead.
  *
  * `composeLocalEngine` takes the engine of a table and drops its replication, storage settings and TTL, unless it must
  * stay.
@@ -50,7 +53,6 @@ export type RenameOptions = {
 	renames: ReadonlyMap<string, QualifiedName>;
 	defaultDatabase: string;
 	otherJoinGetDatabases?: readonly string[];
-	columnNames: ReadonlySet<string>;
 };
 
 export type NamedSql = {
@@ -114,6 +116,21 @@ export function renameTables(
 	otherEdits: readonly Edit[] = [],
 ): RenamedSql {
 	return createRenamer({ sql, names }, options, otherEdits)(range);
+}
+
+export function renameCondition(
+	{ sql, names }: Omit<NamedSql, 'range'>,
+	options: RenameOptions,
+	tableMentions: readonly SourceRange[],
+	copy: QualifiedName | null,
+): RenamedSql {
+	const mentioned: ReadonlySet<number> = new Set(tableMentions.map(({ start }) => start));
+
+	return renameTables(
+		{ sql, names: names.filter(({ node }) => !mentioned.has(node.start)) },
+		options,
+		copy ? tableMentions.map((mention) => replaceRange(mention, quoteTable(copy))) : [],
+	);
 }
 
 function createRenamer(
@@ -316,10 +333,7 @@ function renameTable(node: TableName, hasAlias: boolean, { renames }: RenameOpti
 	return { edits: renamed ? [replaceRange(node, `${quoteTable(renamed)}${alias}`)] : [], reference };
 }
 
-function renameSet(
-	{ node, mayBeColumn }: NameUse & { kind: 'set' },
-	{ renames, columnNames }: RenameOptions,
-): Renaming {
+function renameSet({ node }: NameUse & { kind: 'set' }, { renames }: RenameOptions): Renaming {
 	const [{ text: first }, second] = node.parts;
 
 	if (!second) {
@@ -329,13 +343,7 @@ function renameSet(
 	const reference = `${first}.${second.text}`;
 	const renamed: QualifiedName | undefined = renames.get(reference);
 
-	if (!renamed) {
-		return mayBeColumn || columnNames.has(first) || columnNames.has(reference)
-			? { edits: [] }
-			: { edits: [], reference };
-	}
-
-	return { edits: [replaceRange(node, quoteTable(renamed))], reference };
+	return { edits: renamed ? [replaceRange(node, quoteTable(renamed))] : [], reference };
 }
 
 function renameQualifier(

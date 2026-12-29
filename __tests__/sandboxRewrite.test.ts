@@ -1,26 +1,28 @@
 import {
 	composeColumnList,
 	composeLocalEngine as composeEngine,
+	renameCondition,
 	renameTables,
 	rewriteDictionary,
 	type RenamedSql,
 	type RenameOptions,
 } from '../app/sandbox/rewrite';
 import { readDefinition, type ObjectDefinition } from '../app/schema/definition';
-import { findMentionedNames, findQueryNames, type NameUse } from '../app/schema/names';
+import type { TableEntry } from '../app/schema/SchemaModel';
+import { findMentionedNames, findQueryNames } from '../app/schema/names';
 import { parseSelectQuery, quoteIdentifier, quoteString, type CreateStatement } from '../app/schema/parser';
 import { addDefaultDatabase } from '../app/schema/references';
+import { resolveSourceNames, type SourceNames } from '../app/schema/setNames';
 
-const optionsFor = (names: string[], columns: string[] = []): RenameOptions => ({
+const optionsFor = (names: string[]): RenameOptions => ({
 	renames: new Map(names.map((name) => [name, { database: 'box', table: `copy_${name.replace('.', ':')}` }])),
 	defaultDatabase: 'shop',
-	columnNames: new Set(columns),
 });
 
 const define = (createCommand: string): ObjectDefinition => readDefinition({ database: 'shop', createCommand });
 
-const rename = (sql: string, names: string[], columns: string[] = []): RenamedSql =>
-	renameTables({ sql, names: findQueryNames(parseSelectQuery(sql)!.value) }, optionsFor(names, columns));
+const rename = (sql: string, names: string[]): RenamedSql =>
+	renameTables({ sql, names: findQueryNames(parseSelectQuery(sql)!.value) }, optionsFor(names));
 
 const extractColumnList = (createCommand: string): string | null =>
 	composeColumnList(createCommand, define(createCommand), optionsFor([]), () => null)?.sql ?? null;
@@ -31,7 +33,7 @@ const composeLocalEngine = (engineFull: string, settings: Record<string, string>
 	return composeEngine({ engine: '', createCommand }, define(createCommand), optionsFor([]), settings).sql;
 };
 
-const sqlOf = (sql: string, names: string[], columns: string[] = []): string => rename(sql, names, columns).sql;
+const sqlOf = (sql: string, names: string[]): string => rename(sql, names).sql;
 
 describe('renameTables', () => {
 	test('keeps the table name as an alias, so that qualified columns still resolve', () => {
@@ -120,13 +122,8 @@ describe('renameTables', () => {
 		expect(sqlOf(`SELECT 1 FROM shop.a AS a WHERE a.id ${condition}`, ['shop.blocked'])).toContain(expected);
 	});
 
-	test.each([
-		['a column of an alias', 'SELECT 1 FROM shop.a AS s WHERE 1 IN (s.ids)', []],
-		['a column of a table without an alias', 'SELECT 1 FROM shop.events WHERE 1 IN (events.ids)', []],
-		['a field of a nested column', 'SELECT 1 FROM shop.a AS s WHERE 1 IN (tags.ids)', ['tags.ids']],
-		['a number', 'SELECT 1 FROM shop.a AS s WHERE 1 IN (1.5)', []],
-	])('does not take %s after IN for a table', (_, sql, columns) => {
-		expect(rename(sql, [], columns).references).toHaveLength(1);
+	test('does not take a number after IN for a table', () => {
+		expect(rename('SELECT 1 FROM shop.a AS s WHERE 1 IN (1.5)', []).references).toHaveLength(1);
 	});
 
 	test('reports an unknown table after IN', () => {
@@ -285,12 +282,6 @@ describe('renameTables', () => {
 
 		expect(sqlOf(sql, ['shop.s'])).toBe(`SELECT ${name}(a.x, \`box\`.\`copy_shop:s\`) FROM shop.a AS a`);
 		expect(rename(sql, []).references).toEqual(['shop.s', 'shop.a']);
-	});
-
-	test('leaves a column as the second argument of in() alone', () => {
-		const sql = 'SELECT in(a.x, a.y), in(x, n.y), in(x, (1, 2)) FROM shop.a AS a';
-
-		expect(rename(sql, [], ['n.y']).references).toEqual(['shop.a']);
 	});
 
 	test.each(["'j'", 'j', '`j`'])('reads the table that joinGet names as %s in the default database', (name) => {
@@ -458,17 +449,20 @@ describe('the source of a dictionary', () => {
 	const quotedFeed = "'box.copy_default:feed'";
 	const renameSource = (parameter: 'QUERY' | 'WHERE', text: string): RenamedSql => {
 		const table: string = parameter === 'WHERE' ? "DB 'shop' TABLE 'a' " : '';
-		const { loading } = define(
+		const definition: ObjectDefinition = define(
 			`CREATE DICTIONARY shop.dict (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${table}${parameter} ${quoteString(text)}))`,
 		);
 		const columns: Record<string, string[]> = { 'shop.a': ['id', 'ids'], 'default.feed': ['id'] };
-		const names: NameUse[] = addDefaultDatabase(loading!.sourceText!, loading!.table, (tables, column) =>
-			tables.some((name) => columns[name]?.includes(column)),
+		const { names, tableMentions }: SourceNames = resolveSourceNames(
+			{ definition } as TableEntry,
+			(name) => columns[name]?.map((column) => ({ name: column, isInAsterisk: true })) ?? null,
 		);
 
-		return renameTables(
-			{ sql: text, names },
+		return renameCondition(
+			{ sql: text, names: addDefaultDatabase(names) },
 			{ ...optionsFor(['default.feed', 'shop.a']), defaultDatabase: 'default' },
+			tableMentions,
+			{ database: 'box', table: 'copy_shop:a' },
 		);
 	};
 
@@ -503,7 +497,7 @@ describe('the source of a dictionary', () => {
 		['QUERY', 'WITH [1] AS list SELECT id FROM feed WHERE id IN list', ['default.feed']],
 		['QUERY', 'WITH list AS (SELECT 1) SELECT id FROM feed WHERE id IN list', ['default.feed']],
 		['WHERE', 'id IN ids', []],
-		['WHERE', '1 IN a.ids', []],
+		['QUERY', 'SELECT 1 FROM feed WHERE 1 IN feed', ['default.feed']],
 	] as const)('a column, an alias or a common table is not a table: %s %s', (parameter, text, references) => {
 		const renamed: RenamedSql = renameSource(parameter, text);
 
@@ -515,8 +509,42 @@ describe('the source of a dictionary', () => {
 		['QUERY', 'SELECT id FROM (SELECT id FROM shop.a) WHERE id IN ids'],
 		['QUERY', 'SELECT id FROM shop.a WHERE id IN (SELECT id FROM feed WHERE id IN ids)'],
 		['QUERY', 'SELECT id FROM shop.unknown WHERE id IN ids'],
+		['QUERY', 'SELECT id FROM feed WHERE id IN ids UNION ALL SELECT n FROM (SELECT 5 AS ids, 1 AS n)'],
+		[
+			'QUERY',
+			'SELECT id FROM feed AS ids WHERE id IN (SELECT id FROM shop.a AS a WHERE id IN (SELECT 1 WHERE 1 IN ids))',
+		],
 		['WHERE', 'id IN (SELECT id FROM feed WHERE id IN ids)'],
-	] as const)('a column that the same SELECT does not read is a table: %s %s', (parameter, text) => {
+	] as const)('a name that this SELECT does not have is a table: %s %s', (parameter, text) => {
 		expect(renameSource(parameter, text).references).toContain('default.ids');
+	});
+
+	const copy = '`box`.`copy_shop:a`';
+
+	test.each([
+		['a.id > 1', `${copy}.id > 1`],
+		['shop.a.id > 1 AND id < 9', `${copy}.id > 1 AND id < 9`],
+		['`shop`.`a`.`id` > 1', `${copy}.\`id\` > 1`],
+		['1 IN a.ids', `1 IN ${copy}.ids`],
+		['id IN a', `id IN ${copy}`],
+		['a.unknown = 1', `${copy}.unknown = 1`],
+		['arrayExists(x -> x = a.id, [2])', `arrayExists(x -> x = ${copy}.id, [2])`],
+		['arrayExists(id -> id = a.id, [2])', `arrayExists(id -> id = ${copy}.id, [2])`],
+		['(1 AS id) = a.id', `(1 AS id) = ${copy}.id`],
+		[
+			'exists(SELECT 1 FROM feed WHERE feed.id = a.id)',
+			`exists(SELECT 1 FROM ${feed} AS \`feed\` WHERE feed.id = ${copy}.id)`,
+		],
+		['shop.a.id IN (SELECT shop.a.id FROM shop.a)', `${copy}.id IN (SELECT \`a\`.id FROM ${copy} AS \`a\`)`],
+	])('the name of the table in a condition becomes the name of the copy: %s', (condition, expected) => {
+		expect(renameSource('WHERE', condition).sql).toBe(expected);
+	});
+
+	test.each([
+		'arrayExists(a -> a.id = 5, [tuple(5)])',
+		'(tuple(1) AS a).1 = 1 AND a.1 = 1',
+		'id IN (SELECT a.id FROM feed AS a)',
+	])('a lambda argument, an alias and another table of that name stay: %s', (condition) => {
+		expect(renameSource('WHERE', condition).sql).toBe(condition.replace('FROM feed', `FROM ${feed}`));
 	});
 });

@@ -1,4 +1,6 @@
 import { SchemaModel } from '../app/schema/SchemaModel';
+import { readDefinition } from '../app/schema/definition';
+import { quoteString } from '../app/schema/parser';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 import { findLoopingViews, planSandbox, type SandboxPlan, type SandboxTarget } from '../app/sandbox/plan';
@@ -58,16 +60,23 @@ const dictionary: ChTable = makeObject('dict', 'Dictionary', {
 		"CREATE DICTIONARY d.dict (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'd' TABLE 'feed' USER 'u' PASSWORD '[HIDDEN]')) LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())",
 });
 
-const plan = (objects: ChTable[], start: string, overrides: Partial<SandboxTarget> = {}): SandboxPlan => {
-	const columns: ChColumn[] = objects.map((object) => ({
-		database: object.database,
-		table: object.name,
-		name: 'id',
-		type: 'UInt64',
-		position: 1,
-		defaultKind: '',
-		defaultExpression: '',
-	}));
+const plan = (
+	objects: ChTable[],
+	start: string,
+	overrides: Partial<SandboxTarget> = {},
+	columnNames: string[] = ['id'],
+): SandboxPlan => {
+	const columns: ChColumn[] = objects.flatMap((object) =>
+		columnNames.map((name, index) => ({
+			database: object.database,
+			table: object.name,
+			name,
+			type: 'UInt64',
+			position: index + 1,
+			defaultKind: '',
+			defaultExpression: '',
+		})),
+	);
 	const model = new SchemaModel(objects, columns, true);
 	const selection = selectSandboxObjects(model);
 
@@ -670,6 +679,34 @@ describe('dictionaries', () => {
 		);
 		expect(steps.indexOf('dictionary d.inner')).toBeLessThan(steps.indexOf('dictionary d.dict'));
 		expect(result.warnings.has('d.dict')).toBe(false);
+	});
+
+	const conditionOf = (condition: string, columnNames: string[] = ['id']): string | undefined => {
+		const loaded: ChTable = loadingFrom(`CLICKHOUSE(DB 'd' TABLE 'feed' WHERE ${quoteString(condition)})`);
+		const createCommand: string | null | undefined = statementOf(
+			plan([table('feed'), loaded], 'feed', {}, columnNames),
+			'dictionary',
+			'dict',
+		);
+
+		return readDefinition({ database: 'box', createCommand: createCommand ?? '' }).loading?.sourceText?.text;
+	};
+
+	test('with a condition use the copy for the name of the table', () => {
+		expect(conditionOf('feed.id > 1')).toBe(`${nameOf('table', 'feed')}.id > 1`);
+	});
+
+	test('with a condition keep a name that is also a column, because it may be an element of a Tuple', () => {
+		expect(conditionOf('feed.id = 1', ['id', 'feed'])).toBe('feed.id = 1');
+	});
+
+	test('with a query do not load if an alias of another SELECT only looks like the name after IN', () => {
+		const query = 'SELECT id FROM d.feed WHERE id IN ids UNION ALL SELECT n FROM (SELECT 5 AS ids, 1 AS n)';
+		const loaded: ChTable = loadingFrom(`CLICKHOUSE(QUERY '${query}')`);
+
+		expect(plan([table('feed'), loaded], 'feed').notes.get('d.dict')).toContain(
+			'Its query reads default.ids, which is not part of the sandbox.',
+		);
 	});
 
 	test('with a query load from the copies of the tables it reads', () => {

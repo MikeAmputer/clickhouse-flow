@@ -69,6 +69,7 @@ export type TableProps = {
 	primaryKey: string;
 	samplingKey: string;
 	projections?: Projection[];
+	computedNames: string[];
 	refreshable: RefreshableProps | null;
 	asSelect: string | null;
 	createCommand: string;
@@ -237,6 +238,7 @@ const TableCardContent = memo(function TableCardContent({
 					hasOwnData={table.hasOwnData}
 					openState={[columnsOpen, setColumnsOpen]}
 					highlight={query}
+					computedNames={table.computedNames}
 					note={
 						hiddenColumnMatches > 0
 							? `${hiddenColumnMatches} column${hiddenColumnMatches === 1 ? '' : 's'} match`
