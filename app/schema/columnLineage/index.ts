@@ -14,7 +14,7 @@
  * `orders`: if that is a Tuple with an element `id`, ClickHouse takes the element, and we do not know the types.
  *
  * It follows the name rules of the analyzer of ClickHouse with its default settings, and is compared with a real server
- * by dev/check-columns.mjs. What it cannot follow is listed in `gaps`: it never guesses.
+ * by dev/tests/columnLineage. What it cannot follow is listed in `gaps`: it never guesses.
  */
 import { findExpressionNames, findQueryNames, type NameUse } from '@/app/schema/names';
 import type { Expression, Query } from '@/app/schema/parser';

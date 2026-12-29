@@ -161,7 +161,7 @@ The default is 100,000 steps for one query or one default expression, which take
 
 ## Check against a real server
 
-`EXPLAIN QUERY TREE` shows how ClickHouse resolved a query. `dev/check-columns.mjs` runs the queries of ClickHouse's own tests through both, and compares sources, transforms, influences and names. On ClickHouse 26.12.9, with all tests that create views, and with a random part of the tests for other queries (seed 7):
+`EXPLAIN QUERY TREE` shows how ClickHouse resolved a query. The test in `dev/tests/columnLineage/` runs the queries of ClickHouse's own tests through both, and compares sources, transforms, influences and names. On ClickHouse 26.12.9, with all tests that create views, and with a random part of the tests for other queries (seed 7):
 
 | | Compared | Equal | Different, with a gap | Different, without a gap |
 |---|---|---|---|---|
@@ -209,7 +209,7 @@ The last column is the one to look at. We know these reasons:
 | What the panel and MCP share: gaps as sentences, influences and names listed once | `app/schema/columnSummary.ts` |
 | The tool on the canvas | `app/components/columnLineage/` |
 | `get_lineage` with a column, and the uses for `find_usages` | `app/mcp/columnLineage.ts` |
-| The check against a server | `dev/check-columns.mjs` |
+| The check against a server | `dev/tests/columnLineage/` |
 
 ## Consequences
 

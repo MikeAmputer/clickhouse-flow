@@ -113,7 +113,8 @@ Every second of `npm test` is paid by each developer and pipeline, so the reposi
 - When a component holds logic worth testing, move that logic to a plain function and test the function. A hook with logic of its own may be tested with `renderHook`, as in `__tests__/useSandbox.test.tsx`.
 - To check UI while working, use the browser preview or a temporary test. Name it `__tests__/tmp-<name>.test.tsx`, run only that file with `npm test -- tmp-<name>`, and delete it before finishing the task, whether it passed or not. Never commit it, and make sure that `git status` shows no `tmp-` files.
 - After changing the parser, compare it with a real server: `node --no-warnings dev/check-parser.mjs <path to a checkout of ClickHouse>` runs the statements of ClickHouse's own tests through both. It is not a part of `npm test`.
-- After changing `app/schema/columnLineage/`, compare it with a real server too: `CHECK_URL=... node --no-warnings dev/check-columns.mjs <path to a checkout of ClickHouse> views` and the same with `selects`. It creates tables, so start a separate container for it and never use the dev server. The ADR says which differences are expected.
+- Tests against a real ClickHouse server live in `dev/tests/`, one folder for each, with a `README.md` that says what the test is for, how it works and how to use it. What they have in common is in `dev/tests/shared/`. They start throwaway containers of their own, never use the dev server, and write to `reports/` in their folder, which git ignores. Never skip a test of ClickHouse by its name: let the server refuse it, and report the reason.
+- After changing `app/schema/columnLineage/`, run `node --no-warnings dev/tests/columnLineage/run.mjs <path to a checkout of ClickHouse> --sample 0.1`, or without `--sample` for all tests.
 - Don't raise the run time without need: no real timers or waiting, and no module reloads per test when one load is enough.
 
 ## Conventions

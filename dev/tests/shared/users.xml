@@ -1,0 +1,25 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <max_threads>2</max_threads>
+            <max_execution_time>5</max_execution_time>
+            <distributed_ddl_task_timeout>5</distributed_ddl_task_timeout>
+            <connect_timeout_with_failover_ms>200</connect_timeout_with_failover_ms>
+            <connect_timeout>1</connect_timeout>
+            <connections_with_failover_max_tries>1</connections_with_failover_max_tries>
+            <external_storage_connect_timeout_sec>1</external_storage_connect_timeout_sec>
+            <postgresql_connection_pool_wait_timeout>500</postgresql_connection_pool_wait_timeout>
+            <postgresql_connection_pool_retries>1</postgresql_connection_pool_retries>
+            <remote_fs_read_backoff_max_tries>1</remote_fs_read_backoff_max_tries>
+            <s3_max_single_read_retries>1</s3_max_single_read_retries>
+            <s3_max_unexpected_write_error_retries>1</s3_max_unexpected_write_error_retries>
+            <azure_max_single_read_retries>1</azure_max_single_read_retries>
+            <azure_max_unexpected_write_error_retries>1</azure_max_unexpected_write_error_retries>
+            <http_max_tries>1</http_max_tries>
+            <http_connection_timeout>1</http_connection_timeout>
+            <azure_sdk_max_retries>0</azure_sdk_max_retries>
+            <database_atomic_wait_for_drop_and_detach_synchronously>0</database_atomic_wait_for_drop_and_detach_synchronously>
+            <fsync_metadata>0</fsync_metadata>
+        </default>
+    </profiles>
+</clickhouse>
