@@ -8,6 +8,7 @@ export interface ConfigFile {
 	exportConfig: ExportConfig;
 	canvasConfig: CanvasConfig;
 	stylingConfig: StylingConfig;
+	columnLineageConfig: ColumnLineageConfig;
 	mcpConfig: McpConfig;
 	sandboxConfig: SandboxConfig;
 }
@@ -52,6 +53,10 @@ export interface StylingConfig {
 	materializedViewStyle: MaterializedViewStyle;
 }
 
+export interface ColumnLineageConfig {
+	maxSteps: number;
+}
+
 export interface McpConfig {
 	enabled: boolean;
 	token?: string;
@@ -89,6 +94,9 @@ const defaultConfig: ConfigFile = {
 		influenceEdgeStyle: 'NONE',
 		engineArgumentsStyle: 'SHORTEN_LONG',
 		materializedViewStyle: 'AS_SELECT',
+	},
+	columnLineageConfig: {
+		maxSteps: 100_000,
 	},
 	mcpConfig: {
 		enabled: false,
@@ -193,7 +201,14 @@ function removeBadlyShapedValues(config: ConfigFile): void {
 		return true;
 	});
 
-	const sections = ['exportConfig', 'canvasConfig', 'stylingConfig', 'mcpConfig', 'sandboxConfig'] as const;
+	const sections = [
+		'exportConfig',
+		'canvasConfig',
+		'stylingConfig',
+		'columnLineageConfig',
+		'mcpConfig',
+		'sandboxConfig',
+	] as const;
 
 	sections.forEach((section) => {
 		if (config[section] != null && !isObject(config[section])) {
@@ -357,6 +372,8 @@ function substituteEnv(config: ConfigFile) {
 		config.stylingConfig.materializedViewStyle ??
 		defaultConfig.stylingConfig.materializedViewStyle;
 
+	config.columnLineageConfig = { maxSteps: resolveMaxSteps(config.columnLineageConfig?.maxSteps) };
+
 	config.mcpConfig ??= { ...defaultConfig.mcpConfig };
 
 	config.mcpConfig.enabled = ENV.CHF_MCP_ENABLED ?? config.mcpConfig.enabled ?? defaultConfig.mcpConfig.enabled;
@@ -364,6 +381,18 @@ function substituteEnv(config: ConfigFile) {
 	config.mcpConfig.token = ENV.CHF_MCP_TOKEN ?? config.mcpConfig.token;
 
 	config.sandboxConfig = resolveSandboxConfig(config.sandboxConfig ?? {});
+}
+
+function resolveMaxSteps(fromFile: unknown): number {
+	const maxSteps: unknown = ENV.CHF_COLUMN_LINEAGE_MAX_STEPS ?? fromFile ?? defaultConfig.columnLineageConfig.maxSteps;
+
+	if (typeof maxSteps === 'number' && Number.isInteger(maxSteps) && maxSteps > 0) {
+		return maxSteps;
+	}
+
+	console.error('Ignoring columnLineageConfig.maxSteps: expected a positive whole number.');
+
+	return defaultConfig.columnLineageConfig.maxSteps;
 }
 
 function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {

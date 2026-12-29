@@ -7,6 +7,7 @@ import { walk, type Edge } from '../app/mcp/lineage';
 import {
 	getConfig,
 	getDatabaseConfigs,
+	type ColumnLineageConfig,
 	type ConfigFile,
 	type DatabaseConfig,
 	type McpConfig,
@@ -96,8 +97,14 @@ const columns: ChColumn[] = [makeColumn('events', 'user_agent'), makeColumn('use
 
 const close: jest.Mock = jest.fn();
 
-const useConfig = (mcpConfig: McpConfig): void => {
-	jest.mocked(getConfig).mockReturnValue({ mcpConfig, stylingConfig } as ConfigFile);
+const columnLineageConfig: ColumnLineageConfig = { maxSteps: 100_000 };
+
+const useConfig = (mcpConfig: McpConfig, { maxSteps }: ColumnLineageConfig = columnLineageConfig): void => {
+	jest.mocked(getConfig).mockReturnValue({
+		mcpConfig,
+		stylingConfig,
+		columnLineageConfig: { maxSteps },
+	} as ConfigFile);
 };
 
 const request = (body: object, headers: Record<string, string> = {}): Request =>
@@ -1409,6 +1416,26 @@ describe('get_lineage with a column', () => {
 		expect(JSON.stringify(result)).not.toContain('writes to flow.lost');
 	});
 
+	test('an object that needs more steps than the config allows is named in the result and in the log, once', async () => {
+		const warn: jest.SpyInstance = jest.spyOn(console, 'warn').mockImplementation(() => {});
+		const incomplete = { table: 'flow.totals_mv', reason: 'needs more than 1 steps to follow, so ch-flow stopped' };
+
+		useConfig({ enabled: true }, { maxSteps: 1 });
+
+		expect(await trace({ table: 'totals', column: 'total', direction: 'upstream' })).toMatchObject({
+			upstream: { mayBeIncomplete: expect.arrayContaining([incomplete]) },
+		});
+		await callJson('find_usages', { connection: 'flow', identifier: 'orders.amount' });
+
+		const messages: string[] = warn.mock.calls
+			.map(([message]) => message)
+			.filter((message) => message.includes('"flow.totals_mv"'));
+
+		expect(messages).toEqual([
+			'Column lineage of "flow.totals_mv" in "flow" is incomplete: it needs more than 1 steps. To allow more, raise columnLineageConfig.maxSteps or CHF_COLUMN_LINEAGE_MAX_STEPS.',
+		]);
+	});
+
 	test('a local table on another cluster is not a broken reference, but the lineage may be incomplete', async () => {
 		jest
 			.mocked(getTables)
@@ -2217,6 +2244,7 @@ describe('display settings', () => {
 	])('styling setting %o does not change any result', async (override) => {
 		jest.mocked(getConfig).mockReturnValue({
 			mcpConfig: { enabled: true },
+			columnLineageConfig,
 			stylingConfig: { ...stylingConfig, ...override },
 		} as ConfigFile);
 
@@ -2227,7 +2255,11 @@ describe('display settings', () => {
 		{ canvasConfig: { snapToGrid: false, gridSize: 99, backgroundColor: '#ff0000', autoFitView: false } },
 		{ exportConfig: { padding: 500 } },
 	])('app setting %o does not change any result', async (override) => {
-		jest.mocked(getConfig).mockReturnValue({ mcpConfig: { enabled: true }, ...override } as ConfigFile);
+		jest.mocked(getConfig).mockReturnValue({
+			mcpConfig: { enabled: true },
+			columnLineageConfig,
+			...override,
+		} as ConfigFile);
 
 		expect(await snapshot()).toEqual(baseline);
 	});
@@ -2235,6 +2267,7 @@ describe('display settings', () => {
 	test('an enabled sandbox does not change any result', async () => {
 		jest.mocked(getConfig).mockReturnValue({
 			mcpConfig: { enabled: true },
+			columnLineageConfig,
 			sandboxConfig: {
 				enabled: true,
 				connectionSettings: { url: 'http://sandbox:8123', username: 'u', password: 'p' },

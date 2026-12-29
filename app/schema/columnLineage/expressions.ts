@@ -14,14 +14,28 @@
  *
  * arrayJoin(tags) repeats the row for every tag, so `tags` is also an influence. unnest is another name for it.
  *
- * The result does not depend on the place of an expression in its SELECT, so it is kept in the scope. Inside a lambda
- * it does, because a name may be an argument there.
+ * A result is kept in the SELECT or the lambda where the expression is resolved. Without that, the work doubles with
+ * every alias that is used twice: WITH a + a AS b, b + b AS c, c + c AS d ...
+ *
+ * `outerArguments` hide a gap, see lambdas.ts, so a result is kept with them. It is used again only where all of them are
+ * hidden too.
+ *
+ * Some queries still take too long, because an alias means something else in every subquery and in every lambda that calls
+ * it. After `maxSteps` expressions the rest is not resolved: a gap.
  */
 import { textOf, type Expression, type FunctionCall, type Name, type WindowDefinition } from '@/app/schema/parser';
 import { findTableArgumentRule, readTableArgument, type TableArgument } from '@/app/schema/tableArguments';
 import { isAggregateFunction } from './aggregates';
 import { findCommonTable } from './commonTables';
-import { addGap, scopeAround, type Context, type Environment, type Relation, type Scope } from './context';
+import {
+	addGap,
+	scopeAround,
+	type Context,
+	type Environment,
+	type Relation,
+	type Resolved,
+	type Scope,
+} from './context';
 import { explainNames } from './explanations';
 import { findName, readParts, resolveIdentifier } from './identifiers';
 import { addInfluences } from './influences';
@@ -37,12 +51,21 @@ const lookupFunctionRegex = /^(?:dictGet(?!Hierarchy|Children|Descendants)|joinG
 
 export function evaluate(context: Context, expression: Expression, environment: Environment): ColumnSource[] {
 	const { scope, lambdas, outerArguments, resolving }: Environment = environment;
-	const canKeep: boolean = lambdas.length === 0 && outerArguments.size === 0 && !resolving.has(expression);
-	const known: ColumnSource[] | undefined = canKeep ? scope.resolved.get(expression) : undefined;
+	const { resolved }: Pick<Scope, 'resolved'> = lambdas[0] ?? scope;
+	const canKeep = !resolving.has(expression);
+	const known: Resolved | undefined = canKeep ? resolved.get(expression) : undefined;
 
-	if (known) {
-		return known;
+	if (known && [...known.outerArguments].every((name) => outerArguments.has(name))) {
+		return known.sources;
 	}
+
+	if (context.steps >= context.maxSteps) {
+		addGap(context, 'too-complex', String(context.maxSteps));
+
+		return [];
+	}
+
+	context.steps += 1;
 
 	const sources: ColumnSource[] = evaluateNew(
 		context,
@@ -51,7 +74,12 @@ export function evaluate(context: Context, expression: Expression, environment: 
 	);
 
 	if (canKeep) {
-		scope.resolved.set(expression, sources);
+		resolved.set(expression, {
+			sources,
+			outerArguments: known
+				? new Set([...known.outerArguments].filter((name) => outerArguments.has(name)))
+				: outerArguments,
+		});
 	}
 
 	return sources;

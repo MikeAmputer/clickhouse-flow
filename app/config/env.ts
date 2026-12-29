@@ -32,6 +32,8 @@ export const ENV = parseEnv(process.env, {
 	CHF_STYLING_ENGINE_ARGUMENTS_STYLE: z.enum(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']).optional(),
 	CHF_STYLING_MATERIALIZED_VIEW_STYLE: z.enum(['ROWS', 'AS_SELECT', 'CREATE_COMMAND']).optional(),
 
+	CHF_COLUMN_LINEAGE_MAX_STEPS: z.coerce.number().int().positive().optional(),
+
 	CHF_MCP_ENABLED: z.coerce.boolean().optional(),
 	CHF_MCP_TOKEN: z.string().optional(),
 

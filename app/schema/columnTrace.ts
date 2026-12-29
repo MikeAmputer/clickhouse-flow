@@ -65,8 +65,8 @@ export const farEnds: Record<TraceDirection, EdgeEnd> = { upstream: 'source', do
 
 export const keyOfColumn = ({ table, column }: ColumnRef): string => JSON.stringify([table, column]);
 
-export function composeColumnFlow(model: SchemaModel): ColumnFlow {
-	return { lineage: resolveColumnLineage(model), tableEdges: model.getDataFlow() };
+export function composeColumnFlow(model: SchemaModel, maxSteps: number): ColumnFlow {
+	return { lineage: resolveColumnLineage(model, maxSteps), tableEdges: model.getDataFlow() };
 }
 
 export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRef, maxDepth = Infinity): ColumnTrace {

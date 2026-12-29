@@ -60,14 +60,17 @@ const defineDictionary = (name: string, columns: string, source: string): TestOb
 		`CREATE DICTIONARY shop.${name} (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LAYOUT(FLAT()) LIFETIME(0)`,
 	);
 
-const resolve = (...objects: TestObject[]): ColumnLineage =>
+const resolveUpTo = (maxSteps: number, ...objects: TestObject[]): ColumnLineage =>
 	resolveColumnLineage(
 		new SchemaModel(
 			objects.map(({ table }) => table),
 			objects.flatMap(({ columns }) => columns),
 			true,
 		),
+		maxSteps,
 	);
+
+const resolve = (...objects: TestObject[]): ColumnLineage => resolveUpTo(Infinity, ...objects);
 
 const shorten = (table: string): string => table.replace(/^shop\./, '');
 
@@ -288,6 +291,20 @@ describe('dictionaries', () => {
 });
 
 describe('gaps', () => {
+	test('a query or a default that needs more steps than allowed, but not the other objects', () => {
+		const lineage: ColumnLineage = resolveUpTo(
+			3,
+			orders,
+			defineView('v', 'total', 'SELECT id + amount + status AS total FROM shop.orders'),
+			defineDictionary('d', 'id', "QUERY 'SELECT concat(id, amount, status) AS id FROM shop.orders'"),
+			defineTable('t', 'a; b DEFAULT concat(a, 1, 2, 3)'),
+			defineView('short', 'id', 'SELECT id FROM shop.orders'),
+		);
+
+		expect(describeGaps(lineage)).toEqual(['v: too-complex 3', 'd: too-complex 3', 't: too-complex 3']);
+		expect(describeEdges(lineage)).toContain('orders.id > short.id copy query');
+	});
+
 	test('a table that is not loaded', () => {
 		const lineage: ColumnLineage = resolve(defineView('v', 'id', 'SELECT id FROM shop.lost'));
 
@@ -368,7 +385,7 @@ test('every edge between two tables is an edge of the schema model', () => {
 		objects.flatMap(({ columns }) => columns),
 		true,
 	);
-	const { edges, influences }: ColumnLineage = resolveColumnLineage(model);
+	const { edges, influences }: ColumnLineage = resolveColumnLineage(model, Infinity);
 	const pairs: string[] = [
 		...edges.map(({ source, target }) => `${source.table} > ${target.table}`),
 		...influences.map(({ source, target }) => `${source.table} > ${target}`),

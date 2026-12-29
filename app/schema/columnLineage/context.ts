@@ -1,13 +1,14 @@
 /**
  * State of one resolution.
  *
- *   Context       everything found so far for the whole query
+ *   Context       everything found so far for the whole query, and the number of expressions resolved for it
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `parent` is the SELECT around it
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
  *                 expressions with an alias that are being resolved. Their aliases are not visible, as in sum(amount) AS amount.
  *                 A subquery keeps them in its scope: in WITH (SELECT day FROM days) AS day the inner `day` is a column
+ *   Resolved      a result that a Scope or a LambdaLevel keeps, see expressions.ts
  */
 import type { CommonTable, Expression, Select, WindowDefinition } from '@/app/schema/parser';
 import type { Catalog, ColumnSource, GapKind, Influence, LineageGap, NameDatabases, OutputColumn } from './types';
@@ -30,6 +31,11 @@ export type JoinedRelation = {
 	using: string[];
 };
 
+export type Resolved = {
+	sources: ColumnSource[];
+	outerArguments: ReadonlySet<string>;
+};
+
 export type Scope = {
 	parent: Scope | null;
 	relations: JoinedRelation[];
@@ -38,13 +44,14 @@ export type Scope = {
 	commonTables: Map<string, { element: CommonTable; isRecursive: boolean }>;
 	recursiveColumns: Map<string, OutputColumn[]>;
 	windows: Map<string, WindowDefinition>;
-	resolved: Map<Expression, ColumnSource[]>;
+	resolved: Map<Expression, Resolved>;
 	resolving: ReadonlySet<Expression>;
 };
 
 export type LambdaLevel = {
 	arguments: ReadonlySet<string>;
 	aliases: ReadonlyMap<string, Expression>;
+	resolved: Map<Expression, Resolved>;
 };
 
 export type Environment = {
@@ -58,17 +65,21 @@ export type Context = {
 	sql: string;
 	catalog: Catalog;
 	databases: NameDatabases;
+	maxSteps: number;
+	steps: number;
 	influences: Map<string, Influence>;
 	gaps: Map<string, LineageGap>;
 	openCommonTables: Set<CommonTable>;
 	commonTableColumns: Map<CommonTable, OutputColumn[]>;
 };
 
-export function createContext(sql: string, catalog: Catalog, databases: NameDatabases): Context {
+export function createContext(sql: string, catalog: Catalog, databases: NameDatabases, maxSteps: number): Context {
 	return {
 		sql,
 		catalog,
 		databases,
+		maxSteps,
+		steps: 0,
 		influences: new Map(),
 		gaps: new Map(),
 		openCommonTables: new Set(),

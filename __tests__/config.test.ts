@@ -357,7 +357,7 @@ describe('badly shaped config files', () => {
 		expect(consoleError).toHaveBeenCalledWith('Skipping database config at index 0: expected an object.');
 	});
 
-	test.each(['exportConfig', 'canvasConfig', 'stylingConfig'] as const)(
+	test.each(['exportConfig', 'canvasConfig', 'stylingConfig', 'columnLineageConfig'] as const)(
 		'a %s that is not an object is replaced by the defaults',
 		(section) => {
 			const defaults = loadFile({}, {}).getConfig()[section];
@@ -409,6 +409,31 @@ describe('styling config', () => {
 			expect(loadStyling({ [key]: 'from-file' }, { [variable]: style })).toEqual({ ...defaults, [key]: style });
 		});
 	});
+});
+
+describe('column lineage config', () => {
+	const loadMaxSteps = (section: unknown, env: Record<string, string> = {}): number =>
+		loadFile({ columnLineageConfig: section }, env).getConfig().columnLineageConfig.maxSteps;
+
+	test('the env variable wins over the file, and the file over the default', () => {
+		expect(loadMaxSteps(undefined)).toBe(100_000);
+		expect(loadMaxSteps({ maxSteps: 500 })).toBe(500);
+		expect(loadMaxSteps({ maxSteps: 500 }, { CHF_COLUMN_LINEAGE_MAX_STEPS: '700' })).toBe(700);
+	});
+
+	test.each([0, -1, 1.5, '500', true])(
+		'maxSteps of %j is ignored and logged, so there is always a limit',
+		(maxSteps) => {
+			const consoleError: jest.SpyInstance = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+			expect(loadMaxSteps({ maxSteps })).toBe(100_000);
+			expect(consoleError).toHaveBeenCalledWith(
+				'Ignoring columnLineageConfig.maxSteps: expected a positive whole number.',
+			);
+
+			consoleError.mockRestore();
+		},
+	);
 });
 
 describe('sandbox config', () => {

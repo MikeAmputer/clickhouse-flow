@@ -120,6 +120,22 @@ An edge between two tables exists only if the schema model has an edge between t
 | `unmatched-column` | A column of a view that its query does not return |
 | `unsupported` | `untuple(...)`, pipes, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries` |
 | `unreadable` | Text that the parser could not read |
+| `too-complex` | A query that needs more steps than `maxSteps` in `columnLineageConfig` |
+
+## How much work
+
+MCP resolves the whole schema in one go, and the server answers nothing else meanwhile. So one query must not take long:
+
+```sql
+WITH a AS x0, x0 + x0 AS x1, x1 + x1 AS x2, ... SELECT arrayMap(v -> v + x40, prices) FROM shop.orders
+```
+
+Every alias is used twice, so without care the work doubles 40 times. ClickHouse refuses such a view (`max_expanded_ast_elements`). But it does not check the `QUERY` of a dictionary when it creates one, so such a query can be in a schema.
+
+- **Results are kept.** Each `SELECT` and each lambda keeps the result of every expression that was resolved in it. An alias is resolved again only in another place, where its names may mean something else.
+- **The number of steps is limited.** A step is one expression that is resolved. Some queries still double, for example `x0 + (SELECT x0) AS x1`, because an alias of an outer `SELECT` is resolved again in every subquery. After `maxSteps` the resolver stops, reports `too-complex` and writes a warning to the log. MCP writes it on the server, the canvas in the console of the browser.
+
+The default is 100,000 steps for one query or one default expression, which takes about a second at most. None of the 168,138 queries in ClickHouse's own tests needs more than 1,300.
 
 ## One column
 
@@ -182,11 +198,12 @@ The last column is the one to look at. We know these reasons:
 | `FROM`, `JOIN`, `ARRAY JOIN`, table functions | `app/schema/columnLineage/relations.ts` |
 | `WITH`, also `RECURSIVE` | `app/schema/columnLineage/commonTables.ts` |
 | What a name means, and the names of output columns | `app/schema/columnLineage/identifiers.ts` |
-| Functions, windows, dictionaries | `app/schema/columnLineage/expressions.ts` |
+| Functions, windows, dictionaries, and which results are kept | `app/schema/columnLineage/expressions.ts` |
 | Lambdas, and which names are visible in them | `app/schema/columnLineage/lambdas.ts` |
 | What the names in an expression stand for | `app/schema/columnLineage/explanations.ts` |
 | The list of aggregate functions | `app/schema/columnLineage/aggregates.ts` |
 | Edges for the whole schema | `app/schema/columnEdges.ts` |
+| The warning about too many steps | `app/schema/stepLimit.ts` |
 | The path of one column in both directions | `app/schema/columnTrace.ts` |
 | What the panel and MCP share: gaps as sentences, influences and names listed once | `app/schema/columnSummary.ts` |
 | The tool on the canvas | `app/components/columnLineage/` |

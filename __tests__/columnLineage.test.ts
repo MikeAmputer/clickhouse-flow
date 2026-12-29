@@ -591,6 +591,82 @@ describe('aliases and lambdas', () => {
 	});
 });
 
+describe('aliases that are used twice at every level', () => {
+	const levels = 40;
+	const chain = (first: string, next: (previous: string, index: number) => string): string =>
+		[
+			`${first} AS x0`,
+			...Array.from({ length: levels }, (_, index) => `${next(`x${index}`, index)} AS x${index + 1}`),
+		].join(', ');
+	const resolveUpTo = (maxSteps: number, sql: string): QueryLineage =>
+		resolveQueryColumns(sql, parseSelectQuery(sql)!.value, catalog, databases, maxSteps);
+
+	it.each<[string, string]>([
+		[
+			'outside of a lambda',
+			`WITH ${chain('id', (x) => `${x} + ${x}`)} SELECT arrayMap(v -> v + x${levels}, prices) AS r FROM events`,
+		],
+		[
+			'inside of it',
+			`SELECT arrayMap(v -> tuple(${chain('(v + id)', (x) => `(${x} + ${x})`)}), prices) AS r FROM events`,
+		],
+		[
+			'inside and outside, with another argument each time',
+			`WITH ${chain('id', (x, index) => `${x} + arrayMap(v${index} -> ${x} + v${index}, prices)`)} SELECT x${levels} AS r FROM events`,
+		],
+		[
+			'as a lambda with a name',
+			`WITH ${chain('(v -> v + id)', (x) => `(v -> ${x}(v) + ${x}(v))`)} SELECT x${levels}(prices) AS r FROM events`,
+		],
+	])('are resolved once: %s', (_, sql) => {
+		const { columns, gaps }: QueryLineage = resolveUpTo(1000, sql);
+
+		expect(gaps).toEqual([]);
+		expect(
+			columns
+				.at(-1)!
+				.sources.map(({ column }) => column)
+				.sort(),
+		).toEqual(['id', 'prices']);
+	});
+
+	it.each<[string, string]>([
+		['a subquery', `WITH ${chain('id', (x) => `${x} + (SELECT ${x})`)} SELECT x${levels} AS r FROM events`],
+		[
+			'a lambda with a name in another lambda',
+			`WITH ${chain('(v -> v + id)', (x) => `(v -> ${x}(v) + arrayMap(w -> ${x}(w), tags))`)} SELECT x${levels}(prices) AS r FROM events`,
+		],
+	])('stop at the limit in %s', (_, sql) => {
+		expect(resolveUpTo(1000, sql).gaps).toEqual([{ kind: 'too-complex', name: '1000' }]);
+	});
+
+	test('the limit does not touch a query that needs fewer steps', () => {
+		const sql = 'SELECT id + 1 AS r FROM events';
+
+		expect(resolveUpTo(3, sql)).toEqual(resolve(sql));
+		expect(resolveUpTo(2, sql).gaps).toEqual([{ kind: 'too-complex', name: '2' }]);
+	});
+});
+
+describe('an unknown name that is an argument in one place', () => {
+	it.each<[string, string, string[]]>([
+		['is a gap in another place', 'arrayFilter(t -> isFirst, tags) AS a, isFirst AS b', ['unresolved-name t']],
+		['in any order', 'isFirst AS b, arrayFilter(t -> isFirst, tags) AS a', ['unresolved-name t']],
+		[
+			'also in a lambda with another argument',
+			'arrayFilter(t -> isFirst, tags) AS a, arrayFilter(x -> isFirst, tags) AS b',
+			['unresolved-name t'],
+		],
+		[
+			'but not where it is an argument too',
+			'arrayFilter(t -> isFirst, tags) AS a, arrayMap(t -> isFirst, tags) AS b',
+			[],
+		],
+	])('%s', (_, items, expected) => {
+		expect(describeGaps(`WITH t = 'a' AS isFirst SELECT ${items} FROM events`)).toEqual(expected);
+	});
+});
+
 test('a condition in a recursive query is explained by all its SELECTs', () => {
 	const sql =
 		'WITH RECURSIVE t AS (SELECT amount AS n FROM orders UNION ALL SELECT t.n + 1 FROM t WHERE t.n < 9) SELECT n FROM t';

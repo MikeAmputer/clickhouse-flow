@@ -114,12 +114,13 @@ type QuerySource = {
 type Tables = {
 	entries: ReadonlyMap<string, TableEntry>;
 	catalog: Catalog;
+	maxSteps: number;
 };
 
 const computedKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS', 'EPHEMERAL']);
 const neverWrittenKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS']);
 
-export function resolveColumnLineage(model: SchemaModel): ColumnLineage {
+export function resolveColumnLineage(model: SchemaModel, maxSteps: number): ColumnLineage {
 	const tableEdges: TableEdge[] = model.getDataFlow();
 	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
 	const columns: ReadonlyMap<string, CatalogColumn[]> = new Map(
@@ -128,7 +129,7 @@ export function resolveColumnLineage(model: SchemaModel): ColumnLineage {
 			entry.columns.map((column) => ({ name: column.name, isInAsterisk: !computedKinds.has(column.defaultKind) })),
 		]),
 	);
-	const tables: Tables = { entries, catalog: (table) => columns.get(table) ?? null };
+	const tables: Tables = { entries, catalog: (table) => columns.get(table) ?? null, maxSteps };
 	const parts: ColumnLineage[] = [
 		...[...entries.values()].flatMap((entry) => [
 			...listQueries(entry).map((source) => resolveQuery(entry, source, tables)),
@@ -179,9 +180,9 @@ function listQueries({ table, definition }: TableEntry): QuerySource[] {
 function resolveQuery(
 	{ fullName, columns: targets }: TableEntry,
 	{ sql, query, databases, matchesByPosition }: QuerySource,
-	{ entries, catalog }: Tables,
+	{ entries, catalog, maxSteps }: Tables,
 ): ColumnLineage {
-	const { columns, influences, gaps }: QueryLineage = resolveQueryColumns(sql, query, catalog, databases);
+	const { columns, influences, gaps }: QueryLineage = resolveQueryColumns(sql, query, catalog, databases, maxSteps);
 	const byName: ReadonlyMap<string, OutputColumn> = new Map(columns.map((column) => [column.name, column]));
 	const isSameCount: boolean = columns.length === targets.length;
 	const isPositional: boolean = matchesByPosition && isSameCount && !targets.every(({ name }) => byName.has(name));
@@ -265,7 +266,10 @@ function toExplainedPart(sql: string, { range, explanations }: NameUse, offset: 
 	};
 }
 
-function resolveDefaults({ fullName, table, columns }: TableEntry, { entries, catalog }: Tables): ColumnLineage {
+function resolveDefaults(
+	{ fullName, table, columns }: TableEntry,
+	{ entries, catalog, maxSteps }: Tables,
+): ColumnLineage {
 	const databases: NameDatabases = {
 		table: table.database,
 		dictionary: table.database,
@@ -286,6 +290,7 @@ function resolveDefaults({ fullName, table, columns }: TableEntry, { entries, ca
 			fullName,
 			catalog,
 			databases,
+			maxSteps,
 		);
 
 		return [

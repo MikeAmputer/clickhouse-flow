@@ -1,7 +1,7 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { version } from '@/package.json';
-import { getDatabaseConfigs, type DatabaseConfig } from '@/app/config';
+import { getConfig, getDatabaseConfigs, type DatabaseConfig } from '@/app/config';
 import { createClient, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import {
@@ -20,17 +20,19 @@ import { findColumnSpans, type ColumnSpan } from '@/app/schema/columnList';
 import { parseEnumType } from '@/app/schema/enumType';
 import { listUnreadable } from '@/app/schema/definition';
 import { warnAboutPartlyRead } from '@/app/schema/partlyRead';
+import { warnAboutStepLimit } from '@/app/schema/stepLimit';
 import { formatSql } from '@/app/schema/format';
 import { listFields, type NestedField } from '@/app/schema/nestedType';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/diff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type LineageEdgeType, type Walk } from './lineage';
 import { findCycles } from '@/app/schema/cycles';
-import { resolveColumnLineage, type TableGap } from '@/app/schema/columnEdges';
+import type { TableGap } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
 import {
 	composeColumnFlow,
 	traceColumn,
+	type ColumnFlow,
 	type ColumnPath,
 	type ColumnTrace,
 	type TraceDirection,
@@ -46,6 +48,7 @@ import {
 import { describeRefreshError, describeStats, type RefreshError } from './stats';
 
 type Schema = {
+	connection: string;
 	databases: string[];
 	model: SchemaModel;
 	entries: ReadonlyMap<string, TableEntry>;
@@ -251,10 +254,11 @@ async function readSide(client: ClickHouseClient, databases: string[]): Promise<
 	return { databases, tables, columns };
 }
 
-function toSchema({ databases, tables, columns }: SchemaSide): Schema {
+function toSchema(connection: string, { databases, tables, columns }: SchemaSide): Schema {
 	const model = new SchemaModel(tables, columns, true, true);
 
 	return {
+		connection,
 		databases,
 		model,
 		entries: model.getEntries(),
@@ -290,7 +294,7 @@ async function withoutRemoteLocalTables(client: ClickHouseClient, schema: Schema
 }
 
 async function readSchema(connectionName: string, client: ClickHouseClient, databases: string[]): Promise<Schema> {
-	const schema: Schema = toSchema(await readSide(client, databases));
+	const schema: Schema = toSchema(connectionName, await readSide(client, databases));
 
 	warnAboutPartlyRead(connectionName, [...schema.entries.values()]);
 
@@ -503,6 +507,14 @@ function describeColumnSide(
 	};
 }
 
+function loadColumnFlow({ connection, model }: Schema): ColumnFlow {
+	const flow: ColumnFlow = composeColumnFlow(model, getConfig().columnLineageConfig.maxSteps);
+
+	warnAboutStepLimit(connection, flow.lineage);
+
+	return flow;
+}
+
 function describeColumnLineage(
 	schema: Schema,
 	entry: TableEntry,
@@ -513,7 +525,7 @@ function describeColumnLineage(
 ): object {
 	const { name, note }: TracedColumn = findColumn(entry, columnName);
 	const start: ColumnRef = { table: entry.fullName, column: name };
-	const trace: ColumnTrace = traceColumn(composeColumnFlow(schema.model), start, depth);
+	const trace: ColumnTrace = traceColumn(loadColumnFlow(schema), start, depth);
 
 	return {
 		...start,
@@ -647,7 +659,7 @@ function findQualifiedColumns(schema: Schema, name: string): ColumnRef[] {
 
 function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string): UsageSearch {
 	const owners: ReadonlySet<string> = new Set(columns.map((column) => column.table));
-	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(resolveColumnLineage(schema.model), columns);
+	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(loadColumnFlow(schema).lineage, columns);
 	const mentions: TableEntry[] = findUsages(schema, name);
 	const written: ReadonlySet<string> = new Set(
 		[...schema.entries.values()]

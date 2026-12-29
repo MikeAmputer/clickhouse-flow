@@ -22,6 +22,7 @@
  *   unsupported       text that the resolver does not follow, or an engine
  *   unmatched-column  a column of a view that its query does not return
  *   unreadable        text that the parser could not read
+ *   too-complex       the number of steps after which the resolver stopped
  *
  * An item without an alias gets its name from ClickHouse: `price + 1` becomes `plus(price, 1)`. ch-flow keeps the text
  * without spaces, and `isNameExact` is false.
@@ -52,7 +53,8 @@ export type GapKind =
 	| 'unresolved-name'
 	| 'unsupported'
 	| 'unmatched-column'
-	| 'unreadable';
+	| 'unreadable'
+	| 'too-complex';
 
 export type LineageGap = {
 	kind: GapKind;

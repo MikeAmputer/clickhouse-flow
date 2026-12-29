@@ -34,7 +34,7 @@ export function enterLambda({ arguments: [names, body] }: LambdaCall, environmen
 
 	return {
 		...environment,
-		lambdas: [{ arguments: new Set(listArguments(names)), aliases }, ...environment.lambdas],
+		lambdas: [{ arguments: new Set(listArguments(names)), aliases, resolved: new Map() }, ...environment.lambdas],
 	};
 }
 

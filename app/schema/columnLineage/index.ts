@@ -26,8 +26,9 @@ export function resolveQueryColumns(
 	query: Query,
 	catalog: Catalog,
 	databases: NameDatabases,
+	maxSteps = Infinity,
 ): QueryLineage {
-	const context: Context = createContext(sql, catalog, databases);
+	const context: Context = createContext(sql, catalog, databases, maxSteps);
 	const columns: OutputColumn[] = resolveQuery(context, query, null);
 
 	return { columns, influences: [...context.influences.values()], gaps: [...context.gaps.values()] };
@@ -39,8 +40,9 @@ export function resolveExpressionColumns(
 	table: string,
 	catalog: Catalog,
 	databases: NameDatabases,
+	maxSteps = Infinity,
 ): ExpressionLineage {
-	const context: Context = createContext(sql, catalog, databases);
+	const context: Context = createContext(sql, catalog, databases, maxSteps);
 	const scope: Scope = createScope(null);
 
 	scope.relations.push({ relation: createTableRelation(context, table, null), side: 'left', using: [] });

@@ -101,5 +101,7 @@ function describeGap({ kind, name }: TableGap): string {
 			return `depends on ${name}, which ch-flow cannot follow`;
 		case 'unreadable':
 			return `has a part that could not be read: ${name}`;
+		case 'too-complex':
+			return `needs more than ${name} steps to follow, so ch-flow stopped`;
 	}
 }
