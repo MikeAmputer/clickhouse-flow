@@ -39,8 +39,9 @@ import { shardNumberColumn } from './virtualColumns';
 export type SandboxObject = {
 	name: string;
 	problem: string | null;
+	warning: string | null;
 	note: string | null;
-	isWarning: boolean;
+	isLooping: boolean;
 	engine: string | null;
 };
 
@@ -508,7 +509,7 @@ export class SandboxSession {
 	}
 
 	private async createObjects(id: string, plan: SandboxPlan): Promise<SandboxObject[]> {
-		const { steps, problems, notes } = plan;
+		const { steps, problems, warnings, notes, engines } = plan;
 		const planned: Set<string> = new Set(steps.map((step) => step.name));
 		const failures: Map<string, string> = new Map();
 		const innerNames: Map<string, string> = new Map();
@@ -538,14 +539,15 @@ export class SandboxSession {
 
 		const looping: Set<string> = new Set(await this.findLoops(id, steps, failures, innerNames));
 
-		for (const step of steps.filter(({ name }) => looping.has(name))) {
+		const loopingSteps: SandboxStep[] = steps.filter(({ name }) => looping.has(name));
+
+		for (const step of loopingSteps) {
 			await this.run(id, step.name, (name) => `DROP VIEW ${name}`);
 
 			problems.set(
 				step.object,
 				`Not the real behavior. In the sandbox the rows this view writes into ${originalOf(step.writesTo as string)} would come back to it and be written again and again, so it is not created here.`,
 			);
-			plan.warnings.add(step.object);
 		}
 
 		steps.forEach((step) => {
@@ -556,14 +558,20 @@ export class SandboxSession {
 			}
 		});
 
-		const names: Set<string> = new Set([...steps.map((step) => step.object), ...problems.keys(), ...notes.keys()]);
+		const names: Set<string> = new Set([
+			...steps.map((step) => step.object),
+			...problems.keys(),
+			...warnings.keys(),
+			...notes.keys(),
+		]);
 
 		return Array.from(names, (name) => ({
 			name,
 			problem: problems.get(name) ?? null,
+			warning: warnings.get(name) ?? null,
 			note: notes.get(name) ?? null,
-			isWarning: plan.warnings.has(name),
-			engine: plan.engines.get(name) ?? null,
+			isLooping: loopingSteps.some(({ object }) => object === name),
+			engine: engines.get(name) ?? null,
 		}));
 	}
 

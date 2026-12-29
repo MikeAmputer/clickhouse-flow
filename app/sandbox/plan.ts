@@ -29,8 +29,10 @@ import {
 	describeBuffer,
 	describeCopy,
 	describeDictionary,
+	describeDictionaryUpdates,
 	describeInnerTable,
 	describeMissingTarget,
+	describeOutsideUses,
 	describeReplacedElements,
 	describeReplacedForDeletes,
 	describeReplacedTimeSeries,
@@ -48,11 +50,12 @@ import {
 } from './descriptions';
 import {
 	createFunctionCheck,
-	describePermission,
+	describeOutsideUse,
 	localTableFunctions,
 	systemDatabaseRegex,
 	type CustomFunction,
-	type FindFunctionProblem,
+	type FindOutsideUses,
+	type OutsideUse,
 	type SandboxPermissions,
 } from './functions';
 import {
@@ -92,8 +95,8 @@ export type SandboxStep = {
 export type SandboxPlan = {
 	steps: SandboxStep[];
 	problems: Map<string, string>;
+	warnings: Map<string, string>;
 	notes: Map<string, string>;
-	warnings: Set<string>;
 	engines: Map<string, string>;
 };
 
@@ -109,8 +112,13 @@ type PlanContext = {
 	renames: ReadonlyMap<string, QualifiedName>;
 	catalog: Catalog;
 	mentionedNames: ReadonlyMap<string, ReadonlySet<string>>;
-	findFunctionProblem: FindFunctionProblem;
+	findOutsideUses: FindOutsideUses;
 	plan: SandboxPlan;
+};
+
+type IsolationCheck = {
+	problem: string | null;
+	outsideUses: string[];
 };
 
 type StepDraft = Omit<SandboxStep, 'name' | 'statement'> & {
@@ -185,8 +193,8 @@ export function planSandbox(
 				return [fullName, query ? findMentionedNames(query) : new Set()];
 			}),
 		),
-		findFunctionProblem: createFunctionCheck(target.customFunctions, target.permissions),
-		plan: { steps: [], problems: new Map(), notes: new Map(), warnings: new Set(), engines: new Map() },
+		findOutsideUses: createFunctionCheck(target.customFunctions, target.permissions),
+		plan: { steps: [], problems: new Map(), warnings: new Map(), notes: new Map(), engines: new Map() },
 	};
 
 	entries.forEach((entry) => {
@@ -284,11 +292,18 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	}
 
 	const options: RenameOptions = composeRenameOptions(entry, context);
+	const outsideUses: string[] = [];
 	const renamed: RenamedColumnList = composeColumnList(
 		table.createCommand,
 		definition,
 		options,
-		(expression, element) => findIsolationProblem(expression, role, context, nameElement(element)),
+		(expression, element) => {
+			const check: IsolationCheck = checkIsolation(expression, role, context, nameElement(element));
+
+			outsideUses.push(...check.outsideUses);
+
+			return check.problem;
+		},
 	) ?? { ...withoutNames(composeColumns(entry.columns)), replaced: [] };
 	const { replaced }: RenamedColumnList = renamed;
 	const virtualColumns: VirtualColumn[] = role === 'stand-in' ? findVirtualColumns(entry, context) : [];
@@ -302,16 +317,18 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 		: bufferTarget
 			? composeInstantBuffer(bufferTarget)
 			: composeEngine(entry, context);
-	const engineProblem: string | null = findIsolationProblem(engine, role, context, 'Its engine');
+	const engineCheck: IsolationCheck = checkIsolation(engine, role, context, 'Its engine');
 	const linked: QualifiedName | null = dictionary ?? bufferTarget;
 	const isTimeSeries: boolean = isCopiedTimeSeries(entry, context);
 	const comment: string = isTimeSeries ? ` COMMENT ${quoteString(composeInnerTablePattern(entry, context))}` : '';
 
-	if (engineProblem !== null) {
-		context.plan.problems.set(fullName, engineProblem);
+	if (engineCheck.problem !== null) {
+		context.plan.problems.set(fullName, engineCheck.problem);
 
 		return;
 	}
+
+	warnAboutOutsideUses(fullName, [...outsideUses, ...engineCheck.outsideUses], context);
 
 	addStep(context, {
 		object: fullName,
@@ -492,7 +509,7 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 
 	const options: RenameOptions = composeRenameOptions(entry, context);
 	const renamed: RenamedSql = renameTables({ sql: table.createCommand, names: definition.names }, options);
-	const problem: string | null = findIsolationProblem(renamed, 'dictionary', context, 'A column of it');
+	const { problem, outsideUses }: IsolationCheck = checkIsolation(renamed, 'dictionary', context, 'A column of it');
 
 	if (problem !== null) {
 		context.plan.problems.set(fullName, problem);
@@ -523,11 +540,15 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 		requires: [...location.requires, ...findRequirements(renamed, context)],
 	});
 
+	warnAboutOutsideUses(fullName, [...outsideUses, ...(source.kind === 'copy' ? source.outsideUses : [])], context);
+
 	if (source.kind === 'copy') {
-		addNote(context, fullName, describeDictionary(entry, source));
+		addNote(context, fullName, describeDictionary(source));
 	} else {
-		addWarning(context, fullName, describeDictionary(entry, source));
+		addWarning(context, fullName, describeDictionary(source));
 	}
+
+	addNote(context, fullName, describeDictionaryUpdates(entry));
 }
 
 function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): DictionarySource {
@@ -562,14 +583,14 @@ function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): Dict
 
 	const sourceText: SourceText | null = loading?.sourceText ?? null;
 	const renamed: RenamedSql | null = sourceText && renameSourceText(entry, sourceText, context);
-	const problem: string | null =
-		renamed &&
-		findIsolationProblem(
-			renamed,
-			'dictionary',
-			context,
-			sourceText?.parameter === 'WHERE' ? 'Its WHERE condition' : 'Its query',
-		);
+	const { problem, outsideUses }: IsolationCheck = renamed
+		? checkIsolation(
+				renamed,
+				'dictionary',
+				context,
+				sourceText?.parameter === 'WHERE' ? 'Its WHERE condition' : 'Its query',
+			)
+		: { problem: null, outsideUses: [] };
 
 	if (sourceTable !== null) {
 		const copy: QualifiedName | undefined = context.renames.get(sourceTable);
@@ -592,6 +613,7 @@ function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): Dict
 				...kept,
 			],
 			requires: [copy.table, ...(renamed ? findRequirements(renamed, context) : [])],
+			outsideUses,
 		};
 	}
 
@@ -608,6 +630,7 @@ function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): Dict
 		origin: `a query on ${renamed.references.join(', ')}`,
 		parameters: [`DB ${quoteString(context.target.database)}`, `QUERY ${quoteString(renamed.sql)}`, ...kept],
 		requires: findRequirements(renamed, context),
+		outsideUses,
 	};
 }
 
@@ -661,7 +684,7 @@ function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): v
 		{ sql: table.createCommand, names: definition.names, range },
 		composeRenameOptions(entry, context),
 	);
-	const problem: string | null = findIsolationProblem(renamed, role, context);
+	const { problem, outsideUses }: IsolationCheck = checkIsolation(renamed, role, context);
 
 	if (problem !== null) {
 		plan.problems.set(fullName, problem);
@@ -678,6 +701,7 @@ function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): v
 			statement: (name) => `CREATE VIEW ${name} AS ${renamed.sql}`,
 			requires,
 		});
+		warnAboutOutsideUses(fullName, outsideUses, context);
 
 		return;
 	}
@@ -704,6 +728,7 @@ function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): v
 		requires: [...requires, target.table],
 		writesTo: target.table,
 	});
+	warnAboutOutsideUses(fullName, outsideUses, context);
 
 	if (role === 'materialized-view') {
 		warnAboutReplacingRefreshes(fullName, context);
@@ -732,12 +757,19 @@ function warnAboutReplacingRefreshes(view: string, context: PlanContext): void {
 		});
 }
 
-function findIsolationProblem(
+function warnAboutOutsideUses(object: string, uses: readonly string[], context: PlanContext): void {
+	if (uses.length > 0) {
+		addWarning(context, object, describeOutsideUses(uses));
+	}
+}
+
+function checkIsolation(
 	{ references, tableFunctions, computedNames, functions }: RenamedSql,
 	role: SandboxRole,
-	{ renames, target, findFunctionProblem }: PlanContext,
+	{ renames, target, findOutsideUses }: PlanContext,
 	subject = 'It',
-): string | null {
+): IsolationCheck {
+	const refuse = (problem: string): IsolationCheck => ({ problem, outsideUses: [] });
 	const isAllowedSystemTable = (name: string): boolean =>
 		role === 'materialized-view' ? constantSystemTables.has(name) : systemDatabaseRegex.test(name);
 	const outside: string[] = references.filter((name) => !renames.has(name));
@@ -745,28 +777,40 @@ function findIsolationProblem(
 	const externalFunction: string | undefined = tableFunctions.find((name) => !localTableFunctions.has(name));
 
 	if (forbidden.length > 0) {
-		return `${subject} reads ${forbidden.join(', ')}, which is not part of the sandbox.`;
+		return refuse(`${subject} reads ${forbidden.join(', ')}, which is not part of the sandbox.`);
 	}
 
 	if (externalFunction !== undefined) {
-		return `${subject} reads from the table function ${externalFunction}(), which can reach data outside the sandbox.`;
+		return refuse(
+			`${subject} reads from the table function ${externalFunction}(), which can reach data outside the sandbox.`,
+		);
 	}
 
-	if (computedNames.length > 0 && !target.permissions.allowComputedNames) {
-		return `${subject} takes the name of a dictionary or a Join table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox. ${describePermission('allowComputedNames')}`;
-	}
+	const uses: OutsideUse[] = [
+		...(computedNames.length > 0
+			? [
+					describeOutsideUse(
+						{
+							reason: `takes the name of a dictionary or a Join table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox`,
+							setting: 'allowComputedNames',
+						},
+						target.permissions,
+					),
+				]
+			: []),
+		...functions.flatMap(findOutsideUses),
+	];
+	const refused: OutsideUse | undefined = uses.find(({ isAllowed }) => !isAllowed);
 
-	const [functionProblem]: string[] = functions.flatMap((name) => findFunctionProblem(name) ?? []);
-
-	if (functionProblem !== undefined) {
-		return `${subject} ${functionProblem}`;
+	if (refused) {
+		return refuse(`${subject} ${refused.text}`);
 	}
 
 	if (role === 'materialized-view' && outside.length === references.length) {
-		return 'It reads no table that rows can be inserted into.';
+		return refuse('It reads no table that rows can be inserted into.');
 	}
 
-	return null;
+	return { problem: null, outsideUses: uses.map(({ text }) => `${subject} ${text}`) };
 }
 
 function composeRenameOptions({ table, definition }: TableEntry, { renames }: PlanContext): RenameOptions {
@@ -882,14 +926,17 @@ function composeRefresh({ refresh }: RefreshableMaterializedViewEntry): string {
 }
 
 function addNote({ plan }: PlanContext, object: string, text: string): void {
-	const note: string | undefined = plan.notes.get(object);
-
-	plan.notes.set(object, note === undefined ? text : `${note} ${text}`);
+	appendText(plan.notes, object, text);
 }
 
-function addWarning(context: PlanContext, object: string, text: string): void {
-	addNote(context, object, text);
-	context.plan.warnings.add(object);
+function addWarning({ plan }: PlanContext, object: string, text: string): void {
+	appendText(plan.warnings, object, text);
+}
+
+function appendText(texts: Map<string, string>, object: string, text: string): void {
+	const existing: string | undefined = texts.get(object);
+
+	texts.set(object, existing === undefined ? text : `${existing} ${text}`);
 }
 
 function addStep({ plan, target }: PlanContext, { statement, ...draft }: StepDraft): string {

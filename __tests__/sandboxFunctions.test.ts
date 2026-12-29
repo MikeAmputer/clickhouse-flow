@@ -1,4 +1,9 @@
-import { createFunctionCheck, type CustomFunction, type SandboxPermissions } from '../app/sandbox/functions';
+import {
+	createFunctionCheck,
+	type CustomFunction,
+	type OutsideUse,
+	type SandboxPermissions,
+} from '../app/sandbox/functions';
 
 const refused: SandboxPermissions = {
 	allowComputedNames: false,
@@ -19,8 +24,14 @@ const sql = (name: string, text: string): CustomFunction => ({
 const script: CustomFunction = { name: 'leakScript', origin: 'ExecutableUserDefined', createCommand: '' };
 const wasm: CustomFunction = { name: 'leakWasm', origin: 'WasmUserDefined', createCommand: '' };
 
-const check = (name: string, custom: CustomFunction[] = [], allowed: Partial<SandboxPermissions> = {}): string | null =>
-	createFunctionCheck(custom, { ...refused, ...allowed })(name);
+const findUses = (
+	name: string,
+	custom: CustomFunction[] = [],
+	allowed: Partial<SandboxPermissions> = {},
+): OutsideUse[] => createFunctionCheck(custom, { ...refused, ...allowed })(name);
+
+const check = (...args: Parameters<typeof findUses>): string | null =>
+	findUses(...args).find(({ isAllowed }) => !isAllowed)?.text ?? null;
 
 const checkSql = (text: string, others: CustomFunction[] = [], allowed?: Partial<SandboxPermissions>): string | null =>
 	check('f', [sql('f', text), ...others], allowed);
@@ -40,10 +51,13 @@ describe('a function that reaches outside', () => {
 		expect(check(name, custom)).toContain(`calls the function ${name}(), which `);
 		expect(check(name, custom, others)).toContain(`To allow it, turn on ${setting} in sandboxConfig.`);
 		expect(check(name, custom, { [setting]: true })).toBeNull();
+		expect(findUses(name, custom, { [setting]: true })).toEqual([
+			{ text: expect.stringContaining(`. ${setting} in sandboxConfig allows it.`), isAllowed: true },
+		]);
 	});
 
 	test('other functions are fine, and names are compared with their case', () => {
-		expect(check('lower')).toBeNull();
+		expect(findUses('lower')).toEqual([]);
 		expect(check('FILE')).toBeNull();
 		expect(check('LEAKSCRIPT', [script])).toBeNull();
 	});
@@ -63,7 +77,7 @@ describe('the text of a SQL function', () => {
 		'x -> (SELECT max(number) FROM numbers(10))',
 		'x -> (SELECT any(dummy) FROM system.one)',
 	])('is safe: %s', (text) => {
-		expect(checkSql(text)).toBeNull();
+		expect(findUses('f', [sql('f', text)])).toEqual([]);
 	});
 
 	test.each([
@@ -74,10 +88,10 @@ describe('the text of a SQL function', () => {
 		["x -> joinGet('priv.prices', 'v', x)", "'priv.prices'"],
 		["(d, x) -> dictGet(d, 'v', x)", 'd'],
 		["x -> dictGet(concat('priv', '.dict'), 'v', x)", "concat('priv', '.dict')"],
-		["x -> (SELECT any(v) FROM merge('priv', '^secret$'))", 'merge()'],
+		["x -> (SELECT any(v) FROM merge('priv', '^secret$'))", "merge(), 'priv', '^secret$'"],
 		["x -> (SELECT any(v) FROM url('http://host/', 'CSV', 'v String'))", 'url()'],
-	])('reads data outside: %s', (text, name) => {
-		expect(checkSql(text)).toContain(`is a function of the server that uses ${name}`);
+	])('reads real data: %s', (text, name) => {
+		expect(checkSql(text)).toContain(`, which always reads the real data of ${name}, even if the sandbox has a copy. `);
 	});
 
 	test('is refused if ch-flow cannot read it', () => {
@@ -92,6 +106,14 @@ describe('the text of a SQL function', () => {
 		);
 		expect(checkSql('x -> inner(x)', [inner], { allowUnsafeSqlFunctions: true })).toContain('allowFileFunctions');
 		expect(checkSql('x -> leakScript(x)', [script])).toContain('allowExecutableFunctions');
+	});
+
+	test('is reported once for each way it reaches outside', () => {
+		const text = "x -> concat(dictGet('priv.d', 'v', x), file('a'), file('b'))";
+
+		expect(
+			findUses('f', [sql('f', text)], { allowUnsafeSqlFunctions: true }).map(({ isAllowed }) => isAllowed),
+		).toEqual([true, false]);
 	});
 
 	test('may call itself in a circle', () => {

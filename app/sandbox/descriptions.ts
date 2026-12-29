@@ -11,7 +11,7 @@ export type SourceLocation = {
 };
 
 export type DictionarySource =
-	(SourceLocation & { kind: 'copy'; origin: string }) | { kind: 'stand-in'; reason: string };
+	(SourceLocation & { kind: 'copy'; origin: string; outsideUses: string[] }) | { kind: 'stand-in'; reason: string };
 
 export type StandInUsage = {
 	isRead: boolean;
@@ -28,6 +28,10 @@ export function nameElement({ kind, name }: ColumnListElement): string {
 	return kind === 'column' || kind === 'alias'
 		? `The expression of column ${name}`
 		: `The ${kind} ${name} of this table`;
+}
+
+export function describeOutsideUses(uses: readonly string[]): string {
+	return ['Not isolated.', ...new Set(uses)].join(' ');
 }
 
 export function describeReplacedElements(replaced: readonly ReplacedElement[]): string {
@@ -193,16 +197,13 @@ export function describeCopy({ table, definition }: TableEntry, keepsTtl = false
 		.join(' ');
 }
 
-export function describeDictionary({ definition }: TableEntry, source: DictionarySource): string {
-	const loading: string =
-		source.kind === 'copy'
-			? `ClickHouse cannot insert into a dictionary: it loads its rows from ${source.origin}. Put rows there, and this shows what the dictionary holds.`
-			: `${notRealBehavior} ${source.reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`;
-
-	return `${loading} ${describeDictionaryUpdates(definition)}`;
+export function describeDictionary(source: DictionarySource): string {
+	return source.kind === 'copy'
+		? `ClickHouse cannot insert into a dictionary: it loads its rows from ${source.origin}. Put rows there, and this shows what the dictionary holds.`
+		: `${notRealBehavior} ${source.reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`;
 }
 
-function describeDictionaryUpdates({ loading }: ObjectDefinition): string {
+export function describeDictionaryUpdates({ definition: { loading } }: TableEntry): string {
 	const layout: string = loading?.layout ?? '';
 
 	if (layout.endsWith('DIRECT')) {

@@ -6,7 +6,7 @@ jest.mock('../app/sandbox/actions', () => ({ openSandbox: jest.fn(), closeSandbo
 
 const opened = (id: string): OpenSandboxResult => ({
 	ok: true,
-	sandbox: { id, objects: [{ name: 'd.a', problem: null, note: null, isWarning: false, engine: null }] },
+	sandbox: { id, objects: [{ name: 'd.a', problem: null, warning: null, note: null, isLooping: false, engine: null }] },
 });
 
 const sendBeacon = jest.fn();

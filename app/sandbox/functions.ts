@@ -13,7 +13,8 @@
  * argument may also give it the name of a dictionary: (d, x) -> dictGet(d, 'v', x). So any table makes it unsafe, except
  * the system tables.
  *
- * Each kind has its own setting in `sandboxConfig`. All of them are off by default.
+ * Each kind has its own setting in `sandboxConfig`. All of them are off by default. What a setting allows is still
+ * reported, with `isAllowed`, so that the panel can warn about it.
  */
 import type { SandboxConfig } from '@/app/config';
 import { contains, findCalls, findExpressionNames, type NameUse } from '@/app/schema/names';
@@ -45,9 +46,14 @@ export type SandboxPermissions = Pick<
 	| 'allowSerialIds'
 >;
 
-export type FindFunctionProblem = (name: string) => string | null;
+export type OutsideUse = {
+	text: string;
+	isAllowed: boolean;
+};
 
-type Refusal = {
+export type FindOutsideUses = (name: string) => OutsideUse[];
+
+type Reach = {
 	reason: string;
 	setting: keyof SandboxPermissions;
 };
@@ -69,84 +75,81 @@ export const localTableFunctions: ReadonlySet<string> = new Set([
 
 export const systemDatabaseRegex = /^(?:system|information_schema)\./i;
 
-const reachRefusals: Readonly<Record<FunctionReach, Refusal>> = {
+const functionReaches: Readonly<Record<FunctionReach, Reach>> = {
 	file: { reason: 'reads files of the server', setting: 'allowFileFunctions' },
 	'ai-service': { reason: 'sends values to an outside service', setting: 'allowAiFunctions' },
 	counter: { reason: 'moves a real counter of the server', setting: 'allowSerialIds' },
 };
 
-const executable: Refusal = {
+const executable: Reach = {
 	reason: 'runs a script on the server, so it can reach data outside the sandbox',
 	setting: 'allowExecutableFunctions',
 };
 
-const webAssembly: Refusal = {
+const webAssembly: Reach = {
 	reason: 'runs a WebAssembly module that ch-flow cannot read',
 	setting: 'allowWebAssemblyFunctions',
 };
 
-export function describePermission(setting: keyof SandboxPermissions): string {
-	return `To allow it, turn on ${setting} in sandboxConfig.`;
+export function describeOutsideUse({ reason, setting }: Reach, permissions: SandboxPermissions): OutsideUse {
+	const isAllowed: boolean = permissions[setting];
+	const hint: string = isAllowed
+		? `${setting} in sandboxConfig allows it.`
+		: `To allow it, turn on ${setting} in sandboxConfig.`;
+
+	return { text: `${reason}. ${hint}`, isAllowed };
 }
 
 export function createFunctionCheck(
 	customFunctions: readonly CustomFunction[],
 	permissions: SandboxPermissions,
-): FindFunctionProblem {
+): FindOutsideUses {
 	const custom: Map<string, CustomFunction> = new Map(customFunctions.map((found) => [found.name, found]));
 
-	const findRefusal = (name: string, callers: readonly string[]): Refusal | null => {
+	const findReaches = (name: string, callers: readonly string[]): Reach[] => {
 		const found: CustomFunction | undefined = custom.get(name);
 
 		if (found?.origin === 'SQLUserDefined') {
-			return callers.includes(name) ? null : findSqlRefusal(found, [...callers, name]);
+			return callers.includes(name) ? [] : findSqlReaches(found, [...callers, name]);
 		}
 
-		const reach: FunctionReach | undefined = found ? undefined : findFunctionRule(name)?.reach;
-		const refusal: Refusal | null = found
-			? found.origin === 'WasmUserDefined'
-				? webAssembly
-				: executable
-			: reach
-				? reachRefusals[reach]
-				: null;
+		if (found) {
+			return [found.origin === 'WasmUserDefined' ? webAssembly : executable];
+		}
 
-		return refusal && !permissions[refusal.setting] ? refusal : null;
+		const reach: FunctionReach | undefined = findFunctionRule(name)?.reach;
+
+		return reach ? [functionReaches[reach]] : [];
 	};
 
-	const findSqlRefusal = ({ createCommand }: CustomFunction, callers: readonly string[]): Refusal | null => {
+	const findSqlReaches = ({ createCommand }: CustomFunction, callers: readonly string[]): Reach[] => {
 		const parsed: Parsed<Expression> | null = parseCreateFunction(createCommand);
 		const setting = 'allowUnsafeSqlFunctions';
 
 		if (!parsed || parsed.unreadable.length > 0) {
-			return permissions[setting] ? null : { reason: 'has a text that ch-flow cannot read', setting };
+			return [{ reason: 'has a text that ch-flow cannot read', setting }];
 		}
 
-		const outside: string[] = permissions[setting] ? [] : listOutsideNames(createCommand, parsed.value);
+		const outside: string[] = listOutsideNames(createCommand, parsed.value);
+		const called: Set<string> = new Set(findCalls([parsed.value]).map(({ name }) => name));
 
-		if (outside.length > 0) {
-			return {
-				reason: `is a function of the server that uses ${outside.join(', ')}, outside the sandbox`,
-				setting,
-			};
-		}
+		const reads: Reach[] =
+			outside.length > 0
+				? [{ reason: `always reads the real data of ${outside.join(', ')}, even if the sandbox has a copy`, setting }]
+				: [];
 
-		for (const { name } of findCalls([parsed.value])) {
-			const refusal: Refusal | null = findRefusal(name, callers);
-
-			if (refusal) {
-				return callers.includes(name) ? refusal : { ...refusal, reason: `calls ${name}(), which ${refusal.reason}` };
-			}
-		}
-
-		return null;
+		return [
+			...reads,
+			...Array.from(called).flatMap((name) =>
+				findReaches(name, callers).map((reach) => ({ ...reach, reason: `calls ${name}(), which ${reach.reason}` })),
+			),
+		];
 	};
 
-	return (name) => {
-		const refusal: Refusal | null = findRefusal(name, []);
-
-		return refusal && `calls the function ${name}(), which ${refusal.reason}. ${describePermission(refusal.setting)}`;
-	};
+	return (name) =>
+		findReaches(name, []).map((reach) =>
+			describeOutsideUse({ ...reach, reason: `calls the function ${name}(), which ${reach.reason}` }, permissions),
+		);
 }
 
 function listOutsideNames(sql: string, expression: Expression): string[] {

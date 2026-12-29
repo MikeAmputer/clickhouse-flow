@@ -156,15 +156,14 @@ describe('tables', () => {
 
 			expect(statementOf(result, 'table', 't')).toContain(`ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`);
 			expect(result.engines.get('d.t')).toBe('MergeTree');
-			expect(result.warnings.has('d.t')).toBe(true);
-			expect(result.notes.get('d.t')).toBe(
+			expect(result.warnings.get('d.t')).toBe(
 				`Not the real behavior. In production this is a ${engine} table, whose rows cannot be deleted one by one. ` +
 					'Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.',
 			);
 		});
 
 		test('a replaced Memory table says that its limit is not applied', () => {
-			expect(planEngine('Memory SETTINGS max_rows_to_keep = 100').notes.get('d.t')).toContain(
+			expect(planEngine('Memory SETTINGS max_rows_to_keep = 100').warnings.get('d.t')).toContain(
 				'keeps only its newest rows',
 			);
 		});
@@ -179,7 +178,7 @@ describe('tables', () => {
 			const result = planEngine(engine, overrides);
 
 			expect(statementOf(result, 'table', 't')).toMatch(new RegExp(`ENGINE = ${engine}$`));
-			expect(result.notes.size + result.engines.size).toBe(0);
+			expect(result.warnings.size + result.notes.size + result.engines.size).toBe(0);
 		});
 
 		test('each option applies only to its own engines', () => {
@@ -203,7 +202,7 @@ describe('tables', () => {
 			'The copy is not replicated. Its TTL is removed, so ClickHouse does not delete or move rows while you test. ' +
 				'It is stored on the default disk, not with its storage policy.',
 		);
-		expect(kept.engines.size + kept.notes.size).toBe(0);
+		expect(kept.engines.size + kept.warnings.size + kept.notes.size).toBe(0);
 		expect(changed.warnings.size).toBe(0);
 	});
 
@@ -241,7 +240,7 @@ describe('tables', () => {
 
 				expect(virtualColumnsOf(result, 'q')).toEqual(['_timestamp']);
 				expect(virtualColumnsOf(result, 'ext')).toEqual([]);
-				expect(result.notes.get('d.ext')).not.toContain('default value');
+				expect(result.warnings.get('d.ext')).not.toContain('default value');
 			},
 		);
 
@@ -308,7 +307,7 @@ describe('tables', () => {
 				);
 				expect(result.notes.get('d.local')).toMatch(/^The real table has no column _shard_num\./);
 				expect(result.warnings.has('d.local')).toBe(false);
-				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+				expect(result.warnings.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
 			});
 
 			test('are not added for a view that reads the local table itself', () => {
@@ -324,7 +323,8 @@ describe('tables', () => {
 
 				expect(virtualColumnsOf(result, 'local')).toEqual([]);
 				expect(result.notes.has('d.local')).toBe(false);
-				expect(result.notes.get('d.all')).not.toContain('_shard_num');
+				expect(result.warnings.has('d.local')).toBe(false);
+				expect(result.warnings.get('d.all')).not.toContain('_shard_num');
 			});
 
 			test('are added once when its local table is not loaded, also under another Distributed table', () => {
@@ -334,7 +334,7 @@ describe('tables', () => {
 				);
 
 				expect(virtualColumnsOf(result, 'all')).toEqual(['_shard_num']);
-				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+				expect(result.warnings.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
 			});
 
 			test('are not added to a table with the Dictionary engine, which ClickHouse could not read then', () => {
@@ -362,16 +362,16 @@ describe('tables', () => {
 				const result = plan([merged, byTable], 't');
 
 				expect(statementOf(result, 'table', 't')).toContain('`_table` LowCardinality(String) MATERIALIZED');
-				expect(result.notes.get('d.t')).toContain(
+				expect(result.warnings.get('d.t')).toContain(
 					'In production Merge fills _table itself. Here it has a default value, such as 0 or an empty string, unless you set it.',
 				);
-				expect(result.notes.get('d.t')).not.toContain(sandboxNames);
+				expect(result.warnings.get('d.t')).not.toContain(sandboxNames);
 			});
 
 			test('are named together in one warning', () => {
 				const result = plan([merged, view('v', 'SELECT id, _table, _database FROM d.t')], 't');
 
-				expect(result.notes.get('d.t')).toContain(
+				expect(result.warnings.get('d.t')).toContain(
 					'In production Merge fills _table and _database itself. Here they have default values, such as 0 or an empty string, unless you set them.',
 				);
 			});
@@ -380,16 +380,15 @@ describe('tables', () => {
 				const result = plan([merged, byTable], 't', { reservesTableNameColumns: true });
 
 				expect(virtualColumnsOf(result, 't')).toEqual([]);
-				expect(result.notes.get('d.t')).toContain(`${sandboxNames} This server reserves these column names`);
-				expect(result.notes.get('d.t')).toContain('allow_reserved_column_names');
+				expect(result.warnings.get('d.t')).toContain(`${sandboxNames} This server reserves these column names`);
+				expect(result.warnings.get('d.t')).toContain('allow_reserved_column_names');
 			});
 
 			test('are never added to other tables, whose copies warn about them', () => {
 				const result = plan([table('t'), byTable], 't');
 
 				expect(virtualColumnsOf(result, 't')).toEqual([]);
-				expect(result.notes.get('d.t')).toBe(sandboxNames);
-				expect(result.warnings.has('d.t')).toBe(true);
+				expect(result.warnings.get('d.t')).toBe(sandboxNames);
 			});
 		});
 	});
@@ -411,8 +410,7 @@ describe('tables', () => {
 
 describe('a replaced object warns that it does not behave as in production', () => {
 	const kafka = "Kafka('h', 't', 'g', 'f')";
-	const warningOf = (result: SandboxPlan, name: string): string | undefined =>
-		result.warnings.has(`d.${name}`) ? result.notes.get(`d.${name}`) : undefined;
+	const warningOf = (result: SandboxPlan, name: string): string | undefined => result.warnings.get(`d.${name}`);
 
 	test('a queue that views read', () => {
 		const result = plan(
@@ -721,7 +719,7 @@ describe('dictionaries', () => {
 		const query = 'SELECT id FROM d.feed WHERE id IN ids UNION ALL SELECT n FROM (SELECT 5 AS ids, 1 AS n)';
 		const loaded: ChTable = loadingFrom(`CLICKHOUSE(QUERY '${query}')`);
 
-		expect(plan([table('feed'), loaded], 'feed').notes.get('d.dict')).toContain(
+		expect(plan([table('feed'), loaded], 'feed').warnings.get('d.dict')).toContain(
 			'Its query reads default.ids, which is not part of the sandbox.',
 		);
 	});
@@ -760,10 +758,10 @@ describe('dictionaries', () => {
 		const result = planWith(source);
 
 		expect(statementOf(result, 'source', 'dict')).toBeDefined();
-		expect(result.warnings.has('d.dict')).toBe(true);
-		expect(result.notes.get('d.dict')).toContain(
+		expect(result.warnings.get('d.dict')).toBe(
 			`Not the real behavior. ${reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`,
 		);
+		expect(result.notes.get('d.dict')).toMatch(/^In the sandbox it reloads right after every change/);
 	});
 
 	test.each([
@@ -808,7 +806,7 @@ describe('views', () => {
 				`(\`id\` UInt64) AS SELECT id FROM ${nameOf('table', 'a')} AS \`a\``,
 		);
 		expect(result.steps.filter((step) => step.object === 'd.mv').map((step) => step.kind)).toEqual(['view']);
-		expect(result.problems.size + result.notes.size).toBe(0);
+		expect(result.problems.size + result.warnings.size + result.notes.size).toBe(0);
 	});
 
 	test('a refreshable view runs only on demand and keeps its mode', () => {
@@ -839,18 +837,17 @@ describe('views', () => {
 		test('warns that it does not run when that view replaces all rows', () => {
 			const result = planChain('', 'SELECT id FROM d.b');
 
-			expect(result.notes.get('d.next')).toBe(
+			expect(result.warnings.get('d.next')).toBe(
 				'It runs only when rows are inserted into d.b. d.refresh replaces all rows of d.b each time it refreshes, ' +
 					'without inserting them, so this view does not run on its result. The same happens in production.',
 			);
-			expect(result.warnings.has('d.next')).toBe(true);
 		});
 
 		test.each([
 			['the refreshable view appends its rows', ' APPEND', 'SELECT id FROM d.b'],
 			['it only joins that target', '', 'SELECT id FROM d.e JOIN d.b USING id'],
 		])('says nothing when %s', (_, mode, next) => {
-			expect(planChain(mode, next).notes.has('d.next')).toBe(false);
+			expect(planChain(mode, next).warnings.has('d.next')).toBe(false);
 		});
 	});
 
@@ -872,7 +869,7 @@ describe('views', () => {
 
 		expect(statementOf(result, 'table', 'sink')).toContain('ENGINE = MergeTree ORDER BY tuple()');
 		expect(writing.map((step) => [step.kind, step.writesTo])).toEqual([['view', `chflow_sandbox_${id}_table_d:sink`]]);
-		expect(result.notes.has('d.mv')).toBe(false);
+		expect(result.warnings.has('d.mv')).toBe(false);
 	});
 
 	test.each([
@@ -1011,8 +1008,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 		expect(columnsOf(result)).toBe(
 			`(\`id\` UInt64, \`x\` String ${keyword} defaultValueOfTypeName('String') COMMENT 'c')`,
 		);
-		expect(result.warnings.has('d.t')).toBe(true);
-		expect(result.notes.get('d.t')).toMatch(/column x reads .+, which is not part of the sandbox\./);
+		expect(result.warnings.get('d.t')).toMatch(/column x reads .+, which is not part of the sandbox\./);
 	});
 
 	test('quotes in the type are escaped', () => {
@@ -1025,7 +1021,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 		const result = planColumns('`id` UInt64, CONSTRAINT k CHECK notIn(id, d.s)');
 
 		expect(columnsOf(result)).toBe('(`id` UInt64)');
-		expect(result.notes.get('d.t')).toMatch(/constraint k of this table reads d\.s.+rows that it would reject/);
+		expect(result.warnings.get('d.t')).toMatch(/constraint k of this table reads d\.s.+rows that it would reject/);
 	});
 
 	test('expressions that read nothing outside stay as they are', () => {
@@ -1123,8 +1119,7 @@ describe('the name of a dictionary that is not a plain string', () => {
 		const result = plan([table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')], 't');
 
 		expect(statementOf(result, 'table', 't')).toContain("`x` String DEFAULT defaultValueOfTypeName('String')");
-		expect(result.warnings.has('d.t')).toBe(true);
-		expect(result.notes.get('d.t')).toContain(
+		expect(result.warnings.get('d.t')).toContain(
 			"takes the name of a dictionary or a Join table from concat('d.', 'dict')",
 		);
 	});
@@ -1166,8 +1161,14 @@ describe('a function that reaches outside the sandbox', () => {
 	);
 
 	test.each([
-		["QUERY 'SELECT leakDict(id) AS id FROM d.t'", "uses 'priv.d', outside the sandbox"],
-		["DB 'd' TABLE 't' WHERE 'leakDict(id) > 1'", "uses 'priv.d', outside the sandbox"],
+		[
+			"QUERY 'SELECT leakDict(id) AS id FROM d.t'",
+			"always reads the real data of 'priv.d', even if the sandbox has a copy",
+		],
+		[
+			"DB 'd' TABLE 't' WHERE 'leakDict(id) > 1'",
+			"always reads the real data of 'priv.d', even if the sandbox has a copy",
+		],
 		["QUERY 'SELECT id FROM d.t WHERE file(''a'') = ''b'''", 'reads files of the server'],
 	])('a dictionary loads from an empty table: %s', (source, reason) => {
 		const result = plan(
@@ -1175,8 +1176,7 @@ describe('a function that reaches outside the sandbox', () => {
 			't',
 		);
 
-		expect(result.notes.get('d.loaded')).toContain(reason);
-		expect(result.warnings.has('d.loaded')).toBe(true);
+		expect(result.warnings.get('d.loaded')).toContain(reason);
 		expect(statementOf(result, 'source', 'loaded')).toContain('CREATE TABLE');
 		expect(statementOf(result, 'dictionary', 'loaded')).not.toMatch(/leakDict|file\(/);
 	});
@@ -1189,7 +1189,7 @@ describe('a function that reaches outside the sandbox', () => {
 		expect(statementOf(result, 'table', 't')).toContain(
 			"(`id` UInt64, `x` String DEFAULT defaultValueOfTypeName('String'))",
 		);
-		expect(result.notes.get('d.t')).toContain('The expression of column x calls the function file()');
+		expect(result.warnings.get('d.t')).toContain('The expression of column x calls the function file()');
 		expect(statementOf(plan(objects, 't', allowed), 'table', 't')).toContain(columns);
 	});
 
@@ -1197,6 +1197,91 @@ describe('a function that reaches outside the sandbox', () => {
 		const objects = [table('t', 'MergeTree ORDER BY leakScript(id)'), view('v', 'SELECT id FROM d.t')];
 
 		expect(plan(objects, 't').problems.get('d.t')).toContain('Its engine calls the function leakScript()');
+	});
+});
+
+describe('what a setting allows to reach outside', () => {
+	const custom: SandboxTarget['customFunctions'] = [
+		...target.customFunctions,
+		{ name: 'leakWasm', origin: 'WasmUserDefined', createCommand: '' },
+	];
+	const allow = (...settings: (keyof SandboxTarget['permissions'])[]): Partial<SandboxTarget> => ({
+		customFunctions: custom,
+		permissions: { ...target.permissions, ...Object.fromEntries(settings.map((setting) => [setting, true])) },
+	});
+	const loaded = (source: string, columns = '`id` UInt64'): ChTable =>
+		makeObject('loaded', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.loaded (${columns}) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LIFETIME(0) LAYOUT(FLAT())`,
+		});
+
+	test.each<[keyof SandboxTarget['permissions'], string, string]>([
+		['allowFileFunctions', "file('secret.txt')", 'calls the function file(), which reads files of the server'],
+		[
+			'allowExecutableFunctions',
+			'leakScript(id)',
+			'calls the function leakScript(), which runs a script on the server',
+		],
+		['allowWebAssemblyFunctions', 'leakWasm(id)', 'calls the function leakWasm(), which runs a WebAssembly module'],
+		['allowUnsafeSqlFunctions', 'leakDict(id)', "which always reads the real data of 'priv.d'"],
+		['allowAiFunctions', "aiGenerate('x')", 'which sends values to an outside service'],
+		['allowSerialIds', "generateSerialID('x')", 'which moves a real counter of the server'],
+		['allowComputedNames', "dictGet(concat('d', '.x'), 'v', id)", 'so it may use one outside the sandbox'],
+	])('%s: a view is created with a warning', (setting, call, reason) => {
+		const objects = [table('t'), table('o'), matView('mv', 'd.o', `SELECT ${call} AS v FROM d.t`)];
+		const result = plan(objects, 't', allow(setting));
+
+		expect(result.problems.size).toBe(0);
+		expect([...result.warnings.keys()]).toEqual(['d.mv']);
+		expect(result.warnings.get('d.mv')).toMatch(/^Not isolated\. It /);
+		expect(result.warnings.get('d.mv')).toContain(reason);
+		expect(result.warnings.get('d.mv')).toContain(` ${setting} in sandboxConfig allows it.`);
+		expect(plan(objects, 't', allow()).problems.get('d.mv')).toContain(`turn on ${setting} `);
+	});
+
+	test.each([
+		["QUERY 'SELECT leakDict(id) AS id FROM d.t'", 'Its query'],
+		["DB 'd' TABLE 't' WHERE 'leakDict(id) > 1'", 'Its WHERE condition'],
+	])('a dictionary says it apart from the note about its rows: %s', (source, subject) => {
+		const objects = [table('t'), loaded(source)];
+		const result = plan(objects, 't', allow('allowUnsafeSqlFunctions'));
+
+		expect(result.warnings.get('d.loaded')).toMatch(
+			new RegExp(`^Not isolated\\. ${subject} calls the function leakDict\\(\\).* allows it\\.$`),
+		);
+		expect(result.notes.get('d.loaded')).toMatch(/^ClickHouse cannot insert into a dictionary: .+ reloads right after/);
+		expect(result.steps.some((step) => step.kind === 'source')).toBe(false);
+	});
+
+	test('a dictionary that loads from an empty table does not run its query, so only its columns count', () => {
+		const query = "HOST 'other' QUERY 'SELECT leakScript(id) AS id FROM d.t'";
+		const settings = allow('allowExecutableFunctions', 'allowFileFunctions');
+		const warningOf = (columns?: string): string | undefined =>
+			plan([loaded(query, columns), view('v', 'SELECT id FROM d.loaded')], 'loaded', settings).warnings.get('d.loaded');
+
+		expect(warningOf()).not.toContain('Not isolated.');
+		expect(warningOf("`id` UInt64, `v` String DEFAULT file('a')")).toContain(
+			'Not isolated. A column of it calls the function file()',
+		);
+	});
+
+	test('a table names each part that calls one, next to the parts that are left out', () => {
+		const columns =
+			"`id` UInt64, `x` String DEFAULT file('a'), `y` String DEFAULT aiGenerate('b'), CONSTRAINT c CHECK leakScript(id) > 0";
+		const objects = [table('t', 'MergeTree ORDER BY leakScript(id)', columns), view('v', 'SELECT id FROM d.t')];
+		const warning = plan(objects, 't', allow('allowFileFunctions', 'allowExecutableFunctions')).warnings.get('d.t');
+
+		expect(warning).toMatch(/^Not isolated\. The expression of column x calls the function file\(\)/);
+		expect(warning).toContain('The constraint c of this table calls the function leakScript()');
+		expect(warning).toContain('Its engine calls the function leakScript()');
+		expect(warning).toContain('Not the real behavior. The expression of column y calls the function aiGenerate()');
+	});
+
+	test('an object that is not created has no warning', () => {
+		const objects = [table('t'), view('v', "SELECT file('a') AS a, leakScript(id) AS b FROM d.t")];
+		const result = plan(objects, 't', allow('allowFileFunctions'));
+
+		expect(result.problems.get('d.v')).toContain('leakScript()');
+		expect(result.warnings.size).toBe(0);
 	});
 });
 
@@ -1232,8 +1317,7 @@ describe('a dictionary that loads with a query', () => {
 
 		expect(statementOf(result, 'source', 'loaded')).toMatch(/^CREATE TABLE /);
 		expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('QUERY');
-		expect(result.warnings.has('d.loaded')).toBe(true);
-		expect(result.notes.get('d.loaded')).toContain(`Its query reads ${name}, which is not part of the sandbox.`);
+		expect(result.warnings.get('d.loaded')).toContain(`Its query reads ${name}, which is not part of the sandbox.`);
 	});
 
 	test('loads from the copy of a table named after a comment', () => {
@@ -1275,7 +1359,7 @@ describe('a dictionary that loads with a query', () => {
 		const result: SandboxPlan = planQuery('FROM other.t SELECT id');
 
 		expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('other.t');
-		expect(result.notes.get('d.loaded')).toMatch(/Its query reads other\.t/);
+		expect(result.warnings.get('d.loaded')).toMatch(/Its query reads other\.t/);
 	});
 });
 
@@ -1346,7 +1430,7 @@ describe('a TimeSeries table that the sandbox server allows', () => {
 		const result = planSeries(engineFull);
 
 		expect(statementOf(result, 'table', 'ts')).toContain('ENGINE = MergeTree ORDER BY tuple()');
-		expect(result.notes.get('d.ts')).toContain('only for version 7 and newer');
+		expect(result.warnings.get('d.ts')).toContain('only for version 7 and newer');
 	});
 
 	test('is not created when an inner table reads something outside the sandbox', () => {

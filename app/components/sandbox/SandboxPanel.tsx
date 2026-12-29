@@ -321,8 +321,14 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 				</div>
 			</div>
 
+			{shown?.warning && !problem && tab === 'Data' && (
+				<Alert severity="warning" className="ch-sandbox-alert" sx={alertStyle}>
+					{shown.warning}
+				</Alert>
+			)}
+
 			{shown?.note && !problem && tab === 'Data' && (
-				<Alert severity={shown.isWarning ? 'warning' : 'info'} className="ch-sandbox-alert" sx={alertStyle}>
+				<Alert severity="info" className="ch-sandbox-alert" sx={alertStyle}>
 					{shown.note}
 				</Alert>
 			)}
@@ -346,7 +352,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 			{tab === 'Definition' && table && <Definition key={current} table={table} />}
 
 			{tab === 'Data' && problem && (
-				<Placeholder>{object?.isWarning ? <Alert severity="warning">{problem}</Alert> : problem}</Placeholder>
+				<Placeholder>{object?.isLooping ? <Alert severity="warning">{problem}</Alert> : problem}</Placeholder>
 			)}
 
 			{tab === 'Data' && !problem && target !== null && (

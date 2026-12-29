@@ -225,7 +225,7 @@ describe('ClickHouse settings', () => {
 			steps: [step('table', 'd.a')],
 			problems: new Map(),
 			notes: new Map(),
-			warnings: new Set(),
+			warnings: new Map(),
 			engines: new Map(),
 		}));
 		await opened.insert(id, 'd.a', [{ id: '1' }]);
@@ -241,7 +241,7 @@ describe('ClickHouse settings', () => {
 			steps: [step('table', 'd.a')],
 			problems: new Map(),
 			notes: new Map(),
-			warnings: new Set(),
+			warnings: new Map(),
 			engines: new Map(),
 		}));
 
@@ -267,7 +267,7 @@ describe('open', () => {
 			steps,
 			problems: new Map(),
 			notes: new Map(),
-			warnings: new Set(),
+			warnings: new Map(),
 			engines: new Map(),
 			...plan,
 		}));
@@ -289,17 +289,17 @@ describe('open', () => {
 		expect(createTable).toBe('CREATE table d.a');
 		expect(opened).toEqual({
 			id,
-			objects: [{ name: 'd.a', problem: null, note: null, isWarning: false, engine: null }],
+			objects: [{ name: 'd.a', problem: null, warning: null, note: null, isLooping: false, engine: null }],
 		});
 	});
 
-	test('a replaced object, and a Distributed table that only has a warning, carry a warning', async () => {
+	test('a replaced object, and a Distributed table that only has a warning, carry it apart from the note', async () => {
 		const { objects } = await open([step('table', 'd.q')], {
-			notes: new Map([
+			warnings: new Map([
 				['d.q', 'Not the real behavior. Kafka'],
 				['d.all', 'Not the real behavior. Distributed'],
 			]),
-			warnings: new Set(['d.q', 'd.all']),
+			notes: new Map([['d.q', 'About its rows']]),
 			engines: new Map([
 				['d.q', 'MergeTree'],
 				['d.all', 'MergeTree'],
@@ -307,12 +307,20 @@ describe('open', () => {
 		});
 
 		expect(objects).toEqual([
-			{ name: 'd.q', problem: null, note: 'Not the real behavior. Kafka', isWarning: true, engine: 'MergeTree' },
+			{
+				name: 'd.q',
+				problem: null,
+				warning: 'Not the real behavior. Kafka',
+				note: 'About its rows',
+				isLooping: false,
+				engine: 'MergeTree',
+			},
 			{
 				name: 'd.all',
 				problem: null,
-				note: 'Not the real behavior. Distributed',
-				isWarning: true,
+				warning: 'Not the real behavior. Distributed',
+				note: null,
+				isLooping: false,
 				engine: 'MergeTree',
 			},
 		]);
@@ -327,9 +335,16 @@ describe('open', () => {
 		const { objects } = await open([table, view, step('table', 'd.b')]);
 
 		expect(objects).toEqual([
-			{ name: 'd.a', problem: 'Unknown data type', note: null, isWarning: false, engine: null },
-			{ name: 'd.v', problem: 'It needs d.a, which was not created.', note: null, isWarning: false, engine: null },
-			{ name: 'd.b', problem: null, note: null, isWarning: false, engine: null },
+			{ name: 'd.a', problem: 'Unknown data type', warning: null, note: null, isLooping: false, engine: null },
+			{
+				name: 'd.v',
+				problem: 'It needs d.a, which was not created.',
+				warning: null,
+				note: null,
+				isLooping: false,
+				engine: null,
+			},
+			{ name: 'd.b', problem: null, warning: null, note: null, isLooping: false, engine: null },
 		]);
 		expect(statements()).not.toContain(view.statement);
 	});
@@ -361,8 +376,9 @@ describe('open', () => {
 			name: 'd.mv',
 			problem:
 				'Not the real behavior. In the sandbox the rows this view writes into d.a would come back to it and be written again and again, so it is not created here.',
+			warning: null,
 			note: null,
-			isWarning: true,
+			isLooping: true,
 			engine: null,
 		});
 	});
@@ -392,7 +408,7 @@ describe('open', () => {
 			steps: [],
 			problems: new Map(),
 			notes: new Map(),
-			warnings: new Set<string>(),
+			warnings: new Map(),
 			engines: new Map(),
 		}));
 
