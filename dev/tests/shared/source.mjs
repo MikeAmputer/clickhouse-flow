@@ -26,4 +26,4 @@ registerHooks({
 	},
 });
 
-export const { parseCreate, parseSelectQuery, tokenize } = await import('@/app/schema/parser');
+export const { parseCreate, parseCreateFunction, parseSelectQuery, tokenize } = await import('@/app/schema/parser');

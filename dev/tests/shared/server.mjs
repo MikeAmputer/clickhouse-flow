@@ -39,6 +39,12 @@ export class ClickHouseError extends Error {
 	}
 }
 
+export const parseRows = (text) =>
+	text
+		.split('\n')
+		.filter(Boolean)
+		.map((line) => JSON.parse(line));
+
 const docker = async (...parameters) => (await runFile('docker', parameters)).stdout.trim();
 
 const readLogs = async (container) => {

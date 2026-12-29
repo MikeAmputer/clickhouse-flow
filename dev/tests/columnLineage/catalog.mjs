@@ -5,12 +5,6 @@ const computedKinds = ['MATERIALIZED', 'ALIAS', 'EPHEMERAL'];
 
 export const selectColumns = 'SELECT database, table, name, default_kind AS kind FROM system.columns WHERE';
 
-export const parseRows = (text) =>
-	text
-		.split('\n')
-		.filter(Boolean)
-		.map((line) => JSON.parse(line));
-
 export const buildCatalog = (rows) => {
 	const tables = new Map();
 

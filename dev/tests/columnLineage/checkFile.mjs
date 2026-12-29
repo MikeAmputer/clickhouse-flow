@@ -8,10 +8,10 @@
  */
 import { readFileSync } from 'node:fs';
 
-import { ClickHouseError, ServerLostError, StatementTimeoutError } from '../shared/server.mjs';
+import { ClickHouseError, parseRows, ServerLostError, StatementTimeoutError } from '../shared/server.mjs';
 import { parseCreate } from '../shared/source.mjs';
-import { splitStatements } from '../shared/statements.mjs';
-import { buildCatalog, parseRows, selectColumns } from './catalog.mjs';
+import { replaceParameters, splitStatements } from '../shared/statements.mjs';
+import { buildCatalog, selectColumns } from './catalog.mjs';
 import { compareQuery } from './compare.mjs';
 
 const sharedDatabases = ['default', 'test', 'datasets', 'system'];
@@ -36,11 +36,6 @@ const ownTimeout = 60_000;
 
 const quote = (name) => `\`${name.replaceAll('`', '\\`')}\``;
 const quoteText = (text) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
-
-const replaceParameters = (sql, database) =>
-	sql.replaceAll(/\{CLICKHOUSE_DATABASE(_[12])?:(Identifier|String)\}/g, (_, suffix = '', type) =>
-		type === 'String' ? `'${database}${suffix}'` : `${database}${suffix}`,
-	);
 
 const readQueryParameters = (text) =>
 	Object.fromEntries([...text.matchAll(queryParameterRegex)].map(([, name, quoted, plain]) => [name, quoted ?? plain]));

@@ -2,19 +2,17 @@
  * The command line of a test that compares ch-flow with a real ClickHouse server on the queries of ClickHouse's own tests.
  * It reads the options, starts the servers, shows the progress and writes the report.
  *
- * A test gives its folder, with the reports in `reports`, and:
+ * A test gives its folder, the code of the app that it tests, to say in the report if it has changes, and its report from
+ * createReport. Its folder has:
  *
- *   checkModule  URL of a module with `checkFile(server, job, progress)`, and maybe `prepare(server)` for a new server
- *   appPaths     the code of the app that it tests, to say in the report if it has changes
- *   summarize    makes one object from the results of all files
- *   isFailed     says if this object has an error of the app
- *   writeReport  writes it to a folder and returns the short result for the console
- *   exceptions   files that are left out, each with the reason
- *   rerunChoices what `--rerun` can choose: for each word, a function that finds the names of these files in a report
+ *   checkFile.mjs    `checkFile(server, job, progress)`, and maybe `prepare(server)` for a new server
+ *   exceptions.json  files that are left out, each with the reason
+ *   README.md, and the reports in `reports`
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { runPool } from './pool.mjs';
@@ -142,7 +140,10 @@ const createProgress = (all, readSeconds) => {
 
 		const left = all - done;
 		const isEnding = current.length > 0 && left <= current.length;
-		const time = done > 0 ? `about ${Math.round((readSeconds() / done) * left)} s left` : 'none is ready yet';
+		const isKnown = done > parallelFiles;
+		const time = isKnown
+			? `about ${Math.round((readSeconds() / done) * left)} s left`
+			: 'the servers have just started';
 
 		shownAt = Date.now();
 		console.log(`${readSeconds()} s: ${done} of ${all} files, ${isEnding ? `last ones: ${current.join(', ')}` : time}`);
@@ -154,16 +155,9 @@ const stop = async (exitCode) => {
 	process.exit(exitCode);
 };
 
-export const runTest = async ({
-	directory,
-	checkModule,
-	appPaths,
-	summarize,
-	isFailed,
-	writeReport,
-	rerunChoices,
-	exceptions,
-}) => {
+export const runTest = async ({ directory, appPaths, report }) => {
+	const { summarize, isFailed, writeReport, rerunChoices } = report;
+	const exceptions = JSON.parse(readFileSync(path.join(directory, 'exceptions.json'), 'utf8'));
 	const options = readOptions(directory);
 
 	checkOptions(options, directory, rerunChoices);
@@ -201,7 +195,7 @@ export const runTest = async ({
 		);
 
 		const found = await runPool(tests.files, {
-			checkModule,
+			checkModule: pathToFileURL(path.join(directory, 'checkFile.mjs')).href,
 			servers,
 			coresPerServer,
 			parallelFiles,

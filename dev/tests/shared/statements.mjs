@@ -11,7 +11,8 @@
  *
  * Only the columns of a table matter for a test, so its text is changed a little: `CREATE TABLE ... AS SELECT` creates an
  * empty table, a view is not filled, and `disk = disk(type = s3, ...)` becomes `disk = 'default'`. A disk that cannot be
- * reached may retry forever and block the server.
+ * reached may retry forever and block the server. `source` is the text as it was written,
+ * without `FORMAT` and `INTO OUTFILE`, which only a client uses.
  */
 import { tokenize } from './source.mjs';
 
@@ -50,7 +51,17 @@ const isQueryStart = (tokens, index) => {
 	return queryStarts.has(tokens[inner]?.keyword);
 };
 
+const isInsertAfterWith = (tokens) =>
+	tokens[0].keyword === 'WITH' &&
+	tokens.some(
+		({ keyword, depth }, index) => keyword === 'INSERT' && depth === 0 && tokens[index + 1]?.keyword === 'INTO',
+	);
+
 const findQueryStart = (tokens) => {
+	if (isInsertAfterWith(tokens)) {
+		return null;
+	}
+
 	if (isQueryStart(tokens, 0)) {
 		return { kind: 'select', index: 0 };
 	}
@@ -141,6 +152,7 @@ const describeStatement = (sql, plainTokens, lineEnd) => {
 
 	return {
 		keyword: first.keyword,
+		source: replaceRanges(sql, first.start, last.end, listOutputRanges(tokens)),
 		text: adapt(sql, tokens, found),
 		query,
 		isExpectedToFail: expectedErrorRegex.test(sql.slice(first.start, lineEnd)),
@@ -187,6 +199,11 @@ const readPart = (sql) => {
 
 	return { statements, rest: '' };
 };
+
+export const replaceParameters = (sql, database) =>
+	sql.replaceAll(/\{CLICKHOUSE_DATABASE(_[12])?:(Identifier|String)\}/g, (_, suffix = '', type) =>
+		type === 'String' ? `'${database}${suffix}'` : `${database}${suffix}`,
+	);
 
 export const splitStatements = (sql) => {
 	const statements = [];

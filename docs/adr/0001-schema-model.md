@@ -130,7 +130,7 @@ A function can also reach data without naming a table, such as `file('secret.txt
 To support new syntax: find it in the C++ source, change the matching file, add a case to `__tests__/parser.test.ts`, then compare with a real server:
 
 ```bash
-node --no-warnings dev/check-parser.mjs <path to a checkout of ClickHouse>
+node --no-warnings dev/tests/parser/run.mjs <path to a checkout of ClickHouse>
 ```
 
 ## How features use the model
