@@ -116,6 +116,7 @@ const describeCoverage = ({ run, counts, statements, files, failures, blocked, l
 			['Statements that took too long', number(blocked.length)],
 			['Statements that stopped the server', number(losses.length)],
 			['Files that could not be finished', number(failures.length)],
+			['Files left out by `exceptions.json`', number(run.leftOut.length)],
 			['Other kinds of tests, not read', notRead.join(', ')],
 		],
 	);
@@ -182,7 +183,7 @@ const describeList = (items) =>
 const keyOf = ({ file, kind, sql, status }) => `${file} ${kind} ${status} ${hideDatabase(sql)}`;
 const isDifference = ({ status }) => ['flagged', 'silent', 'crashed', 'notParsed'].includes(status);
 
-const describeChanges = (summary, baselineFile) => {
+const findChanges = (summary, baselineFile) => {
 	const baseline = JSON.parse(readFileSync(baselineFile, 'utf8'));
 	const known = new Set(baseline.files);
 	const own = new Set(summary.files);
@@ -190,13 +191,31 @@ const describeChanges = (summary, baselineFile) => {
 	const before = baseline.problems.filter((problem) => isDifference(problem) && own.has(problem.file));
 	const nowKeys = new Set(now.map(keyOf));
 	const beforeKeys = new Set(before.map(keyOf));
+
+	return {
+		baseline,
+		added: now.filter((problem) => !beforeKeys.has(keyOf(problem))),
+		removed: before.filter((problem) => !nowKeys.has(keyOf(problem))),
+		same: now.filter((problem) => beforeKeys.has(keyOf(problem))),
+	};
+};
+
+const findUnfinished = ({ failures, losses, blocked }) => [...failures, ...losses, ...blocked].map(({ file }) => file);
+
+export const rerunChoices = {
+	unfinished: findUnfinished,
+	new: (report, baselineFile) => findChanges(report, baselineFile).added.map(({ file }) => file),
+	different: ({ problems }) =>
+		problems.filter(({ status }) => ['silent', 'crashed'].includes(status)).map(({ file }) => file),
+};
+
+const describeChanges = (summary, baselineFile) => {
+	const { baseline, added, removed, same } = findChanges(summary, baselineFile);
 	const list = (problems) =>
 		problems
 			.slice(0, shownFiles)
 			.map(({ file, status, sql }) => `- ${status}, ${file}: ${code(sql)}`)
 			.join('\n');
-	const added = now.filter((problem) => !beforeKeys.has(keyOf(problem)));
-	const removed = before.filter((problem) => !nowKeys.has(keyOf(problem)));
 
 	return [
 		`## Changes since the baseline\n\nCompared with ${path.basename(baselineFile)} of ${baseline.run.app}, in the files that both have.`,
@@ -204,6 +223,7 @@ const describeChanges = (summary, baselineFile) => {
 		list(added),
 		`**Gone: ${number(removed.length)}**`,
 		list(removed),
+		`**The same as before: ${number(same.length)}**`,
 	]
 		.filter(Boolean)
 		.join('\n\n');
@@ -219,8 +239,8 @@ export const describeReport = (summary, baselineFile) => {
 		[
 			`- ClickHouse ${run.version}, tests of ${run.checkout}`,
 			`- ch-flow ${run.app}`,
-			`- Sample ${run.sample}, seed ${run.seed}${run.only ? `, only files with "${run.only}"` : ''}`,
-			`- ${run.seconds} s on ${run.servers} servers, ${run.parallelFiles} files at a time on each`,
+			`- Sample ${run.sample}, seed ${run.seed}${run.only ? `, only files with "${run.only}"` : ''}${run.rerun ? `, again: ${run.rerun}` : ''}`,
+			`- ${run.seconds} s on ${run.servers} servers with ${run.cores} cores in all, ${run.parallelFiles} files at a time on each`,
 		].join('\n'),
 		`## Result\n\n${describeResult(counts)}`,
 		`## What was covered\n\n${describeCoverage(summary)}`,
@@ -235,10 +255,27 @@ export const describeReport = (summary, baselineFile) => {
 		section('Statements that stopped the server, and how', losses, describeList),
 		section('Statements that took too long', blocked, describeList),
 		section('Files that could not be finished', failures, describeList),
+		section('Files left out by `exceptions.json`', run.leftOut, (own) =>
+			own.map(({ file, reason }) => `- ${file}: ${reason}`).join('\n'),
+		),
 	]
 		.filter(Boolean)
 		.join('\n\n')
 		.concat('\n');
+};
+
+const describeShortly = (summary, baselineFile) => {
+	const unfinished = [...new Set(findUnfinished(summary))];
+	const { added, removed, same } = baselineFile ? findChanges(summary, baselineFile) : {};
+
+	return [
+		baselineFile
+			? `Differences: ${number(added.length)} new, ${number(same.length)} the same as in the baseline, ${number(removed.length)} gone`
+			: '',
+		unfinished.length > 0 ? `Not finished, or only in part: ${unfinished.join(', ')}` : '',
+	]
+		.filter(Boolean)
+		.join('\n');
 };
 
 export const writeReport = (summary, directory, baselineFile) => {
@@ -248,5 +285,5 @@ export const writeReport = (summary, directory, baselineFile) => {
 	writeFileSync(path.join(directory, 'report.json'), JSON.stringify(summary, null, 1));
 	writeFileSync(path.join(directory, 'report.md'), text);
 
-	return describeResult(summary.counts);
+	return [describeResult(summary.counts), describeShortly(summary, baselineFile)].filter(Boolean).join('\n\n');
 };

@@ -15,7 +15,7 @@ import { buildCatalog, parseRows, selectColumns } from './catalog.mjs';
 import { compareQuery } from './compare.mjs';
 
 const sharedDatabases = ['default', 'test', 'datasets', 'system'];
-const schemaRegex = /^(?:CREATE|REPLACE|DROP|ALTER|RENAME|EXCHANGE|DETACH|ATTACH)\s/i;
+const schemaRegex = /^(?:CREATE|REPLACE|DROP|ALTER|RENAME|EXCHANGE|DETACH|ATTACH|SYSTEM\s+SYNC\s+REPLICA)\s/i;
 const accessRegex =
 	/^(?:CREATE|DROP|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE|(?:ROW\s+)?POLICY|MASKING|(?:SETTINGS\s+)?PROFILE|QUOTA|WORKLOAD|RESOURCE)\b/i;
 const sharedDatabaseRegex = new RegExp(
@@ -32,6 +32,7 @@ const useRegex = /^USE\s+(?:DATABASE\s+)?[`"]?([^`"\s;]+)/i;
 const parameterRegex = /^SET\s+param_/i;
 const queryParameterRegex = /\b(param_\w+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|([^\s,]+))/g;
 const fileTimeout = 180_000;
+const ownTimeout = 60_000;
 
 const quote = (name) => `\`${name.replaceAll('`', '\\`')}\``;
 const quoteText = (text) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
@@ -113,7 +114,7 @@ export const checkFile = async (server, { file, number, skipped }, progress) => 
 		}
 	};
 
-	const readRows = async (sql) => parseRows(await server.send(`${sql} FORMAT JSONEachRow`));
+	const readRows = async (sql) => parseRows(await server.send(`${sql} FORMAT JSONEachRow`, {}, ownTimeout));
 
 	const listDatabases = () => [...ownDatabases].map(quoteText).join(', ');
 
@@ -260,7 +261,7 @@ export const checkFile = async (server, { file, number, skipped }, progress) => 
 	};
 
 	progress.partial.statements = statements.length;
-	await server.send(`CREATE DATABASE IF NOT EXISTS ${quote(database)}`);
+	await server.send(`CREATE DATABASE IF NOT EXISTS ${quote(database)}`, {}, ownTimeout);
 
 	for (const [index, statement] of statements.entries()) {
 		progress.at = index;

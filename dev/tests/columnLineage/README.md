@@ -22,16 +22,19 @@ You need Docker, Node.js 24 and a checkout of the [ClickHouse repository](https:
 node --no-warnings dev/tests/columnLineage/run.mjs <path to the checkout> --sample 0.1
 ```
 
-A sample of 0.1 takes about a minute, and all tests about 6 minutes (3 servers, 16 cores).
+A sample of 0.1 takes about a minute, and all tests about 9 minutes with 3 servers on 6 cores.
 
 | Option | Meaning | Default |
 |---|---|---|
 | `--sample 0.1` | Part of the test files, from 0 to 1 | `1`, all files |
 | `--seed 2` | Another seed gives another sample. The same seed always gives the same files | `1` |
-| `--only text` | Only files with this text in their name | |
-| `--servers 2` | How many servers run at the same time | As many as the memory and cores of Docker allow |
+| `--only 04312,rename` | Only files with one of these texts in their name | |
+| `--rerun unfinished` | Only files that had a problem in an earlier report, see below. Several words with commas between them are possible | |
+| `--from file` | The `report.json` that `--rerun` reads | `reports/report.json` |
+| `--cores 4` | How many processor cores the servers may use together. Fewer cores make the run slower, and leave more for other work. The test itself needs about one more | A third of the cores of Docker |
+| `--servers 2` | How many servers run at the same time and share these cores | As many as the memory and the cores allow |
 | `--image name` | Image of the server | `clickhouse/clickhouse-server:26.12` |
-| `--output folder` | Where the report goes | `reports` in this folder, ignored by git |
+| `--output folder` | Where the report goes | `reports` in this folder, ignored by git. With `--only` or `--rerun`, `reports/part`, so that the full report stays |
 | `--baseline file` | A `report.json` of an earlier run: the report then lists what changed | |
 
 To see what a change does, run the same sample before and after it:
@@ -40,6 +43,29 @@ To see what a change does, run the same sample before and after it:
 node --no-warnings dev/tests/columnLineage/run.mjs <checkout> --sample 0.1 --output before
 node --no-warnings dev/tests/columnLineage/run.mjs <checkout> --sample 0.1 --baseline before/report.json
 ```
+
+### Check a problem again
+
+There is no need to repeat a full run to see if a problem is real. `--rerun` takes the files from the last report:
+
+| Word | Files |
+|---|---|
+| `unfinished` | Not finished, or without a statement that stopped the server or took too long |
+| `new` | With differences that are not in the `--baseline` |
+| `different` | With a difference without a gap, or an error in our resolver |
+
+```bash
+node --no-warnings dev/tests/columnLineage/run.mjs <checkout> --rerun unfinished
+node --no-warnings dev/tests/columnLineage/run.mjs <checkout> --rerun new --baseline before/report.json
+```
+
+The last lines compare it with the baseline, or with the earlier report if there is no `--baseline`:
+
+| Result | Meaning |
+|---|---|
+| The file is finished now, or the difference is gone | It came from the server or from timing. If the code has changed since then, it may also be fixed |
+| `Not finished` again | The server cannot run this file. The report says at which statement it stopped |
+| The difference is new or the same again | It is stable, so look at the query: our code, or one of the known reasons in ADR 3 |
 
 ## The report
 
@@ -56,7 +82,7 @@ The exit code is 1 only if the resolver threw an error, or a file failed for a r
 
 ## What is skipped
 
-No test is skipped by its name. The server decides, and the report counts every skipped query with the reason:
+The server decides, and the report counts every skipped query with the reason:
 
 - **The server refused the query.** The checkout is usually newer than the image, so some functions, settings and syntax do not exist there yet: `UNKNOWN_FUNCTION`, `UNKNOWN_SETTING`, `SYNTAX_ERROR`. Other queries need files or services that we do not have, such as S3.
 - **The test says that the query must fail**, as in `-- { serverError 47 }`.
@@ -64,6 +90,17 @@ No test is skipped by its name. The server decides, and the report counts every 
 - **Our parser could not read the whole query.**
 
 These statements are never run: `INSERT`, because `EXPLAIN QUERY TREE` needs only the tables, anything about users and access, and settings that would change the check itself, such as `enable_analyzer`. Tests in `.sh` and `.sql.j2` files are only counted.
+
+### Exceptions
+
+A few files stop the server on every run, and each time it has to be replaced. They are in `exceptions.json` with the reason, and are left out. The report lists them.
+
+- Add a file only if `--rerun unfinished` cannot finish it either. Files that the server only refuses are cheap, and a newer server may know them, so they do not belong there.
+- After moving to a newer image, try them again and remove those that work. A file runs if `--only` has its full name:
+
+```bash
+node --no-warnings dev/tests/columnLineage/run.mjs <checkout> --only 06134_explain_pretty_shared_dag_nodes
+```
 
 ## How it works
 
@@ -75,7 +112,7 @@ All `.sql` files of the test suites in `tests/queries` are listed. For a sample,
 
 ### 2. Start the servers
 
-- Each server is a ClickHouse container with 3 GB of memory. By default there are as many as fit into 80% of the memory of Docker, with 4 cores for each.
+- Each server is a ClickHouse container with 3 GB of memory. By default there are as many as fit into 80% of the memory of Docker and have at least 2 cores each.
 - The test never uses another server. It removes its containers at the end, also after `Ctrl+C`, and the next run removes those of a run that was killed.
 - The servers cannot look up hosts outside, and `server.xml` and `users.xml` in `../shared/` turn off long retries.
 - The tables of ClickHouse's own data sets, such as `test.hits`, are created without rows.
@@ -85,7 +122,7 @@ All `.sql` files of the test suites in `tests/queries` are listed. For a sample,
 Each server checks 8 files at the same time. A file gets a database of its own and is split into statements. They are taken in order:
 
 1. **A query** is compared, see below. It can stand alone or inside `INSERT ... SELECT`, `CREATE TABLE ... AS SELECT` or `EXPLAIN`. The same query is skipped if nothing has changed since it was compared.
-2. **A statement that changes the schema or the settings** is run, so later queries see the right tables. Its text is changed a little, because only the columns of a table matter:
+2. **A statement that changes the schema or the settings** is run, so later queries see the right tables. `SYSTEM SYNC REPLICA` is run too: it waits until an `ALTER` of a replicated table is done. Its text is changed a little, because only the columns of a table matter:
 
    | In the test | We run |
    |---|---|
@@ -140,6 +177,7 @@ The results of all files are put together. Differences are grouped by their kind
 | `queryTree.mjs` | Reads the answer of the server |
 | `compare.mjs` | Compares one query |
 | `report.mjs` | Writes the report |
+| `exceptions.json` | Files that are left out, with the reasons |
 | `../shared/runTest.mjs` | Options, progress and the end of a run |
 | `../shared/tests.mjs`, `statements.mjs` | Find the tests and split them into statements |
 | `../shared/pool.mjs`, `worker.mjs` | Give the files out to the servers, and repeat them after a loss |

@@ -82,7 +82,7 @@ export const removeServers = async (canRemove) => {
 
 export const removeAbandonedServers = () => removeServers((owner) => !isRunning(owner));
 
-export const createServer = ({ image, checkout, dataSets }) => {
+export const createServer = ({ image, checkout, dataSets, coresPerServer }) => {
 	const mount = (file, target) => ['-v', `${file}:/etc/clickhouse-server/${target}:ro`];
 	const mounts = [
 		...mount(path.join(import.meta.dirname, 'server.xml'), 'config.d/dev-test.xml'),
@@ -207,11 +207,12 @@ export const createServer = ({ image, checkout, dataSets }) => {
 		await remove();
 		ownFailure = null;
 
+		const cpu = coresPerServer ? ['--cpus', String(coresPerServer)] : [];
 		const limits = ['--memory', `${memoryPerServer}g`, '--memory-swap', `${memoryPerServer}g`, '--dns', '127.0.0.1'];
 		const owner = ['--label', `${label}=${process.pid}`];
 		const access = ['-e', 'CLICKHOUSE_SKIP_USER_SETUP=1', '-p', '127.0.0.1::8123'];
 
-		container = await docker('run', '-d', ...limits, ...owner, ...access, ...mounts, image);
+		container = await docker('run', '-d', ...cpu, ...limits, ...owner, ...access, ...mounts, image);
 		url = `http://${(await docker('port', container, '8123')).split('\n')[0]}`;
 
 		for (let attempt = 0; !(await ping())?.isOk; attempt++) {
