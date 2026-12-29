@@ -58,11 +58,12 @@ It describes one object and knows nothing about the others. `SchemaModel` connec
 
 Some facts come ready from the server, so we do not parse them: columns with their types, and the sorting, primary, partition and sampling keys.
 
-The model has four methods:
+The model has five methods:
 
 | Method | Returns |
 |---|---|
 | `getTables(mapper)` | Every object: its kind, its row from `system.tables`, its columns and its `ObjectDefinition` |
+| `getEntries()` | The same objects by their full name, such as `shop.orders` |
 | `getEdges()` | `{ source, target, type }`, where the type is `data`, `join` or `distributed` |
 | `getDataFlow()` | The same, but a `Distributed` table that is written also has the edge from its local table. For following data, not for drawing |
 | `getUnresolvedReferences()` | Names that point to tables we did not load. A dictionary without a database is not one of them: it may come from the server config |

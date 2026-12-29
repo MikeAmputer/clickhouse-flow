@@ -1,11 +1,14 @@
-import { SchemaModel, type TableEntry } from '@/app/schema/SchemaModel';
-import type { LayerLink } from '@/app/utils/layerOrder';
-import { groupLineages, toLinks } from '@/app/utils/tableLayout';
+import { groupLineages } from '@/app/schema/lineages';
+import type { SchemaModel, TableEdge, TableEntry } from '@/app/schema/SchemaModel';
 
 export type SandboxRole =
 	'table' | 'buffer' | 'stand-in' | 'dictionary' | 'view' | 'materialized-view' | 'refreshable-view';
 
-export type SandboxLink = LayerLink;
+export type SandboxLink = {
+	source: string;
+	target: string;
+	isJoin: boolean;
+};
 
 export type SandboxSelection = {
 	roles: ReadonlyMap<string, SandboxRole>;
@@ -20,27 +23,25 @@ const unsupportedViews: ReadonlySet<string> = new Set(['LiveView', 'WindowView']
 const viewRoles: ReadonlySet<SandboxRole> = new Set(['view', 'materialized-view', 'refreshable-view']);
 
 export function selectSandboxObjects(model: SchemaModel): SandboxSelection {
-	const entries: Map<string, TableEntry> = new Map(
-		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
-	);
-	const tableLinks: SandboxLink[] = toLinks(model.getEdges());
+	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
+	const edges: TableEdge[] = model.getEdges();
 	const redirects: Map<string, string> = findRedirects(entries);
 	const remoteDictionaries: Set<string> = new Set(
 		Array.from(entries)
 			.filter(([, entry]) => entry.kind === 'dictionary' && entry.definition.loading?.isRemote)
 			.map(([name]) => name),
 	);
-	const links: SandboxLink[] = tableLinks
-		.map((link) => ({
-			source: redirects.get(link.source) ?? link.source,
-			target: redirects.get(link.target) ?? link.target,
-			isJoin: link.isJoin,
+	const links: SandboxLink[] = edges
+		.map(({ source, target, type }) => ({
+			source: redirects.get(source) ?? source,
+			target: redirects.get(target) ?? target,
+			isJoin: type === 'join',
 		}))
 		.filter((link) => link.source !== link.target && !remoteDictionaries.has(link.target));
 	const roles: Map<string, SandboxRole> = new Map();
 	const lineages: Map<string, readonly string[]> = new Map();
 
-	groupLineages(Array.from(entries.keys()), tableLinks).forEach((group) => {
+	groupLineages(Array.from(entries.keys()), edges).forEach((group) => {
 		group.forEach((name) => {
 			const role: SandboxRole | null = redirects.has(name)
 				? null

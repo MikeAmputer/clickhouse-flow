@@ -1,6 +1,6 @@
 import type { ColumnEdge, ExplainedText, InfluenceCondition, TableGap, TableInfluence } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
-import { listExplanations, summarizeInfluences } from '@/app/schema/columnSummary';
+import { listExplanations, summarizeGaps, summarizeInfluences } from '@/app/schema/columnSummary';
 import { traceColumn, type ColumnFlow, type ColumnTrace } from '@/app/schema/columnTrace';
 import {
 	composeCanvasTrace,
@@ -423,6 +423,15 @@ describe('influences in the panel', () => {
 		expect(describeInfluence(['join'])).toBe('joins');
 		expect(describeInfluence(['filter', 'group', 'sort'])).toBe('filters, groups and sorts');
 	});
+});
+
+test('a gap is listed once per table', () => {
+	const gap: TableGap = { table: 'report', kind: 'missing-table', name: 'lost' };
+
+	expect(summarizeGaps([gap, { ...gap }, { ...gap, table: 'pivot' }])).toEqual([
+		{ table: 'report', reason: 'reads lost, which is not loaded' },
+		{ table: 'pivot', reason: 'reads lost, which is not loaded' },
+	]);
 });
 
 test('names in expressions are listed once per view', () => {

@@ -19,7 +19,7 @@ import type { ObjectDefinition } from './definition';
 
 type PossibleOwner = {
 	table: Pick<ChTable, 'name' | 'uuid' | 'engine'>;
-	definition: Pick<ObjectDefinition, 'statement'>;
+	definition: Pick<ObjectDefinition, 'viewTarget'>;
 };
 
 const temporaryNameRegex = /^\.tmp\.inner(?:_id)?\./;
@@ -31,7 +31,7 @@ export function isTemporaryInnerTable(name: string): boolean {
 }
 
 export function ownsInnerTables({ table: { engine }, definition }: PossibleOwner): boolean {
-	return engine === 'TimeSeries' || (engine === 'MaterializedView' && !definition.statement?.target);
+	return engine === 'TimeSeries' || (engine === 'MaterializedView' && definition.viewTarget === null);
 }
 
 export function listInnerTablePatterns(owner: PossibleOwner): string[] {

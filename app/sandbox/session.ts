@@ -665,7 +665,7 @@ export class SandboxSession {
 			owners.flatMap((owner) =>
 				listInnerTablePatterns({
 					table: { name: owner.table, uuid: owner.uuid, engine: owner.engine },
-					definition: { statement: null },
+					definition: { viewTarget: null },
 				}).map((pattern): [string, StoredObject] => [pattern, owner]),
 			),
 		);

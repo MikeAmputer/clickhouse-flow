@@ -25,7 +25,7 @@ import { listFields, type NestedField } from '@/app/schema/nestedType';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/diff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
 import { getEdges, walk, type Edge, type LineageEdgeType, type Walk } from './lineage';
-import { findCycles } from '@/app/utils/cycles';
+import { findCycles } from '@/app/schema/cycles';
 import { resolveColumnLineage, type TableGap } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
 import {
@@ -48,7 +48,7 @@ import { describeRefreshError, describeStats, type RefreshError } from './stats'
 type Schema = {
 	databases: string[];
 	model: SchemaModel;
-	entries: Map<string, TableEntry>;
+	entries: ReadonlyMap<string, TableEntry>;
 	edges: Edge[];
 	unresolved: UnresolvedReference[];
 };
@@ -257,7 +257,7 @@ function toSchema({ databases, tables, columns }: SchemaSide): Schema {
 	return {
 		databases,
 		model,
-		entries: new Map(model.getTables((entry): [string, TableEntry] => [entry.fullName, entry])),
+		entries: model.getEntries(),
 		edges: getEdges(model),
 		unresolved: model.getUnresolvedReferences(),
 	};

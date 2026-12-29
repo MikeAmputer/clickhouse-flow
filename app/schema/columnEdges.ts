@@ -45,7 +45,7 @@ import {
 	type Transform,
 } from './columnLineage';
 import { listUnreadable, type ObjectDefinition } from './definition';
-import { parseExpressions, textOf, type CreateStatement, type Expression, type Query } from './parser';
+import { parseExpressions, textOf, type Expression, type Query } from './parser';
 import { findJoinGetDatabases, serverDefaultDatabase } from './references';
 import type { SchemaModel, TableEdge, TableEntry } from './SchemaModel';
 
@@ -121,9 +121,7 @@ const neverWrittenKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS']
 
 export function resolveColumnLineage(model: SchemaModel): ColumnLineage {
 	const tableEdges: TableEdge[] = model.getDataFlow();
-	const entries: ReadonlyMap<string, TableEntry> = new Map(
-		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
-	);
+	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
 	const columns: ReadonlyMap<string, CatalogColumn[]> = new Map(
 		[...entries].map(([name, entry]) => [
 			name,
@@ -379,7 +377,7 @@ function resolveWrite({ source, target, type }: TableEdge, tables: Tables): Colu
 		isInner ||
 		from.definition.bufferTarget === target ||
 		from.definition.distributed?.localTable === target ||
-		isTarget(from, target);
+		from.definition.viewTarget === target;
 	const isRead: boolean = type === 'distributed' && !isWrite;
 
 	return {
@@ -410,12 +408,6 @@ function composeSameNames(
 			expressions: [],
 			explanations: [],
 		}));
-}
-
-function isTarget({ definition, table }: TableEntry, name: string): boolean {
-	const target: CreateStatement['target'] | undefined = definition.statement?.target;
-
-	return target ? `${target.database?.text ?? table.database}.${target.table.text}` === name : false;
 }
 
 function findMissingTables(

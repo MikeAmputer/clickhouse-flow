@@ -24,9 +24,7 @@ export type Walk = {
 
 export function getEdges(model: SchemaModel): Edge[] {
 	const edges: Map<string, Edge> = new Map();
-	const entries: Map<string, TableEntry> = new Map(
-		model.getTables((entry): [string, TableEntry] => [entry.fullName, entry]),
-	);
+	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
 	const add = (from: string, to: string, type: LineageEdgeType): void => {
 		const key: string = JSON.stringify([from, to]);
 

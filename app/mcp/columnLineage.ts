@@ -17,7 +17,7 @@ import type {
 	TableInfluence,
 } from '@/app/schema/columnEdges';
 import type { ColumnRef, InfluenceKind, Transform } from '@/app/schema/columnLineage';
-import { describeGap, listExplanations, summarizeInfluences } from '@/app/schema/columnSummary';
+import { listExplanations, summarizeGaps, summarizeInfluences, type GapSummary } from '@/app/schema/columnSummary';
 import { farEnds, keyOfColumn, type ColumnPath, type EdgeEnd, type TraceDirection } from '@/app/schema/columnTrace';
 
 export type Page = {
@@ -40,11 +40,6 @@ export type DescribedInfluence = {
 	conditions: string[];
 };
 
-export type IncompleteTable = {
-	table: string;
-	reason: string;
-};
-
 export type NamedText = {
 	usedIn: string;
 	name: string;
@@ -58,7 +53,7 @@ export type ColumnSide = {
 	truncated: boolean;
 	rowsAffectedBy?: DescribedInfluence[];
 	affectsRowsOf?: DescribedInfluence[];
-	mayBeIncomplete?: IncompleteTable[];
+	mayBeIncomplete?: GapSummary[];
 	namesInExpressions?: NamedText[];
 };
 
@@ -101,7 +96,7 @@ export function describeColumnPath(
 		direction === 'upstream' ? newTables.has(target) : keysOnPage.has(keyOfColumn(source)),
 	);
 	const described: DescribedInfluence[] = describeInfluences(influences);
-	const incomplete: IncompleteTable[] = listIncomplete(path);
+	const incomplete: GapSummary[] = summarizeGaps(path.gaps);
 	const names: NamedText[] = listNames({ edges, influences });
 	const next: number = offset + page.length;
 
@@ -140,16 +135,6 @@ function describeInfluences(influences: readonly TableInfluence[]): DescribedInf
 
 function describeCondition({ clause, expression }: InfluenceCondition): string {
 	return [clause, expression].filter((part) => part !== null).join(' ');
-}
-
-function listIncomplete({ gaps }: Pick<ColumnPath, 'gaps'>): IncompleteTable[] {
-	return [
-		...new Map(
-			gaps
-				.map((gap): IncompleteTable => ({ table: gap.table, reason: describeGap(gap) }))
-				.map((incomplete) => [JSON.stringify(incomplete), incomplete]),
-		).values(),
-	];
 }
 
 function listNames(path: Pick<ColumnPath, 'edges' | 'influences'>): NamedText[] {

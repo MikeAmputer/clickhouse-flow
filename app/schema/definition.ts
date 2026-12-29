@@ -6,6 +6,7 @@
  *   names             every name in the statement that may belong to another object. references.ts resolves them
  *   storage           engine, keys, TTL and settings of a table
  *   refresh           when a refreshable materialized view runs, and what it waits for
+ *   viewTarget        table after TO, where a materialized view writes. Null if the view has an inner table
  *   distributed       cluster and local table of ENGINE = Distributed('cluster', 'database', 'table', ...)
  *   bufferTarget      table that ENGINE = Buffer('database', 'table', ...) writes to
  *   dictionarySource  the dictionary of ENGINE = Dictionary('database.name'), or the TABLE that a dictionary loads
@@ -42,6 +43,7 @@ import {
 	type Setting,
 	type SourceRange,
 	type Storage,
+	type TableName,
 } from './parser';
 import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './names';
 import { resolveArgument } from './references';
@@ -90,6 +92,7 @@ export type ObjectDefinition = {
 	names: NameUse[];
 	storage: Storage | null;
 	refresh: RefreshStrategy | null;
+	viewTarget: string | null;
 	distributed: { cluster: string; localTable: string } | null;
 	bufferTarget: string | null;
 	loading: DictionaryLoading | null;
@@ -122,6 +125,7 @@ export function withPlainEngineName(engineFull: string): string {
 export function readDefinition({ database, createCommand }: DefinitionText): ObjectDefinition {
 	const parsed: Parsed<CreateStatement> | null = parseCreate(createCommand);
 	const statement: CreateStatement | null = parsed?.value ?? null;
+	const target: TableName | null = statement?.target ?? null;
 	const storage: Storage | null = statement?.kind === 'table' ? statement.storage : null;
 	const engine: FunctionCall | null = storage?.engine ?? null;
 	const loading: DictionaryLoading | null = readLoading(statement, createCommand, database);
@@ -136,6 +140,7 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		names: statement ? findStatementNames(statement) : [],
 		storage,
 		refresh: statement?.refresh ? readRefreshStrategy(statement.refresh, database) : null,
+		viewTarget: target ? `${target.database?.text ?? database}.${target.table.text}` : null,
 		distributed: engine?.name === 'Distributed' && cluster && linkedTable ? { cluster, localTable: linkedTable } : null,
 		bufferTarget: engine?.name === 'Buffer' ? linkedTable : null,
 		loading,

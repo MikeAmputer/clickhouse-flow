@@ -2,6 +2,7 @@
  * Prepares a trace for people and agents. The panel of the canvas and MCP use it.
  *
  *   InfluenceSummary   one column and one table that it influences, with all kinds and conditions
+ *   GapSummary         a table and why its lineage may be incomplete, each only once
  *   ExplainedTable     what the names in the expressions of one view stand for, each only once
  */
 import type { Explanation, InfluenceCondition, TableGap, TableInfluence } from './columnEdges';
@@ -13,6 +14,11 @@ export type InfluenceSummary = {
 	target: string;
 	kinds: InfluenceKind[];
 	conditions: InfluenceCondition[];
+};
+
+export type GapSummary = {
+	table: string;
+	reason: string;
 };
 
 export type ExplainedTable = {
@@ -69,7 +75,13 @@ export function listExplanations(paths: readonly Pick<ColumnPath, 'edges' | 'inf
 	return [...byTable].map(([table, known]) => ({ table, explanations: [...known.values()] }));
 }
 
-export function describeGap({ kind, name }: Pick<TableGap, 'kind' | 'name'>): string {
+export function summarizeGaps(gaps: readonly TableGap[]): GapSummary[] {
+	const summaries: GapSummary[] = gaps.map((gap) => ({ table: gap.table, reason: describeGap(gap) }));
+
+	return [...new Map(summaries.map((summary) => [JSON.stringify(summary), summary])).values()];
+}
+
+function describeGap({ kind, name }: TableGap): string {
 	switch (kind) {
 		case 'missing-table':
 			return `reads ${name}, which is not loaded`;

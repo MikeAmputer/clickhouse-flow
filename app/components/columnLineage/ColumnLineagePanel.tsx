@@ -1,13 +1,13 @@
 import React, { useRef } from 'react';
 import { ButtonBase, IconButton, Paper } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
-import type { TableGap } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
 import {
-	describeGap,
 	listExplanations,
+	summarizeGaps,
 	summarizeInfluences,
 	type ExplainedTable,
+	type GapSummary,
 	type InfluenceSummary,
 } from '@/app/schema/columnSummary';
 import { keyOfColumn, type ColumnPath, type ColumnTrace, type TraceDirection } from '@/app/schema/columnTrace';
@@ -181,13 +181,11 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 	const steps: TraceStep[] = listSteps(trace, direction);
 	const influences: InfluenceSummary[] = summarizeInfluences(trace[direction].influences);
 	const { nameOf } = table;
-	const gaps: Map<string, TableGap> = new Map(
-		trace[direction].gaps.map((gap) => [`${gap.table} ${describeGap(gap)}`, gap]),
-	);
+	const gaps: GapSummary[] = summarizeGaps(trace[direction].gaps);
 
 	return (
 		<>
-			{(steps.length > 0 || gaps.size > 0) && (
+			{(steps.length > 0 || gaps.length > 0) && (
 				<PanelSection
 					kind={direction}
 					{...pathTexts[direction]}
@@ -229,17 +227,17 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 				</PanelSection>
 			)}
 
-			{gaps.size > 0 && (
+			{gaps.length > 0 && (
 				<PanelSection
 					kind="gap"
 					title="May be incomplete"
 					hint="What could not be followed: columns may be missing from the list above"
-					count={gaps.size}
+					count={gaps.length}
 				>
-					{[...gaps].map(([key, gap]) => (
-						<div key={key} style={plainRowStyle}>
-							<span data-searchable>{nameOf(gap.table)}</span>
-							{` ${describeGap(gap)}`}
+					{gaps.map(({ table: name, reason }) => (
+						<div key={`${name} ${reason}`} style={plainRowStyle}>
+							<span data-searchable>{nameOf(name)}</span>
+							{` ${reason}`}
 						</div>
 					))}
 				</PanelSection>

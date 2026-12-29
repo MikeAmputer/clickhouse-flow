@@ -23,7 +23,6 @@ import { ChColumn } from '@/app/db/columns';
 import type { RefreshStrategy } from './refresh';
 import { readDefinition, type ObjectDefinition } from './definition';
 import { isTemporaryInnerTable, listInnerTablePatterns, listPossiblePatterns } from './innerTables';
-import type { CreateStatement } from './parser';
 import { findLookups, findReads, serverDefaultDatabase, type TableRead } from './references';
 
 export class SchemaModel {
@@ -138,6 +137,10 @@ export class SchemaModel {
 
 	public getTables<T>(mapper: (entry: TableEntry) => T): T[] {
 		return Array.from(this.tables.values()).map(mapper);
+	}
+
+	public getEntries(): ReadonlyMap<string, TableEntry> {
+		return this.tables;
 	}
 
 	public getEdges(): TableEdge[] {
@@ -275,22 +278,8 @@ function composeStatementTransitions(
 	{ fullName, table, definition }: TableEntry,
 	respectJoins: boolean,
 ): TableTransition[] {
-	const { statement, names }: ObjectDefinition = definition;
-
-	if (!statement) {
-		return [];
-	}
-
-	const { target }: CreateStatement = statement;
-	const targets: TableTransition[] = target
-		? [
-				{
-					source: fullName,
-					target: composeFullTableName(target.database?.text ?? table.database, target.table.text),
-					isJoin: false,
-				},
-			]
-		: [];
+	const { viewTarget, names }: ObjectDefinition = definition;
+	const targets: TableTransition[] = viewTarget ? [{ source: fullName, target: viewTarget, isJoin: false }] : [];
 
 	return [...targets, ...composeReadTransitions(findReads(names, table.database, null), fullName, respectJoins)];
 }

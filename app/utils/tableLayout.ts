@@ -1,3 +1,4 @@
+import { groupLineages } from '@/app/schema/lineages';
 import type { TableEdge } from '@/app/schema/SchemaModel';
 import { arrangeLayers, findReturningLinks, type LayeredLineage, type LayerLink, type Link } from './layerOrder';
 import { placeLayers } from './layerPositions';
@@ -49,7 +50,7 @@ const satelliteGap = 40;
 
 const forwardRoute: EdgeRoute = { sourceSide: 'right', targetSide: 'left', returning: false };
 
-export function toLinks(edges: readonly TableEdge[]): LayerLink[] {
+function toLinks(edges: readonly TableEdge[]): LayerLink[] {
 	return edges.map(({ source, target, type }) => ({ source, target, isJoin: type === 'join' }));
 }
 
@@ -175,37 +176,6 @@ function layoutLineages(sizes: Map<string, NodeSize>, allLinks: LayerLink[]): Ma
 	placements.push(...placeGrid(singletons, columnCount, bottom, heights));
 
 	return toBoxes(placements, sizes);
-}
-
-export function groupLineages(tables: string[], links: LayerLink[]): string[][] {
-	const parents: Map<string, string> = new Map(tables.map((table): [string, string] => [table, table]));
-
-	const findRoot = (table: string): string => {
-		const parent = parents.get(table) as string;
-
-		if (parent === table) {
-			return table;
-		}
-
-		const root: string = findRoot(parent);
-		parents.set(table, root);
-
-		return root;
-	};
-
-	links.forEach((link) => {
-		parents.set(findRoot(link.source), findRoot(link.target));
-	});
-
-	const groups: Map<string, string[]> = new Map();
-
-	tables.forEach((table) => {
-		const root: string = findRoot(table);
-
-		groups.set(root, [...(groups.get(root) ?? []), table]);
-	});
-
-	return Array.from(groups.values());
 }
 
 function placeGrid(tables: string[], minColumnCount: number, top: number, heights: Map<string, number>): Placement[] {
