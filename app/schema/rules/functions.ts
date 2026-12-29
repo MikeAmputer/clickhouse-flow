@@ -10,6 +10,9 @@
  *   multipliesRows    arrayJoin(tags) returns a row for every tag
  *   isStreamTime      without arguments, it reads the column of the WATERMARK of a STREAM. We do not follow it
  *   hasManyColumns    untuple(t) is several output columns. We do not know their names
+ *   takesLambda       the first argument is a lambda, or only the name of a function: arrayMap(lower, names)
+ *   reach             what the function uses outside of tables: files of the server, a service on the internet, a counter
+ *                     in Keeper. The sandbox does not run such a function by default
  *
  * `dictGet*` stands for every name that starts with dictGet. The first rule that matches is used, so the rule for
  * dictGetHierarchy stands before it. Names are compared as ClickHouse does: with the case, unless `ignoresCase` is true.
@@ -25,6 +28,8 @@ import { findNameArgument, type TableArgumentRule } from './tableArguments';
 
 export { isAggregateFunction } from './aggregates';
 
+export type FunctionReach = 'file' | 'ai-service' | 'counter';
+
 export type FunctionRule = {
 	names: readonly string[];
 	ignoresCase?: boolean;
@@ -36,6 +41,8 @@ export type FunctionRule = {
 	multipliesRows?: boolean;
 	isStreamTime?: boolean;
 	hasManyColumns?: boolean;
+	takesLambda?: boolean;
+	reach?: FunctionReach;
 };
 
 export type CallReading = {
@@ -61,10 +68,12 @@ export const functionRules: readonly FunctionRule[] = [
 			'dictGetChildren',
 			'dictGetDescendants',
 			'naiveBayesClassifier*',
+			'predictXGBoost',
 		],
 		table: dictionaryName,
 	},
 	{ names: ['dictGet*'], table: dictionaryName, columnsAt: 1 },
+	{ names: ['assignCentroid'], table: { ...dictionaryName, position: 1, mayBeArray: true } },
 	{ names: ['joinGet*'], table: { kind: 'join-table', position: 0, form: 'full-name' }, columnsAt: 1 },
 	{ names: ['dictionary'], table: { kind: 'dictionary-table', position: 0, form: 'full-name' } },
 	{
@@ -125,6 +134,48 @@ export const functionRules: readonly FunctionRule[] = [
 	{ names: ['unnest'], ignoresCase: true, multipliesRows: true },
 	{ names: ['timeAttribute', 'rowTime', 'windowStart', 'windowEnd'], isStreamTime: true },
 	{ names: ['untuple'], hasManyColumns: true },
+	{
+		names: [
+			'arrayAll',
+			'arrayAvg',
+			'arrayBottomK',
+			'arrayCompact',
+			'arrayCount',
+			'arrayCumSum',
+			'arrayCumSumNonNegative',
+			'arrayDifference',
+			'arrayExists',
+			'arrayFill',
+			'arrayFilter',
+			'arrayFirst*',
+			'arrayFold',
+			'arrayLast*',
+			'arrayMap',
+			'arrayMax*',
+			'arrayMin*',
+			'arrayPack*',
+			'arrayPartial*',
+			'arrayProduct',
+			'arrayReverseFill',
+			'arrayReverseSort',
+			'arrayReverseSplit',
+			'arraySort',
+			'arraySplit',
+			'arraySum',
+			'arrayTopK',
+			'mapAll',
+			'mapApply',
+			'mapExists',
+			'mapFilter',
+			'mapPartial*',
+			'mapReverseSort',
+			'mapSort',
+		],
+		takesLambda: true,
+	},
+	{ names: ['file', 'catboostEvaluate'], reach: 'file' },
+	{ names: ['ai*'], reach: 'ai-service' },
+	{ names: ['generateSerialID'], reach: 'counter' },
 ];
 
 export function findFunctionRule(name: string): FunctionRule | null {

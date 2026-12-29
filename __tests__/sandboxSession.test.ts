@@ -16,6 +16,7 @@ import {
 	type SandboxCopySource,
 	type SandboxInputRow,
 } from '../app/sandbox/session';
+import type { CustomFunction } from '../app/sandbox/functions';
 
 const id = '1797781524_91ade9cf';
 const config: SandboxConfig = {
@@ -25,6 +26,13 @@ const config: SandboxConfig = {
 	lifetimeMinutes: 2,
 	requestTimeoutSeconds: 30,
 	allowRealData: true,
+	allowComputedNames: false,
+	allowUnsafeSqlFunctions: false,
+	allowExecutableFunctions: false,
+	allowWebAssemblyFunctions: false,
+	allowFileFunctions: false,
+	allowAiFunctions: false,
+	allowSerialIds: false,
 	maxRows: 1000,
 	replaceLogTables: true,
 	replaceMemoryTables: true,
@@ -39,6 +47,7 @@ type Responses = {
 	triggers?: { database: string; name: string; views: string[] }[];
 	dictionaries?: { name: string; dependencies: string[]; createCommand?: string }[];
 	expiry?: { now: number; expiresAt: number };
+	customFunctions?: CustomFunction[];
 };
 
 const command: jest.Mock = jest.fn();
@@ -65,11 +74,16 @@ const respond = ({
 	triggers = [],
 	dictionaries = [],
 	expiry,
+	customFunctions = [],
 }: Responses): void => {
 	jest.mocked(executeQuery).mockImplementation(async (_, query, params): Promise<never[]> => {
 		const find = (): unknown[] => {
 			if (query.includes('rowIdSettings')) {
 				return [{ now: 1797781524, databases: 1, rowIdSettings: 2 }];
+			}
+
+			if (query.includes('system.functions')) {
+				return customFunctions;
 			}
 
 			if (query.includes('expiresAt')) {
@@ -370,6 +384,27 @@ describe('open', () => {
 			`DROP VIEW IF EXISTS \`box\`.\`${view.name}\``,
 			`DROP TABLE IF EXISTS \`box\`.\`${marker.table}\``,
 		]);
+	});
+
+	test('passes the custom functions of the server and the permissions to the plan', async () => {
+		const customFunctions: CustomFunction[] = [{ name: 'f', origin: 'ExecutableUserDefined', createCommand: '' }];
+		const compose = jest.fn(() => ({
+			steps: [],
+			problems: new Map(),
+			notes: new Map(),
+			warnings: new Set<string>(),
+			engines: new Map(),
+		}));
+
+		respond({ customFunctions });
+		await session().open(compose);
+
+		expect(compose).toHaveBeenCalledWith(
+			expect.objectContaining({
+				customFunctions,
+				permissions: expect.objectContaining({ allowExecutableFunctions: false }),
+			}),
+		);
 	});
 
 	test('names the missing sandbox database', async () => {

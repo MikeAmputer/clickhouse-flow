@@ -109,7 +109,7 @@ The parser does not know what a function means: `dictGet(d, 'title', id)` is onl
 
 | File | Rules for |
 |---|---|
-| `functions.ts` | Functions: which argument is a table, which names columns, what multiplies rows. `readCall` applies them to a call |
+| `functions.ts` | Functions: which argument is a table, which names columns, what multiplies rows, what reaches files or services outside. `readCall` applies them to a call |
 | `engines.ts` | Engines: which argument is a table, a cluster, a path, a host or a password. Also how to remove replication |
 | `expressions.ts` | Lambdas, `AND`, tuples and arguments with names, which the parser also returns as calls |
 | `tableArguments.ts` | All ways to write the name of a table in an argument |
@@ -123,7 +123,9 @@ The source of a dictionary may read other tables and dictionaries, in its `QUERY
 
 A name after `IN` may be a table, a column or an alias. `setNames.ts` asks column lineage which one it is, so links and the sandbox follow the same order as ClickHouse.
 
-The name of a dictionary or a `Join` table may also be computed: `dictGet(concat('shop', '.countries'), ...)`. It is known only when the query runs, so there is no link. `computedNames` of the definition lists such expressions: the canvas and MCP warn about them, and the sandbox does not create such a view.
+The name of a dictionary or a `Join` table may also be computed: `dictGet(concat('shop', '.countries'), ...)`. It is known only when the query runs, so there is no link. `computedNames` of the definition lists such expressions: the canvas and MCP warn about them, and the sandbox does not create such a view, unless `allowComputedNames` allows it.
+
+A function can also reach data without naming a table, such as `file('secret.txt')` or a script. `names.ts` finds all calls, also `* APPLY(file)` and `arrayMap(file, paths)`, where only the name is written. `app/sandbox/functions.ts` decides which of them the sandbox may create.
 
 To support new syntax: find it in the C++ source, change the matching file, add a case to `__tests__/parser.test.ts`, then compare with a real server:
 
@@ -138,7 +140,7 @@ node --no-warnings dev/check-parser.mjs <path to a checkout of ClickHouse>
 | Canvas | `app/page.tsx` | `canvas/tableProps.ts`, `columnProps.ts` and `engine.ts` prepare the text of a table. `canvas/tableLayout.ts` places tables and edges |
 | Comparison | `app/canvas/comparison.ts` | `diff.ts` builds a model for each side and compares them. `canonical.ts` first removes differences that do not matter, such as spaces, quotes and the database name |
 | MCP | `app/mcp/server.ts` | `lineage.ts` walks the edges. It adds `refresh` edges (`DEPENDS ON`) |
-| Sandbox | `app/sandbox/actions.ts` | `selection.ts` chooses the objects, `plan.ts` writes the statements, `rewrite.ts` replaces names and engines, `session.ts` runs everything |
+| Sandbox | `app/sandbox/actions.ts` | `selection.ts` chooses the objects, `plan.ts` writes the statements, `rewrite.ts` replaces names and engines, `functions.ts` refuses functions that reach outside, `session.ts` runs everything |
 
 The lineage of columns is built from the finished model, see [ADR 0003](0003-column-lineage.md). The canvas shows it for one column at a time.
 

@@ -27,6 +27,8 @@
  *   WITH 'shop.countries' AS d SELECT dictGet(d, ...)        alias, `literal` is the string that it stands for
  *   dictGet(concat('shop', '.countries'), ...)               computed, we cannot read it
  *
+ * assignCentroid(vec, 'shop.centroids') also takes an array instead of a name. `mayBeArray` says so.
+ *
  * names.ts follows the aliases for all features, and passes what the name stands for to `readNameArgument`.
  *
  * The counts are those of ClickHouse 26.11 and newer. timeSeriesSelector has two of them: in 26.11 the times and the
@@ -42,6 +44,7 @@ export type TableArgumentRule = {
 	position: number;
 	form: 'full-name' | 'separate' | 'by-count' | 'by-dot';
 	separateAt?: readonly number[];
+	mayBeArray?: boolean;
 };
 
 export type TableArgument = SourceRange & {

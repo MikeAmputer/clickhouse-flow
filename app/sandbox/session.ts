@@ -8,6 +8,7 @@ import type { NameUse } from '@/app/schema/names';
 import { findLookups, findReads } from '@/app/schema/references';
 import { fillInnerTablePattern, listInnerTablePatterns, listPossiblePatterns } from '@/app/schema/innerTables';
 import { quoteIdentifier, quoteString } from '@/app/schema/parser';
+import type { CustomFunction } from './functions';
 import { quoteTable, type QualifiedName } from './rewrite';
 import { composeTransferText, splitTransferText, transferFormat, type TransferLines } from './transfer';
 import { parseCellValue } from './cellValues';
@@ -195,6 +196,7 @@ export class SandboxSession {
 			throw new Error(`The sandbox database "${database}" does not exist or is not visible to the sandbox user.`);
 		}
 
+		const customFunctions: CustomFunction[] = await this.query<CustomFunction>(customFunctionsSql, {});
 		const id: string = composeSandboxId(facts.now, randomBytes(4).toString('hex'));
 		const plan: SandboxPlan = compose({
 			id,
@@ -207,6 +209,8 @@ export class SandboxSession {
 			reservesTableNameColumns: Number(facts.reservedNameSettings) === 1,
 			allowsTimeSeries: Number(facts.timeSeriesSettings) > 0,
 			timeSeriesSetting: facts.timeSeriesSetting || null,
+			customFunctions,
+			permissions: this.config,
 		});
 
 		try {
@@ -957,6 +961,15 @@ select
         from system.settings
         where name in ('enable_time_series_table', 'allow_experimental_time_series_table') and value = '1'
     ) as timeSeriesSettings
+`;
+
+const customFunctionsSql = `
+select
+    name,
+    toString(origin) as origin,
+    create_query as createCommand
+from system.functions
+where origin != 'System'
 `;
 
 const dictionariesSql = `

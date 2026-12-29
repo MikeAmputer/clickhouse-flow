@@ -5,7 +5,7 @@ import { createCatalog } from '@/app/schema/catalog';
 import type { Catalog } from '@/app/schema/columnLineage';
 import type { ObjectDefinition, SourceParameter, SourceText } from '@/app/schema/definition';
 import { listPossiblePatterns } from '@/app/schema/innerTables';
-import { findMentionedNames } from '@/app/schema/names';
+import { findCalls, findMentionedNames, findQueryCalls, findStatementCalls } from '@/app/schema/names';
 import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
 import { findBaseEngine } from '@/app/schema/rules/engines';
 import { addDefaultDatabase, findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
@@ -47,6 +47,15 @@ import {
 	type StandInUsage,
 } from './descriptions';
 import {
+	createFunctionCheck,
+	describePermission,
+	localTableFunctions,
+	systemDatabaseRegex,
+	type CustomFunction,
+	type FindFunctionProblem,
+	type SandboxPermissions,
+} from './functions';
+import {
 	findVirtualColumnTypes,
 	pickVirtualColumns,
 	shardNumberColumn,
@@ -66,6 +75,8 @@ export type SandboxTarget = {
 	reservesTableNameColumns: boolean;
 	allowsTimeSeries: boolean;
 	timeSeriesSetting: string | null;
+	customFunctions: readonly CustomFunction[];
+	permissions: SandboxPermissions;
 };
 
 export type SandboxStep = {
@@ -98,6 +109,7 @@ type PlanContext = {
 	renames: ReadonlyMap<string, QualifiedName>;
 	catalog: Catalog;
 	mentionedNames: ReadonlyMap<string, ReadonlySet<string>>;
+	findFunctionProblem: FindFunctionProblem;
 	plan: SandboxPlan;
 };
 
@@ -131,21 +143,6 @@ const replacedSourceParameters: ReadonlySet<string> = new Set([
 	'INVALIDATE_QUERY',
 ]);
 
-const localTableFunctions: ReadonlySet<string> = new Set([
-	'dictionary',
-	'format',
-	'generateRandom',
-	'generateSeries',
-	'generate_series',
-	'null',
-	'numbers',
-	'numbers_mt',
-	'values',
-	'view',
-	'zeros',
-	'zeros_mt',
-]);
-
 const constantSystemTables: ReadonlySet<string> = new Set([
 	'system.numbers',
 	'system.numbers_mt',
@@ -157,8 +154,6 @@ const constantSystemTables: ReadonlySet<string> = new Set([
 const unreadableProblem = 'ch-flow cannot read a part of its definition, so it is not created here.';
 
 const instantBufferLimits = '1, 0, 0, 0, 0, 0, 0';
-
-const systemDatabaseRegex = /^(?:system|information_schema)\./i;
 
 export function planSandbox(
 	model: SchemaModel,
@@ -190,6 +185,7 @@ export function planSandbox(
 				return [fullName, query ? findMentionedNames(query) : new Set()];
 			}),
 		),
+		findFunctionProblem: createFunctionCheck(target.customFunctions, target.permissions),
 		plan: { steps: [], problems: new Map(), notes: new Map(), warnings: new Set(), engines: new Map() },
 	};
 
@@ -477,7 +473,7 @@ function composeDictionaryEngine({ database, table }: QualifiedName): LocalEngin
 }
 
 function withoutNames(sql: string): RenamedSql {
-	return { sql, references: [], tableFunctions: [], computedNames: [] };
+	return { sql, references: [], tableFunctions: [], computedNames: [], functions: [] };
 }
 
 function planDictionary(entry: TableEntry, context: PlanContext): void {
@@ -615,12 +611,21 @@ function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): Dict
 	};
 }
 
-function renameSourceText(entry: TableEntry, { text }: SourceText, { renames, catalog }: PlanContext): RenamedSql {
+function renameSourceText(
+	entry: TableEntry,
+	{ text, conditions }: SourceText,
+	{ renames, catalog }: PlanContext,
+): RenamedSql {
 	const { names, tableMentions }: SourceNames = resolveSourceNames(entry, catalog);
+	const query: Query | null = entry.definition.loading?.query ?? null;
 
 	return renameCondition(
 		{ sql: text, names: addDefaultDatabase(names) },
-		{ renames, defaultDatabase: serverDefaultDatabase },
+		{
+			renames,
+			defaultDatabase: serverDefaultDatabase,
+			calls: query ? findQueryCalls(query) : findCalls(conditions),
+		},
 		tableMentions,
 		renames.get(entry.definition.dictionarySource ?? '') ?? null,
 	);
@@ -728,9 +733,9 @@ function warnAboutReplacingRefreshes(view: string, context: PlanContext): void {
 }
 
 function findIsolationProblem(
-	{ references, tableFunctions, computedNames }: RenamedSql,
+	{ references, tableFunctions, computedNames, functions }: RenamedSql,
 	role: SandboxRole,
-	{ renames }: PlanContext,
+	{ renames, target, findFunctionProblem }: PlanContext,
 	subject = 'It',
 ): string | null {
 	const isAllowedSystemTable = (name: string): boolean =>
@@ -747,8 +752,14 @@ function findIsolationProblem(
 		return `${subject} reads from the table function ${externalFunction}(), which can reach data outside the sandbox.`;
 	}
 
-	if (computedNames.length > 0) {
-		return `${subject} takes the name of a dictionary or a Join table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox.`;
+	if (computedNames.length > 0 && !target.permissions.allowComputedNames) {
+		return `${subject} takes the name of a dictionary or a Join table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox. ${describePermission('allowComputedNames')}`;
+	}
+
+	const [functionProblem]: string[] = functions.flatMap((name) => findFunctionProblem(name) ?? []);
+
+	if (functionProblem !== undefined) {
+		return `${subject} ${functionProblem}`;
 	}
 
 	if (role === 'materialized-view' && outside.length === references.length) {
@@ -758,10 +769,15 @@ function findIsolationProblem(
 	return null;
 }
 
-function composeRenameOptions({ table }: TableEntry, { renames }: PlanContext): RenameOptions {
+function composeRenameOptions({ table, definition }: TableEntry, { renames }: PlanContext): RenameOptions {
 	const [defaultDatabase, ...otherJoinGetDatabases] = findJoinGetDatabases(table);
 
-	return { renames, defaultDatabase, otherJoinGetDatabases };
+	return {
+		renames,
+		defaultDatabase,
+		otherJoinGetDatabases,
+		calls: definition.statement ? findStatementCalls(definition.statement) : [],
+	};
 }
 
 function findRequirements({ references }: RenamedSql, { renames }: PlanContext): string[] {

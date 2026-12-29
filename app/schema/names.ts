@@ -20,6 +20,8 @@
  *
  * An alias may stand for another alias. Each one is looked for from the place where the name is used.
  *
+ * `findCalls` finds the functions that are called, also when only their name is written: * APPLY(lower), arrayMap(lower, a).
+ *
  * After IN, a name may also be a column: `x IN o.ids`. `mayBeColumn` is true if the query itself declares `o`.
  */
 import {
@@ -43,7 +45,7 @@ import {
 	type Visitor,
 } from './parser';
 import { findEngineRule } from './rules/engines';
-import { isLambda } from './rules/expressions';
+import { isArray, isLambda } from './rules/expressions';
 import { findFunctionRule, readCall, type CallReading } from './rules/functions';
 import {
 	findNameArgument,
@@ -63,6 +65,10 @@ export type NameUse =
 	| { kind: 'other-argument'; node: TableArgument }
 	| { kind: 'computed-name'; node: Expression }
 	| { kind: 'column'; node: Identifier };
+
+export type FunctionUse = SourceRange & {
+	name: string;
+};
 
 export type ArgumentUse = Extract<
 	NameUse,
@@ -180,6 +186,52 @@ function findNames(walk: (visitor: Visitor) => void, readTable: string | null = 
 		.sort((a, b) => a.node.start - b.node.start);
 }
 
+export function findStatementCalls(statement: CreateStatement): FunctionUse[] {
+	return collectCalls((visitor) => walkStatement(statement, visitor));
+}
+
+export function findQueryCalls(query: Query): FunctionUse[] {
+	return collectCalls((visitor) => walkQuery(query, visitor));
+}
+
+export function findCalls(expressions: readonly Expression[]): FunctionUse[] {
+	return collectCalls((visitor) => walkExpressions(expressions, visitor));
+}
+
+function collectCalls(walk: (visitor: Visitor) => void): FunctionUse[] {
+	const calls: FunctionUse[] = [];
+
+	const addName = (expression: Expression | undefined): void => {
+		if (expression?.kind === 'identifier' && expression.parts.length === 1) {
+			calls.push({ name: readName(expression), start: expression.start, end: expression.end });
+		}
+	};
+
+	walk({
+		visitExpression: (expression) => {
+			if (expression.kind === 'columns') {
+				expression.transformers
+					.filter(({ kind }) => kind === 'APPLY')
+					.forEach(({ expressions }) => expressions.forEach(addName));
+			}
+
+			if (expression.kind !== 'function' || expression.isOperator) {
+				return;
+			}
+
+			const { name, nameRange, arguments: args }: FunctionCall = expression;
+
+			calls.push({ name, ...nameRange });
+
+			if (args && args.length > 1 && findFunctionRule(name)?.takesLambda) {
+				addName(args[0]);
+			}
+		},
+	});
+
+	return calls;
+}
+
 export function findMentionedNames(query: Query): Set<string> {
 	const names: Set<string> = new Set();
 
@@ -266,9 +318,14 @@ function findTableArgument(call: FunctionCall, join: JoinKind | null, findAlias:
 	}
 
 	const name: Expression | null = findNameArgument(call, rule);
-	const node: TableArgument | null = name
-		? readNameArgument(call, rule, name, followAlias(name, findAlias))
-		: readTableArgument(call, rule);
+	const value: Expression | null = name && followAlias(name, findAlias);
+
+	if (value && rule.mayBeArray && isArray(value)) {
+		return null;
+	}
+
+	const node: TableArgument | null =
+		name && value ? readNameArgument(call, rule, name, value) : readTableArgument(call, rule);
 
 	if (!node) {
 		return name && { kind: 'computed-name', node: name };

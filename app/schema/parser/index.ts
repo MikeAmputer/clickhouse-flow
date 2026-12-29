@@ -13,7 +13,7 @@ import { Cursor, fail } from './Cursor';
 import { parseDataType as parseTypeAt } from './dataTypes';
 import { parseExpressionList } from './expressions';
 import { parseQuery } from './queries';
-import { parseCreateStatement, parseStorage } from './statements';
+import { parseCreateStatement, parseFunctionStatement, parseStorage } from './statements';
 
 export * from './ast';
 export {
@@ -32,6 +32,10 @@ export { quoteIdentifier, quoteString, unquote } from './text';
 
 export function parseCreate(sql: string): Parsed<CreateStatement> | null {
 	return run(sql, parseCreateStatement);
+}
+
+export function parseCreateFunction(sql: string): Parsed<Expression> | null {
+	return run(sql, parseFunctionStatement);
 }
 
 export function parseEngineDefinition(sql: string): Parsed<Storage> | null {

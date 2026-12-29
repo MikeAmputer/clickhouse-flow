@@ -143,6 +143,20 @@ export function parseCreateStatement(cursor: Cursor): CreateStatement {
 	return { ...statement, ...cursor.rangeFrom(start) };
 }
 
+export function parseFunctionStatement(cursor: Cursor): Expression {
+	cursor.expectAnyKeyword(['CREATE OR REPLACE FUNCTION', 'CREATE FUNCTION']);
+	cursor.takeKeyword('IF NOT EXISTS');
+	cursor.expectName();
+
+	if (cursor.takeKeyword('ON CLUSTER') && cursor.takeString() === null) {
+		parseCompoundIdentifier(cursor);
+	}
+
+	cursor.expectKeyword('AS');
+
+	return parseExpression(cursor, 'none');
+}
+
 export function parseStorage(cursor: Cursor): Storage {
 	const start: number = cursor.position;
 	const engine: FunctionCall | null = cursor.isAtEnd ? null : parseEngine(cursor);

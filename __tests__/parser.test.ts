@@ -1,5 +1,6 @@
 import {
 	parseCreate,
+	parseCreateFunction,
 	parseDataType,
 	parseEngineDefinition,
 	parseExpressions,
@@ -519,5 +520,22 @@ describe('syntax that the parser does not know', () => {
 		expect(parseCreate(`CREATE VIEW d.v AS SELECT ${nested}1 @ ${')'.repeat(60)} FROM d.t`)!.unreadable).toHaveLength(
 			1,
 		);
+	});
+});
+
+describe('parseCreateFunction', () => {
+	test.each([
+		['CREATE FUNCTION f AS x -> (x + 1)', 'x -> (x + 1)'],
+		['CREATE OR REPLACE FUNCTION `my f` AS (x, y) -> x', '(x, y) -> x'],
+		["CREATE FUNCTION IF NOT EXISTS f ON CLUSTER 'main' AS () -> 1", '() -> 1'],
+	])('reads the lambda: %s', (sql, lambda) => {
+		const parsed = parseCreateFunction(sql);
+
+		expect(parsed?.unreadable).toEqual([]);
+		expect(textOf(sql, parsed?.value)).toBe(lambda);
+	});
+
+	test('does not read other statements', () => {
+		expect(parseCreateFunction('CREATE TABLE f (id UInt64) ENGINE = Memory')).toBeNull();
 	});
 });

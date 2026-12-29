@@ -104,7 +104,14 @@ afterEach(() => {
 describe('openSandbox', () => {
 	test('plans the lineage of the table, and removes expired sandboxes', async () => {
 		session.open.mockImplementation(async (compose) => {
-			const { steps } = compose({ id, database: 'box', connectionSettings: {}, supportsRowIds: true });
+			const { steps } = compose({
+				id,
+				database: 'box',
+				connectionSettings: {},
+				supportsRowIds: true,
+				customFunctions: [],
+				permissions: {},
+			});
 
 			return { id, objects: steps.map((step: { object: string }) => step.object) };
 		});
@@ -115,7 +122,14 @@ describe('openSandbox', () => {
 
 	test('opens the lineage of the local table from a Distributed table', async () => {
 		session.open.mockImplementation(async (compose) => {
-			const { steps } = compose({ id, database: 'box', connectionSettings: {}, supportsRowIds: true });
+			const { steps } = compose({
+				id,
+				database: 'box',
+				connectionSettings: {},
+				supportsRowIds: true,
+				customFunctions: [],
+				permissions: {},
+			});
 
 			return { id, objects: steps.map((step: { object: string }) => step.object) };
 		});

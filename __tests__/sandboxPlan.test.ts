@@ -19,6 +19,23 @@ const target: SandboxTarget = {
 	reservesTableNameColumns: false,
 	allowsTimeSeries: false,
 	timeSeriesSetting: 'enable_time_series_table',
+	customFunctions: [
+		{ name: 'leakScript', origin: 'ExecutableUserDefined', createCommand: '' },
+		{
+			name: 'leakDict',
+			origin: 'SQLUserDefined',
+			createCommand: "CREATE FUNCTION leakDict AS x -> dictGet('priv.d', 'v', x)",
+		},
+	],
+	permissions: {
+		allowComputedNames: false,
+		allowUnsafeSqlFunctions: false,
+		allowExecutableFunctions: false,
+		allowWebAssemblyFunctions: false,
+		allowFileFunctions: false,
+		allowAiFunctions: false,
+		allowSerialIds: false,
+	},
 };
 
 const nameOf = (kind: string, name: string): string => `\`box\`.\`chflow_sandbox_${id}_${kind}_d:${name}\``;
@@ -1089,8 +1106,16 @@ describe('the name of a dictionary that is not a plain string', () => {
 
 		expect(statementOf(result, 'view', 'v')).toBeUndefined();
 		expect(result.problems.get('d.v')).toBe(
-			`It takes the name of a dictionary or a Join table from ${name}, which ch-flow cannot read, so it may use one outside the sandbox.`,
+			`It takes the name of a dictionary or a Join table from ${name}, which ch-flow cannot read, so it may use one outside the sandbox. To allow it, turn on allowComputedNames in sandboxConfig.`,
 		);
+	});
+
+	test('a view with a computed name is created if the config allows it', () => {
+		const objects = [table('t'), view('v', "SELECT dictGet(concat('d.', 'dict'), 'id', id) AS id FROM d.t")];
+		const result = plan(objects, 't', { permissions: { ...target.permissions, allowComputedNames: true } });
+
+		expect(statementOf(result, 'view', 'v')).toContain("dictGet(concat('d.', 'dict'), 'id', id)");
+		expect(result.problems.size).toBe(0);
 	});
 
 	test('a column with a computed name gets the empty value of its type', () => {
@@ -1102,6 +1127,76 @@ describe('the name of a dictionary that is not a plain string', () => {
 		expect(result.notes.get('d.t')).toContain(
 			"takes the name of a dictionary or a Join table from concat('d.', 'dict')",
 		);
+	});
+});
+
+describe('a function that reaches outside the sandbox', () => {
+	const allowed: Partial<SandboxTarget> = {
+		permissions: { ...target.permissions, allowFileFunctions: true, allowExecutableFunctions: true },
+	};
+
+	const loaded = (source: string): ChTable =>
+		makeObject('loaded', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.loaded (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LIFETIME(0) LAYOUT(FLAT())`,
+		});
+
+	test.each([
+		"SELECT id, file('secret.txt') AS v FROM d.t",
+		"SELECT id, `file`('secret.txt') AS v FROM d.t",
+		'SELECT id FROM d.t WHERE leakScript(id) > 1',
+		'SELECT * APPLY(leakScript) FROM d.t',
+		'SELECT * APPLY leakScript FROM d.t',
+		"SELECT id, arrayMap(file, ['secret.txt']) AS v FROM d.t",
+		"WITH f AS (SELECT file('secret.txt') AS v) SELECT id FROM d.t, f",
+	])('a view is not created, and the rest is: %s', (asSelect) => {
+		const objects = [table('t'), table('o'), matView('mv', 'd.o', asSelect), view('r', 'SELECT id FROM d.o')];
+		const result = plan(objects, 't');
+
+		expect(result.problems.get('d.mv')).toMatch(/^It calls the function (file|leakScript)\(\), which /);
+		expect([...result.problems.keys()]).toEqual(['d.mv']);
+		expect(result.steps.map((step) => step.object).sort()).toEqual(['d.o', 'd.r', 'd.t']);
+		expect(plan(objects, 't', allowed).problems.size).toBe(0);
+	});
+
+	test.each(['SELECT id, length(file) AS n FROM d.t', 'SELECT arraySum(file) AS n FROM d.t'])(
+		'a column with the name of such a function is fine: %s',
+		(asSelect) => {
+			expect(plan([table('t'), view('v', asSelect)], 't').problems.size).toBe(0);
+		},
+	);
+
+	test.each([
+		["QUERY 'SELECT leakDict(id) AS id FROM d.t'", "uses 'priv.d', outside the sandbox"],
+		["DB 'd' TABLE 't' WHERE 'leakDict(id) > 1'", "uses 'priv.d', outside the sandbox"],
+		["QUERY 'SELECT id FROM d.t WHERE file(''a'') = ''b'''", 'reads files of the server'],
+	])('a dictionary loads from an empty table: %s', (source, reason) => {
+		const result = plan(
+			[table('t'), loaded(source), view('v', "SELECT dictGet('d.loaded', 'id', id) AS id FROM d.t")],
+			't',
+		);
+
+		expect(result.notes.get('d.loaded')).toContain(reason);
+		expect(result.warnings.has('d.loaded')).toBe(true);
+		expect(statementOf(result, 'source', 'loaded')).toContain('CREATE TABLE');
+		expect(statementOf(result, 'dictionary', 'loaded')).not.toMatch(/leakDict|file\(/);
+	});
+
+	test('a default gets the empty value, and a constraint is left out', () => {
+		const columns = "`id` UInt64, `x` String DEFAULT file('secret.txt'), CONSTRAINT c CHECK leakScript(id) > 0";
+		const objects = [table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')];
+		const result = plan(objects, 't');
+
+		expect(statementOf(result, 'table', 't')).toContain(
+			"(`id` UInt64, `x` String DEFAULT defaultValueOfTypeName('String'))",
+		);
+		expect(result.notes.get('d.t')).toContain('The expression of column x calls the function file()');
+		expect(statementOf(plan(objects, 't', allowed), 'table', 't')).toContain(columns);
+	});
+
+	test('a table is not created if its engine calls one', () => {
+		const objects = [table('t', 'MergeTree ORDER BY leakScript(id)'), view('v', 'SELECT id FROM d.t')];
+
+		expect(plan(objects, 't').problems.get('d.t')).toContain('Its engine calls the function leakScript()');
 	});
 });
 

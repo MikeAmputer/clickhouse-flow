@@ -71,6 +71,13 @@ export interface SandboxConfig {
 	lifetimeMinutes: number;
 	requestTimeoutSeconds: number;
 	allowRealData: boolean;
+	allowComputedNames: boolean;
+	allowUnsafeSqlFunctions: boolean;
+	allowExecutableFunctions: boolean;
+	allowWebAssemblyFunctions: boolean;
+	allowFileFunctions: boolean;
+	allowAiFunctions: boolean;
+	allowSerialIds: boolean;
 	maxRows: number;
 	replaceLogTables: boolean;
 	replaceMemoryTables: boolean;
@@ -108,6 +115,13 @@ const defaultConfig: ConfigFile = {
 		lifetimeMinutes: 120,
 		requestTimeoutSeconds: 30,
 		allowRealData: true,
+		allowComputedNames: false,
+		allowUnsafeSqlFunctions: false,
+		allowExecutableFunctions: false,
+		allowWebAssemblyFunctions: false,
+		allowFileFunctions: false,
+		allowAiFunctions: false,
+		allowSerialIds: false,
 		maxRows: 1000,
 		replaceLogTables: false,
 		replaceMemoryTables: false,
@@ -420,6 +434,22 @@ function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
 		requestTimeoutSeconds:
 			ENV.CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS ?? section.requestTimeoutSeconds ?? defaults.requestTimeoutSeconds,
 		allowRealData: ENV.CHF_SANDBOX_ALLOW_REAL_DATA ?? section.allowRealData ?? defaults.allowRealData,
+		allowComputedNames:
+			ENV.CHF_SANDBOX_ALLOW_COMPUTED_NAMES ?? section.allowComputedNames ?? defaults.allowComputedNames,
+		allowUnsafeSqlFunctions:
+			ENV.CHF_SANDBOX_ALLOW_UNSAFE_SQL_FUNCTIONS ?? section.allowUnsafeSqlFunctions ?? defaults.allowUnsafeSqlFunctions,
+		allowExecutableFunctions:
+			ENV.CHF_SANDBOX_ALLOW_EXECUTABLE_FUNCTIONS ??
+			section.allowExecutableFunctions ??
+			defaults.allowExecutableFunctions,
+		allowWebAssemblyFunctions:
+			ENV.CHF_SANDBOX_ALLOW_WEB_ASSEMBLY_FUNCTIONS ??
+			section.allowWebAssemblyFunctions ??
+			defaults.allowWebAssemblyFunctions,
+		allowFileFunctions:
+			ENV.CHF_SANDBOX_ALLOW_FILE_FUNCTIONS ?? section.allowFileFunctions ?? defaults.allowFileFunctions,
+		allowAiFunctions: ENV.CHF_SANDBOX_ALLOW_AI_FUNCTIONS ?? section.allowAiFunctions ?? defaults.allowAiFunctions,
+		allowSerialIds: ENV.CHF_SANDBOX_ALLOW_SERIAL_IDS ?? section.allowSerialIds ?? defaults.allowSerialIds,
 		maxRows: ENV.CHF_SANDBOX_MAX_ROWS ?? section.maxRows ?? defaults.maxRows,
 		replaceLogTables: ENV.CHF_SANDBOX_REPLACE_LOG_TABLES ?? section.replaceLogTables ?? defaults.replaceLogTables,
 		replaceMemoryTables:
@@ -447,6 +477,13 @@ function findSandboxProblems({
 	lifetimeMinutes,
 	requestTimeoutSeconds,
 	allowRealData,
+	allowComputedNames,
+	allowUnsafeSqlFunctions,
+	allowExecutableFunctions,
+	allowWebAssemblyFunctions,
+	allowFileFunctions,
+	allowAiFunctions,
+	allowSerialIds,
 	maxRows,
 	replaceLogTables,
 	replaceMemoryTables,
@@ -480,7 +517,18 @@ function findSandboxProblems({
 		problems.push('maxRows is not a positive whole number');
 	}
 
-	Object.entries({ allowRealData, replaceLogTables, replaceMemoryTables }).forEach(([name, value]) => {
+	Object.entries({
+		allowRealData,
+		allowComputedNames,
+		allowUnsafeSqlFunctions,
+		allowExecutableFunctions,
+		allowWebAssemblyFunctions,
+		allowFileFunctions,
+		allowAiFunctions,
+		allowSerialIds,
+		replaceLogTables,
+		replaceMemoryTables,
+	}).forEach(([name, value]) => {
 		if (typeof value !== 'boolean') {
 			problems.push(`${name} is not true or false`);
 		}

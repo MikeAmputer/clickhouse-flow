@@ -17,6 +17,7 @@ import { resolveSourceNames, type SourceNames } from '../app/schema/setNames';
 const optionsFor = (names: string[]): RenameOptions => ({
 	renames: new Map(names.map((name) => [name, { database: 'box', table: `copy_${name.replace('.', ':')}` }])),
 	defaultDatabase: 'shop',
+	calls: [],
 });
 
 const define = (createCommand: string): ObjectDefinition => readDefinition({ database: 'shop', createCommand });

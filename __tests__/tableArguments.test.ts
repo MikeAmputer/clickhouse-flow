@@ -138,9 +138,9 @@ describe('a table in the arguments of a function or an engine', () => {
 			const sql: string = composeSql(call('shop'), rule);
 			const renames = new Map([['shop.item', { database: 'box', table: 'copy' }]]);
 
-			expect(renameTables({ sql, names: define(sql).definition.names }, { renames, defaultDatabase: 'main' }).sql).toBe(
-				composeSql(copied, rule),
-			);
+			expect(
+				renameTables({ sql, names: define(sql).definition.names }, { renames, defaultDatabase: 'main', calls: [] }).sql,
+			).toBe(composeSql(copied, rule));
 		},
 	);
 });
@@ -182,4 +182,15 @@ describe('an argument that is not a full name', () => {
 
 		expect(read('dev')).toBe(read('prod'));
 	});
+});
+
+test.each([
+	['[[0.0, 1.0]]', []],
+	['[[0.0]]::Array(Array(Float32))', []],
+	['c', []],
+	["concat('a', '.b')", ["concat('a', '.b')"]],
+])('assignCentroid may get an array instead of the name of a dictionary: %s', (centroids, computedNames) => {
+	const sql = `CREATE VIEW v AS WITH [[1.0]] AS c SELECT assignCentroid(vec, ${centroids}) FROM shop.item`;
+
+	expect(define(sql).definition.computedNames).toEqual(computedNames);
 });

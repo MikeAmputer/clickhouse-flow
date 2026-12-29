@@ -5,6 +5,7 @@
  *   (x, y) -> x + y                lambda(tuple(x, y), x + y)
  *   a > 1 AND b > 2                and(a > 1, b > 2)
  *   ('title', 'code')              tuple('title', 'code')
+ *   [1, 2]                         array(1, 2)
  *   min_time = 1                   equals(min_time, 1), as an argument with a name
  *
  * functions.ts has the rules for functions, engines.ts for engines. No other file decides how to read a call by its name.
@@ -36,6 +37,12 @@ export function readStrings(expression: Expression | undefined): string[] {
 		default:
 			return [];
 	}
+}
+
+export function isArray(expression: Expression): boolean {
+	return expression.kind === 'cast'
+		? isArray(expression.value) || expression.type.name === 'Array'
+		: expression.kind === 'function' && expression.name === 'array';
 }
 
 export function isNamedArgument(argument: Expression): boolean {

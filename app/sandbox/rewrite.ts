@@ -11,7 +11,7 @@
  *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...), dictionary(...), joinGet*('database.table', ...)
  *
  * A name may also be an alias of a string. Then the name of the copy replaces the alias where it is used, and not the
- * string, because the query may also return it. A name that is computed is reported.
+ * string, because the query may also return it. A name that is computed is reported, and so are the functions that are called.
  *
  * The name given to joinGet may also be an identifier and may lack its database, as ClickHouse keeps it as written.
  *
@@ -26,7 +26,7 @@
  */
 import type { ChTable } from '@/app/db/tables';
 import type { ObjectDefinition } from '@/app/schema/definition';
-import type { NameUse } from '@/app/schema/names';
+import { contains, type FunctionUse, type NameUse } from '@/app/schema/names';
 import { resolveArgument } from '@/app/schema/references';
 import { findBaseEngine, removeReplicaArguments } from '@/app/schema/rules/engines';
 import { applyEdits, findFirstFrom, replaceRange, type Edit } from '@/app/schema/edits';
@@ -52,6 +52,7 @@ export type QualifiedName = {
 export type RenameOptions = {
 	renames: ReadonlyMap<string, QualifiedName>;
 	defaultDatabase: string;
+	calls: readonly FunctionUse[];
 	otherJoinGetDatabases?: readonly string[];
 };
 
@@ -66,6 +67,7 @@ export type RenamedSql = {
 	references: string[];
 	tableFunctions: string[];
 	computedNames: string[];
+	functions: string[];
 };
 
 export type ColumnListElement = {
@@ -158,6 +160,7 @@ function createRenamer(
 			references: collect(({ reference }) => reference),
 			tableFunctions: collect(({ tableFunction }) => tableFunction),
 			computedNames: collect(({ computedName }) => computedName && textOf(sql, computedName)),
+			functions: [...new Set(options.calls.filter((call) => contains(range, call)).map(({ name }) => name))],
 		};
 	};
 }
@@ -218,7 +221,7 @@ export function composeLocalEngine(
 	const engine: FunctionCall | null = storage?.engine ?? null;
 
 	if (!storage || !engine) {
-		return { name: engineName, sql: engineName, references: [], tableFunctions: [], computedNames: [] };
+		return { name: engineName, sql: engineName, references: [], tableFunctions: [], computedNames: [], functions: [] };
 	}
 
 	const clauses = storage.clauses.filter(({ keyword }) => keepsTtl || keyword !== 'TTL');
@@ -292,6 +295,7 @@ function composeColumn(
 							references: [],
 							tableFunctions: [],
 							computedNames: [],
+							functions: [],
 						}
 					: rename(part),
 			),
@@ -399,6 +403,7 @@ export function joinParts(parts: readonly RenamedSql[], separator: string): Rena
 		references: unite(({ references }) => references),
 		tableFunctions: unite(({ tableFunctions }) => tableFunctions),
 		computedNames: unite(({ computedNames }) => computedNames),
+		functions: unite(({ functions }) => functions),
 	};
 }
 

@@ -1446,6 +1446,8 @@ describe('SchemaModel unresolved references', () => {
 			['dictGet() without quotes', view(`CREATE VIEW db.v AS SELECT dictGet(${name}, 'x', id) FROM db.src`)],
 			['dictHas()', view(`CREATE VIEW db.v AS SELECT dictHas('${name}', id) FROM db.src`)],
 			['naiveBayesClassifier()', view(`CREATE VIEW db.v AS SELECT naiveBayesClassifier('${name}', text) FROM db.src`)],
+			['predictXGBoost()', view(`CREATE VIEW db.v AS SELECT predictXGBoost('${name}', id) FROM db.src`)],
+			['assignCentroid()', view(`CREATE VIEW db.v AS SELECT assignCentroid(vec, '${name}') FROM db.src`)],
 			['dictionary()', view(`CREATE VIEW db.v AS SELECT * FROM dictionary('${name}')`)],
 			['JOIN dictionary()', view(`CREATE VIEW db.v AS SELECT * FROM db.src JOIN dictionary('${name}') AS d USING id`)],
 			[
