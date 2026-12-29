@@ -373,6 +373,7 @@ describe('styling config', () => {
 	const defaults: StylingConfig = {
 		joinEdgeStyle: 'DASHED',
 		distributedEdgeStyle: 'DOTTED',
+		influenceEdgeStyle: 'NONE',
 		engineArgumentsStyle: 'SHORTEN_LONG',
 		materializedViewStyle: 'AS_SELECT',
 	};
@@ -389,6 +390,7 @@ describe('styling config', () => {
 		const section: StylingConfig = {
 			joinEdgeStyle: 'COMMON',
 			distributedEdgeStyle: 'NONE',
+			influenceEdgeStyle: 'DASHED',
 			engineArgumentsStyle: 'ROWS',
 			materializedViewStyle: 'CREATE_COMMAND',
 		};
@@ -399,6 +401,7 @@ describe('styling config', () => {
 	test.each<[string, keyof StylingConfig, string[]]>([
 		['CHF_STYLING_JOIN_EDGE_STYLE', 'joinEdgeStyle', ['NONE', 'COMMON', 'DASHED']],
 		['CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'distributedEdgeStyle', ['NONE', 'COMMON', 'DASHED', 'DOTTED']],
+		['CHF_STYLING_INFLUENCE_EDGE_STYLE', 'influenceEdgeStyle', ['NONE', 'COMMON', 'DASHED', 'DOTTED']],
 		['CHF_STYLING_ENGINE_ARGUMENTS_STYLE', 'engineArgumentsStyle', ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']],
 		['CHF_STYLING_MATERIALIZED_VIEW_STYLE', 'materializedViewStyle', ['ROWS', 'AS_SELECT', 'CREATE_COMMAND']],
 	])('%s wins over %s in the file', (variable, key, styles) => {

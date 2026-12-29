@@ -8,6 +8,7 @@ import { maxDetailWidth, widenColumns, type DetailWidth } from '../../sandbox/co
 import { hasLineBreaks, showLineBreaks } from '../../sandbox/lineBreaks';
 import { composeRowDetails, hasItems, type RowDetail } from '../../sandbox/rowDetails';
 import { isTransferText } from '../../sandbox/transfer';
+import { rowColors } from '../columnLineage/colors';
 import SandboxResizeHandle from './SandboxResizeHandle';
 import SandboxTextBox from './SandboxTextBox';
 import { EnumSelect, FieldWidthsContext, TextInput, ValueItems, mutedStyle, type FieldWidths } from './SandboxValues';
@@ -26,6 +27,7 @@ export type SandboxGridProps = {
 	drafts: readonly SandboxDraft[];
 	selected: ReadonlySet<number>;
 	height: number;
+	pickedColumn: string | null;
 	onSelectedChange: (selected: ReadonlySet<number>) => void;
 	onDraftChange: (key: number, changes: SandboxDraftChanges) => void;
 	onDraftToggle: (key: number, isOpen: boolean) => void;
@@ -75,6 +77,7 @@ const rowNumberWidth = 76;
 const selectedColor = '#d6e6f7';
 const draftColor = '#fff7d6';
 const selectedDraftColor = '#e3e6c8';
+const pickedCellColor = `color-mix(in srgb, ${rowColors.start} 35%, transparent)`;
 const borderColor = '#e0e0e0';
 const borderStyle = `1px solid ${borderColor}`;
 const lineAboveRow = `0 -1px ${borderColor}`;
@@ -115,6 +118,8 @@ const headerStyle: CSSProperties = {
 	textAlign: 'left',
 	lineHeight: 1.25,
 };
+
+const pickedHeaderStyle: CSSProperties = { ...headerStyle, backgroundColor: rowColors.start };
 
 const ellipsisStyle: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
 
@@ -169,9 +174,21 @@ const fullTextStyle: CSSProperties = {
 const noIndexes: ReadonlySet<number> = new Set();
 
 const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
-	const { columns, rows, drafts, selected, height, onSelectedChange, onDraftChange, onDraftToggle, onPaste, onDelete } =
-		props;
+	const {
+		columns,
+		rows,
+		drafts,
+		selected,
+		height,
+		pickedColumn,
+		onSelectedChange,
+		onDraftChange,
+		onDraftToggle,
+		onPaste,
+		onDelete,
+	} = props;
 	const container = useRef<HTMLDivElement>(null);
+	const pickedHeader = useRef<HTMLTableCellElement>(null);
 	const anchor = useRef<number>(0);
 	const draftCount = useRef<number>(drafts.length);
 	const [scrollTop, setScrollTop] = useState<number>(0);
@@ -264,6 +281,22 @@ const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
 		});
 	}, [drafts.length, rows.length, detailsHeight]);
 
+	useEffect(() => {
+		if (pickedColumn === null || !container.current || !pickedHeader.current) {
+			return;
+		}
+
+		const left: number = pickedHeader.current.offsetLeft - rowNumberWidth;
+		const right: number = pickedHeader.current.offsetLeft + pickedHeader.current.offsetWidth;
+		const { scrollLeft, clientWidth } = container.current;
+
+		if (left < scrollLeft) {
+			container.current.scrollLeft = left;
+		} else if (right > scrollLeft + clientWidth) {
+			container.current.scrollLeft = Math.min(left, right - clientWidth);
+		}
+	}, [pickedColumn]);
+
 	const select = (index: number, keys: ClickKeys): void => {
 		const isToggled: boolean = keys.ctrlKey || keys.metaKey;
 
@@ -348,6 +381,8 @@ const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
 	const readCells = (index: number, draft: SandboxDraft | undefined): readonly (SandboxCell | undefined)[] =>
 		draft ? columns.map((column) => draft.cells[column.name]) : rows[index];
 
+	const colorOf = (name: string): string | undefined => (name === pickedColumn ? pickedCellColor : undefined);
+
 	const resize = (name: string, width: number): void => {
 		setResized((widthsByName) => ({ ...widthsByName, [name]: Math.max(minColumnWidth, width) }));
 	};
@@ -385,9 +420,24 @@ const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
 					<tr>
 						<th aria-label="row number" style={{ ...headerStyle, left: 0, zIndex: 3 }} />
 						{columns.map((column, position) => (
-							<th key={column.name} scope="col" style={headerStyle} title={`${column.name} | ${column.type}`}>
+							<th
+								key={column.name}
+								ref={column.name === pickedColumn ? pickedHeader : undefined}
+								scope="col"
+								style={column.name === pickedColumn ? pickedHeaderStyle : headerStyle}
+								title={`${column.name} | ${column.type}`}
+							>
 								<div style={{ ...ellipsisStyle, fontWeight: 600 }}>{column.name}</div>
-								<div style={{ ...ellipsisStyle, fontSize: 11, fontWeight: 400, color: '#777' }}>{column.type}</div>
+								<div
+									style={{
+										...ellipsisStyle,
+										fontSize: 11,
+										fontWeight: 400,
+										color: column.name === pickedColumn ? '#333' : '#777',
+									}}
+								>
+									{column.type}
+								</div>
 								<SandboxResizeHandle
 									label={`Resize ${column.name}`}
 									onResize={(width) => resize(column.name, width)}
@@ -459,7 +509,10 @@ const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
 										{rowHeader}
 										{columns.map((column) =>
 											column.editable ? (
-												<td key={column.name} style={{ ...cellStyle, padding: 0 }}>
+												<td
+													key={column.name}
+													style={{ ...cellStyle, padding: 0, backgroundColor: colorOf(column.name) }}
+												>
 													<DraftCell
 														column={column}
 														value={draft.cells[column.name]}
@@ -476,7 +529,10 @@ const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
 													/>
 												</td>
 											) : (
-												<td key={column.name} style={{ ...cellStyle, backgroundColor: 'rgba(0, 0, 0, 0.06)' }} />
+												<td
+													key={column.name}
+													style={{ ...cellStyle, backgroundColor: colorOf(column.name) ?? 'rgba(0, 0, 0, 0.06)' }}
+												/>
 											),
 										)}
 									</tr>
@@ -493,7 +549,7 @@ const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
 												key={columns[position].name}
 												title={isCut(cell, position) ? (cell as string) : undefined}
 												onDoubleClick={(event) => showWholeText(event.currentTarget, cell, columns[position].name)}
-												style={cellStyle}
+												style={{ ...cellStyle, backgroundColor: colorOf(columns[position].name) }}
 											>
 												{cell ? (
 													showLineBreaks(cell)

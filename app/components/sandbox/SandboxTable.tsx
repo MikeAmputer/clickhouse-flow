@@ -71,6 +71,7 @@ export type SandboxTableProps = {
 	role: SandboxRole;
 	selection: SandboxSelection;
 	height: number;
+	pickedColumn: string | null;
 	drafts: readonly SandboxDraft[];
 	version: number;
 	isBusy: boolean;
@@ -528,6 +529,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 						drafts={drafts}
 						selected={selected}
 						height={props.height}
+						pickedColumn={props.pickedColumn}
 						onSelectedChange={setSelected}
 						onDraftChange={changeDraft}
 						onDraftToggle={toggleDraft}

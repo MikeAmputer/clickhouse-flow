@@ -84,6 +84,19 @@ export function adaptOpacityForPdf(svg: Element, backgroundColor: string): void 
 	});
 }
 
+export function adaptArrowsForPdf(svg: Element): void {
+	svg.querySelectorAll('.react-flow__edge').forEach((edge: Element): void => {
+		const line: SVGElement | null = edge.querySelector<SVGElement>('.react-flow__edge-path');
+		const lineWidth: number = parseFloat(line?.style.strokeWidth ?? '') || 1;
+
+		edge.parentElement?.querySelectorAll('marker').forEach((marker: Element): void => {
+			['markerWidth', 'markerHeight'].forEach((name) => {
+				marker.setAttribute(name, String(Number(marker.getAttribute(name)) / lineWidth));
+			});
+		});
+	});
+}
+
 export function adaptTextForPdf(svg: Element, measure: TextMeasure, fallbackFontFamily: string): void {
 	svg.querySelectorAll('text[dominant-baseline="text-after-edge"]').forEach((text: Element): void => {
 		const font: string = toCanvasFont(text);
@@ -143,7 +156,11 @@ function drawTextDecorations(line: Element, font: string, measure: TextMeasure):
 function splitByFont(line: Element, font: string, measure: TextMeasure, fallbackFontFamily: string): Element[] {
 	const content: string = line.textContent ?? '';
 
-	if (line.getAttribute('font-family')?.includes(fallbackFontFamily) || !unsupportedCharacterRegex.test(content)) {
+	if (line.getAttribute('font-family')?.includes(fallbackFontFamily)) {
+		return [withFont(line, fallbackFontFamily)];
+	}
+
+	if (!unsupportedCharacterRegex.test(content)) {
 		return [line];
 	}
 

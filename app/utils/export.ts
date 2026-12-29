@@ -2,11 +2,19 @@ import type { Rect } from '@xyflow/react';
 import { elementToSVG } from 'dom-to-svg';
 import jsPDF from 'jspdf';
 import { svg2pdf } from 'svg2pdf.js';
-import { adaptOpacityForPdf, adaptTextForPdf, createTextMeasure, roundTableCorners } from '@/app/utils/exportSvg';
+import {
+	adaptArrowsForPdf,
+	adaptOpacityForPdf,
+	adaptTextForPdf,
+	createTextMeasure,
+	roundTableCorners,
+} from '@/app/utils/exportSvg';
 
 const jbMonoRegularFamily = 'JetBrainsMonoRegular';
 const jbMonoRegularPath = '/fonts/JetBrainsMono-Regular.ttf';
 const jbMonoRegularFileName = 'JetBrainsMono-Regular.ttf';
+
+const legendFontFamily = 'Roboto, Helvetica, Arial, sans-serif';
 
 const collapsibleWhitespaceRegex = /^[ \t\n\r]|[ \t\n\r]$|[ \t\n\r]{2}|[\t\n\r]/;
 
@@ -125,8 +133,9 @@ export function keepOnly(container: Element, scope: ExportScope): void {
 	});
 }
 
-function moveFirst(container: Element): void {
+function moveHidden(container: Element): void {
 	container.querySelectorAll('[export-move-first="true"]').forEach((el) => el.parentElement?.prepend(el));
+	container.querySelectorAll('[export-move-last="true"]').forEach((el) => el.parentElement?.append(el));
 }
 
 export function spreadEdgeBoxes(container: Element, area: Rect): void {
@@ -157,12 +166,29 @@ function coverEdges(nodeBounds: Rect, container: Element, scope?: ExportScope): 
 	});
 }
 
+function addLegend(container: Element, clone: Element, left: number, top: number): HTMLElement | null {
+	const legend = container.querySelector('[export-legend="true"]')?.cloneNode(true) as HTMLElement | undefined;
+
+	if (!legend) {
+		return null;
+	}
+
+	legend.style.fontFamily = legendFontFamily;
+	legend.style.position = 'absolute';
+	legend.style.left = `${left}px`;
+	legend.style.top = `${top}px`;
+	clone.append(legend);
+
+	return legend;
+}
+
 export const exportReactFlow = async (
 	nodeBounds: Rect,
 	padding: number,
 	dbConfigName: string,
 	format: 'PDF' | 'SVG',
 	scope?: ExportScope,
+	withLegend = false,
 ): Promise<void> => {
 	const containerQuery = '.react-flow';
 
@@ -170,8 +196,8 @@ export const exportReactFlow = async (
 	if (!container) throw new Error(`Could not find container with query: ${containerQuery}`);
 
 	const bounds: Rect = coverEdges(nodeBounds, container, scope);
-	const width: number = bounds.width + padding * 2;
-	const height: number = bounds.height + padding * 2;
+	const flowWidth: number = bounds.width + padding * 2;
+	const flowHeight: number = bounds.height + padding * 2;
 
 	const clone = container.cloneNode(true) as HTMLElement;
 
@@ -186,9 +212,10 @@ export const exportReactFlow = async (
 		keepOnly(clone, scope);
 	}
 
-	spreadEdgeBoxes(clone, { x: bounds.x - padding, y: bounds.y - padding, width, height });
+	spreadEdgeBoxes(clone, { x: bounds.x - padding, y: bounds.y - padding, width: flowWidth, height: flowHeight });
 
-	const iframe = await createExportFrame(width, height);
+	const legend: HTMLElement | null = withLegend ? addLegend(container, clone, Math.round(flowWidth), padding) : null;
+	const iframe = await createExportFrame(flowWidth, flowHeight);
 
 	const iframeDocument = iframe.contentDocument;
 	if (!iframeDocument || !iframe.contentWindow) throw new Error('Could not get iframe document');
@@ -204,7 +231,7 @@ export const exportReactFlow = async (
 	iframeDocument.head.append(iframeStyle);
 
 	clone
-		.querySelectorAll('[aria-live], .ch-edge-grip, .react-flow__panel[export-hide="true"]')
+		.querySelectorAll('[aria-live], .ch-edge-grip, .react-flow__panel[export-hide="true"], [export-remove="true"]')
 		.forEach((el) => el.remove());
 
 	const elementsToHide = clone.querySelectorAll('[export-hide="true"]');
@@ -214,7 +241,7 @@ export const exportReactFlow = async (
 		htmlEl.style.pointerEvents = 'none';
 	});
 
-	moveFirst(clone);
+	moveHidden(clone);
 
 	const cellsToTrim = clone.querySelectorAll('[export-trim="true"]');
 	cellsToTrim.forEach((cell) => {
@@ -223,6 +250,10 @@ export const exportReactFlow = async (
 		el.style.borderLeftWidth = '0px';
 		el.style.borderBottomWidth = '0px';
 		el.style.borderTopWidth = '0px';
+	});
+
+	clone.querySelectorAll<HTMLElement>('[export-mono="true"]').forEach((el) => {
+		el.style.fontFamily = jbMonoRegularFamily;
 	});
 
 	const sqlTextCells = clone.querySelectorAll('[sql-text="true"]');
@@ -254,6 +285,12 @@ export const exportReactFlow = async (
 	clone.style.transform = originalTransform;
 	iframeDocument.body.append(clone);
 	inlineEdgeStyles(clone);
+
+	const width: number = legend ? flowWidth + legend.offsetWidth + padding : flowWidth;
+	const height: number = legend ? Math.max(flowHeight, legend.offsetHeight + padding * 2) : flowHeight;
+
+	iframe.style.width = `${width}px`;
+	iframe.style.height = `${height}px`;
 
 	const svgDocument = elementToSVG(iframeDocument.documentElement);
 
@@ -288,6 +325,7 @@ export const exportReactFlow = async (
 		const parser = new DOMParser();
 		const svgElement = parser.parseFromString(svgString, 'image/svg+xml').documentElement;
 		adaptOpacityForPdf(svgElement, getComputedStyle(container).backgroundColor);
+		adaptArrowsForPdf(svgElement);
 		adaptTextForPdf(svgElement, createTextMeasure(), jbMonoRegularFamily);
 
 		await svg2pdf(svgElement, pdf, {

@@ -263,6 +263,22 @@ describe('queries', () => {
 		]);
 	});
 
+	it.each([
+		['LIMIT 2, 3', ['LIMIT 2, 3']],
+		['LIMIT 1 BY a, b', ['LIMIT 1', 'LIMIT BY a, b']],
+		['LIMIT 1 BY ALL LIMIT 5', ['LIMIT 1', 'LIMIT BY ', 'LIMIT 5']],
+		['LIMIT 3 AFTER a ALL UNTIL b', ['LIMIT 3', 'LIMIT AFTER a', 'LIMIT UNTIL b']],
+		['LIMIT UNTIL b', ['LIMIT UNTIL b']],
+		['LIMIT after', ['LIMIT after']],
+		['LIMIT after BY a', ['LIMIT after', 'LIMIT BY a']],
+	])('reads the parts of %s', (limit, expected) => {
+		const { clauses } = readSelect(`SELECT a FROM t ${limit}`);
+
+		expect(
+			clauses.slice(1).map(({ keyword, expressions }) => `${keyword} ${expressions.map(print).join(', ')}`),
+		).toEqual(expected);
+	});
+
 	it('keeps set operators in their order', () => {
 		expect(readQuery('SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 3 INTERSECT SELECT 4').operators).toEqual([
 			'UNION',
@@ -286,14 +302,23 @@ describe('queries', () => {
 	});
 });
 
-test('the expressions of a stream are kept', () => {
+test('the expressions of a stream are kept apart from the conditions of a join', () => {
 	const sql =
 		"SELECT id FROM d.a AS a STREAM BOUNDED WATERMARK FOR ts AS dictGet('d.dict', 'ts', id) JOIN d.b ON a.id = b.id";
 	const tables: TableElement[] = readSelect(sql).tables;
 
-	expect(tables.map((table) => table.kind === 'source' && table.conditions.map((range) => textOf(sql, range)))).toEqual(
-		[["dictGet('d.dict', 'ts', id)"], ['a.id = b.id']],
-	);
+	expect(
+		tables.map(
+			(table) =>
+				table.kind === 'source' && [
+					table.streamExpressions.map((range) => textOf(sql, range)),
+					table.conditions.map((range) => textOf(sql, range)),
+				],
+		),
+	).toEqual([
+		[["dictGet('d.dict', 'ts', id)"], []],
+		[[], ['a.id = b.id']],
+	]);
 });
 
 test('the settings of a query do not replace the settings of a table', () => {
@@ -462,6 +487,20 @@ describe('syntax that the parser does not know', () => {
 			"dictGet('d.dict', 'x', a) @ 1",
 			'a ~~~ b',
 		]);
+	});
+
+	it('keeps the parts of LIMIT apart after something that it cannot read', () => {
+		const sql = 'CREATE VIEW d.v AS SELECT a @ 1 FROM d.src LIMIT 1 BY a LIMIT 3 AFTER b > 1';
+		const { value, unreadable } = parseCreate(sql)!;
+
+		expect((value.query!.selects[0] as Select).clauses.map(({ keyword }) => keyword)).toEqual([
+			'SELECT',
+			'LIMIT',
+			'LIMIT BY',
+			'LIMIT',
+			'LIMIT AFTER',
+		]);
+		expect(unreadable.map((range) => textOf(sql, range))).toEqual(['a @ 1']);
 	});
 
 	it('reads the rest after an unknown word before the kind of the object', () => {

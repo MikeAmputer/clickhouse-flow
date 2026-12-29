@@ -169,7 +169,7 @@ function walkTables(
 			return;
 		}
 
-		const { source, conditions } = element;
+		const { source, streamExpressions, conditions } = element;
 		const join: JoinKind = element.join === 'first' ? outerJoin : element.join;
 
 		visitor.visitTable?.(element, join, commonTables);
@@ -180,7 +180,7 @@ function walkTables(
 			walkExpression(source, visitor, commonTables);
 		}
 
-		walkExpressions(conditions, visitor, commonTables);
+		walkExpressions([...streamExpressions, ...conditions], visitor, commonTables);
 	});
 }
 

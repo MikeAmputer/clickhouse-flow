@@ -83,6 +83,41 @@ const describeGaps = ({ gaps }: ColumnLineage): string[] =>
 const orders: TestObject = defineTable('orders', 'id; amount; status');
 
 describe('views', () => {
+	test('an expression comes with what its names stand for', () => {
+		const { edges }: ColumnLineage = resolve(
+			orders,
+			defineView('statuses', 'letter', 'SELECT lower(part) AS letter FROM shop.orders ARRAY JOIN [status] AS part'),
+		);
+
+		const explanations = [{ name: 'part', text: 'ARRAY JOIN [status]' }];
+
+		expect(edges).toHaveLength(1);
+		expect(edges[0]).toMatchObject({
+			expressions: [{ text: 'lower(part)', nameUses: [{ start: 6, end: 10, explanations }] }],
+			explanations,
+		});
+	});
+
+	test('a UNION has the expressions of all its SELECTs, but the same one only once', () => {
+		const { edges }: ColumnLineage = resolve(
+			orders,
+			defineView(
+				'numbers',
+				'value',
+				'WITH amount * 2 AS a SELECT a + 1 AS value FROM shop.orders UNION ALL WITH amount * 2 AS a SELECT a + 1 FROM shop.orders UNION ALL SELECT id FROM shop.orders',
+			),
+		);
+		const explanations = [{ name: 'a', text: 'amount * 2' }];
+		const expressions = [
+			{ text: 'a + 1', nameUses: [{ start: 0, end: 1, explanations }] },
+			{ text: 'id', nameUses: [] },
+		];
+
+		expect(edges.map(({ source, transform }) => `${source.column} ${transform}`)).toEqual(['amount derive', 'id copy']);
+		expect(edges.map((edge) => edge.expressions)).toEqual([expressions, expressions]);
+		expect(edges.map((edge) => edge.explanations)).toEqual([explanations, explanations]);
+	});
+
 	test('the columns of a view come from its query', () => {
 		const lineage: ColumnLineage = resolve(
 			orders,
@@ -97,10 +132,24 @@ describe('views', () => {
 			'orders.status > totals.status copy query',
 			'orders.amount > totals.total aggregate query',
 		]);
-		expect(lineage.edges.map(({ expression }) => expression)).toEqual(['status', 'sum(amount)']);
+		expect(lineage.edges.flatMap(({ expressions }) => expressions.map(({ text }) => text))).toEqual([
+			'status',
+			'sum(amount)',
+		]);
+		expect(lineage.edges.flatMap(({ explanations }) => explanations)).toEqual([]);
 		expect(lineage.influences).toEqual([
-			{ source: { table: 'shop.orders', column: 'id' }, target: 'shop.totals', kind: 'filter' },
-			{ source: { table: 'shop.orders', column: 'status' }, target: 'shop.totals', kind: 'group' },
+			{
+				source: { table: 'shop.orders', column: 'id' },
+				target: 'shop.totals',
+				kind: 'filter',
+				conditions: [{ clause: 'WHERE', expression: "id != ''", explanations: [], nameUses: [] }],
+			},
+			{
+				source: { table: 'shop.orders', column: 'status' },
+				target: 'shop.totals',
+				kind: 'group',
+				conditions: [{ clause: 'GROUP BY', expression: 'status', explanations: [], nameUses: [] }],
+			},
 		]);
 		expect(lineage.gaps).toEqual([]);
 	});

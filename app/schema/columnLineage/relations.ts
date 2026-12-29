@@ -24,7 +24,6 @@ import {
 import { findCommonTable } from './commonTables';
 import {
 	addGap,
-	addInfluences,
 	createEnvironment,
 	type Context,
 	type JoinedRelation,
@@ -33,11 +32,12 @@ import {
 	type RelationColumn,
 	type Scope,
 } from './context';
-import { evaluate, evaluateAll } from './expressions';
+import { explainColumn } from './explanations';
 import { findInRelation, readParts, shortenName } from './identifiers';
+import { addCondition, addInfluences } from './influences';
 import { resolveQuery } from './queries';
 import { strengthen } from './sources';
-import type { CatalogColumn, OutputColumn } from './types';
+import type { CatalogColumn, Condition, OutputColumn } from './types';
 
 export type MatchedColumn = OutputColumn & { originalName: string };
 
@@ -51,7 +51,10 @@ type SourceElement = Extract<TableElement, { kind: 'source' }>;
 export function addRelations(context: Context, scope: Scope, tables: readonly TableElement[]): void {
 	tables.forEach((element) => {
 		if (element.kind === 'array-join') {
-			addInfluences(context, evaluateAll(context, element.expressions, createEnvironment(scope)), 'join');
+			element.expressions.forEach((expression) => scope.arrayJoined.add(expression));
+			element.expressions.forEach((expression) =>
+				addCondition(context, expression, 'multiply', 'ARRAY JOIN', createEnvironment(scope)),
+			);
 		} else if (element.source.kind === 'tables') {
 			addRelations(context, scope, element.source.tables);
 			addConditions(context, scope, element);
@@ -79,7 +82,8 @@ export function createTableRelation(context: Context, table: string, alias: stri
 			isNameExact: true,
 			isInAsterisk,
 			sources: [{ table, column: name, transform: 'copy' }],
-			expression: null,
+			expressions: [],
+			explanations: [],
 		})),
 		hasUnknownColumns: !columns,
 	};
@@ -144,7 +148,12 @@ function mergeShared(
 		case 'right':
 			return right;
 		case 'full':
-			return { ...left, sources: strengthen([...left.sources, ...right.sources], 'derive') };
+			return {
+				...left,
+				sources: strengthen([...left.sources, ...right.sources], 'derive'),
+				expressions: [],
+				explanations: [left, right].flatMap((column) => explainColumn(column.name, column)),
+			};
 	}
 }
 
@@ -161,8 +170,15 @@ function addRelation(context: Context, scope: Scope, element: SourceElement): vo
 
 	if (using.length > 0) {
 		using.forEach((name) => {
+			const condition: Condition = {
+				clause: isUsing ? 'USING' : 'NATURAL JOIN',
+				range: conditions.find((expression) => readUsingName(expression).includes(name)) ?? null,
+				explanations: [],
+				nameUses: [],
+			};
+
 			scope.relations.forEach((joined) => {
-				addInfluences(context, findInRelation(joined.relation, [name]) ?? [], 'join');
+				addInfluences(context, findInRelation(joined.relation, [name])?.sources ?? [], 'join', condition);
 			});
 		});
 	} else {
@@ -184,7 +200,7 @@ function readSide(joinModifiers: readonly string[]): JoinSide {
 
 function addConditions(context: Context, scope: Scope, { conditions }: SourceElement): void {
 	conditions.forEach((condition) => {
-		addInfluences(context, evaluate(context, condition, createEnvironment(scope)), 'join');
+		addCondition(context, condition, 'join', 'ON', createEnvironment(scope));
 	});
 }
 

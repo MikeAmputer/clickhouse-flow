@@ -1,7 +1,7 @@
 /**
  * Compares app/schema/columnLineage with the analyzer of a real ClickHouse server, on the queries or the views of
  * ClickHouse's own tests. The reference is EXPLAIN QUERY TREE: which columns each output column is made from and how,
- * which columns filter, join, group or sort the rows, and the names of the output columns.
+ * which columns filter, join, multiply, group or sort the rows, and the names of the output columns.
  *
  *   CHECK_URL=http://localhost:8124 CHECK_USER=... CHECK_PASSWORD=... \
  *     node --no-warnings dev/check-columns.mjs <path to a checkout of ClickHouse> <views | selects> [seconds] [seed]
@@ -60,6 +60,8 @@ const influenceSections = {
 	HAVING: 'filter',
 	QUALIFY: 'filter',
 	'LIMIT BY': 'filter',
+	'LIMIT AFTER': 'filter',
+	'LIMIT UNTIL': 'filter',
 	'GROUP BY': 'group',
 	'ORDER BY': 'sort',
 	'JOIN EXPRESSION': 'join',
@@ -277,10 +279,18 @@ const describeServerTree = (text) => {
 		node.children.forEach((section) => {
 			const kind = influenceSections[section.label];
 
-			if (kind && ['QUERY', 'JOIN', 'ARRAY_JOIN'].includes(node.label)) {
+			if (kind && ['QUERY', 'JOIN'].includes(node.label)) {
 				section.children.forEach((child) => addInfluences(collect(child), kind));
 			}
+
+			if (node.label === 'ARRAY_JOIN' && section.label === 'JOIN EXPRESSIONS') {
+				section.children.forEach((child) => addInfluences(collect(child), 'multiply'));
+			}
 		});
+
+		if (node.label === 'FUNCTION' && node.text.startsWith('function_name: arrayJoin,')) {
+			addInfluences(collect(node), 'multiply');
+		}
 
 		if (node.label === 'UNION' && !node.text.includes('union_mode: UNION')) {
 			listItems(node, 'QUERIES')

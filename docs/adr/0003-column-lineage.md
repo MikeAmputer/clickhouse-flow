@@ -14,7 +14,7 @@ People ask questions about columns: where does `total` come from, and what break
 ## Decision
 
 1. **We resolve names ourselves**, from the syntax tree of our parser and the columns that are already loaded. This needs no more requests, rights or settings, and it works in the browser.
-2. **Sources and influences are separate.** A source gives its value to one column. An influence only chooses, joins, groups or sorts rows, and belongs to the whole table.
+2. **Sources and influences are separate.** A source gives its value to one column. An influence chooses, joins, multiplies, groups or sorts rows, and belongs to the whole table.
 3. **What we cannot follow is a gap.** We never guess, and a result without gaps is complete.
 4. **It is not a part of `SchemaModel`.** `resolveColumnLineage(model)` is called only by a feature that needs it.
 5. **A real server checks it**, with a script for developers. The app never asks the server.
@@ -24,9 +24,25 @@ For the view above:
 | | Result |
 |---|---|
 | Edges | `orders.customer_id` → `totals.customer_id`, `copy` <br> `orders.amount` → `totals.total`, `aggregate` |
-| Influences on `totals` | `orders.status`, `filter` <br> `orders.customer_id`, `group` |
+| Influences on `totals` | `orders.status`, `filter`: `WHERE status = 'paid'` <br> `orders.customer_id`, `group`: `GROUP BY customer_id` |
 
 Without the second rule, every column would depend on `status` and `customer_id`. In a view with 50 columns and 10 conditions, this is 500 more edges that say nothing about one column.
+
+An influence has one of five kinds:
+
+| Kind | What it does | Comes from |
+|---|---|---|
+| `filter` | Chooses rows | `WHERE`, `PREWHERE`, `HAVING`, `QUALIFY`, `LIMIT` with `BY`, `AFTER` or `UNTIL`, `DISTINCT ON`, and the right side of `EXCEPT` and `INTERSECT` |
+| `join` | Matches rows of two tables | `ON`, `USING`, `NATURAL JOIN` |
+| `multiply` | Repeats a row for every item of an array | `ARRAY JOIN tags`, `arrayJoin(tags)`, `unnest(tags)` |
+| `group` | Puts rows together | `GROUP BY` |
+| `sort` | Orders rows | `ORDER BY` |
+
+With `arrayJoin(tags)` and `unnest(tags)`, `tags` is a source of one column and also an influence on the whole table.
+
+The `WATERMARK` of a `STREAM` is not an influence: it adds a time to each row and keeps all rows.
+
+An influence comes with its conditions. A condition is split at `AND`, so that a column has only the part that uses it. `ARRAY JOIN parcels AS parcel` keeps its alias, because the next `ARRAY JOIN parcel.items` may use it.
 
 ## How it works
 
@@ -43,7 +59,10 @@ flowchart LR
 `resolveQueryColumns` follows the name rules of the ClickHouse analyzer (`src/Analyzer/Resolve/`):
 
 - A name is first an argument of a lambda, then an alias of the same `SELECT`, then a column of a table, and then something in the `SELECT` around it.
-- An alias is not visible inside its own expression: in `sum(amount) AS amount`, the inner `amount` is the column.
+- Inside one `SELECT`, an alias sees the names of the place where it is written. In `id + 1 AS a, arrayMap(id -> id + a, prices)`, the `id` in `a` is the column, not the argument. An alias inside a lambda is not visible outside of it. Older versions of ClickHouse take the argument.
+- An alias of an outer `SELECT` is resolved in the `SELECT` that uses it. In `WITH amount > 5 AS big SELECT id FROM orders WHERE id IN (SELECT id FROM refunds WHERE big)`, `amount` is a column of `refunds`.
+- After `IN`, a name is first an expression, then something in `FROM`, then a name from `WITH`, and then a table. `id IN goods` uses all columns of `goods`.
+- An alias is not visible inside its own expression: in `sum(amount) AS amount`, the inner `amount` is the column. The same holds for a subquery: in `WITH (SELECT day FROM days) AS day`, the inner `day` is the column.
 - With `USING`, the value comes from the left table, for `RIGHT JOIN` from the right one, for `FULL JOIN` from both.
 - `*` has no `MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns.
 - `UNION` matches columns by position and takes the names of the first `SELECT`.
@@ -57,6 +76,19 @@ A source has one of three transforms:
 | `aggregate` | `sum(amount)`, `rank() OVER (ORDER BY amount)` |
 
 If a value goes through several steps, the strongest transform wins: `round(sum(amount))` is `aggregate`.
+
+An expression is kept as it is written, so it may use names that mean nothing without the rest of the query. Each output column and each condition has `explanations` for them:
+
+| Expression | Explanation |
+|---|---|
+| `item.sku` | `item = ARRAY JOIN items` |
+| `p + 1` | `p = price * 2`, an alias of the same `SELECT` |
+| `t.total` | `t.total = sum(price)`, a column of a subquery or of `WITH` |
+| `rank() OVER w` | `w = (ORDER BY price)`, a named window |
+
+Each `SELECT` of a `UNION` computes a column in its own way, so a column has a list of `expressions`. For `SELECT amount AS change ... UNION ALL SELECT -amount ...` the panel shows `amount` and `UNION -amount`. If a subquery has the `UNION`, its column has one explanation for each part.
+
+We do not put the explanation into the expression: the result would be a query that nobody wrote, and `item` is one element of `items`, not the whole array. The panel lists the names once for each view, because many columns use the same ones. `nameUses` are the places of the names in the expression, so that each can be underlined and explained where it stands. They come from the parsed query, not from a search in the text: in `arrayMap(item -> item.sku, items)`, `item` is only an argument. `findName` is the only place that decides what a name means, for the sources and for the explanations.
 
 ### The whole schema
 
@@ -82,23 +114,32 @@ An edge between two tables exists only if the schema model has an edge between t
 | `external-source` | `SELECT id FROM remote(...)`. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server |
 | `unresolved-name` | A name that is not a known column |
 | `unmatched-column` | A column of a view that its query does not return |
-| `unsupported` | `untuple(...)`, pipes, the inner tables of `TimeSeries` |
+| `unsupported` | `untuple(...)`, pipes, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries` |
 | `unreadable` | Text that the parser could not read |
+
+## One column
+
+`traceColumn` follows the edges of one column to its sources and to its uses. All columns at once would be hundreds of lines, so the canvas shows only this path. The panel always lists the influences. The canvas draws them only if `influenceEdgeStyle` says so, because they are many and say less about the column.
+
+| | To the sources | To the uses |
+|---|---|---|
+| Influences | Of the tables on the path: they choose the rows of the value | Of the columns on the path: they choose rows somewhere else |
+| Gaps | Of the tables on the path | Of the tables that read from the path, if the gap may hide a use |
 
 ## Check against a real server
 
-`EXPLAIN QUERY TREE` shows how ClickHouse resolved a query. `dev/check-columns.mjs` runs the queries of ClickHouse's own tests through both, and compares sources, transforms, influences and names. On ClickHouse 26.12.9, with tests that we did not look at while fixing the resolver:
+`EXPLAIN QUERY TREE` shows how ClickHouse resolved a query. `dev/check-columns.mjs` runs the queries of ClickHouse's own tests through both, and compares sources, transforms, influences and names. On ClickHouse 26.12.9, with all tests that create views, and with a random part of the tests for other queries (seed 7):
 
 | | Compared | Equal | Different, with a gap | Different, without a gap |
 |---|---|---|---|---|
-| Views | 1,665 | 1,637 (98.3%) | 24 | 4 |
-| Other queries | 17,668 | 17,433 (98.7%) | 176 | 59 |
+| Views | 1,143 | 1,128 (98.7%) | 14 | 1 |
+| Other queries | 22,166 | 21,744 (98.1%) | 302 | 120 |
 
 The last column is the one to look at. We know these reasons:
 
-- **The server says less or more, and we are right.** `ARRAY JOIN n` of a `Nested` lists all of its columns, and a scalar subquery is replaced by its value.
+- **The server says less or more, and we are right.** `ARRAY JOIN n` of a `Nested` lists all of its columns, and a scalar subquery is replaced by its value. For `2 IN (SELECT tags FROM events)` it adds an `arrayJoin` of its own, which repeats the values of the set and not the rows of the query. For `id IN goods` it shows the table without its columns.
 - **A setting changes the rules**, such as `asterisk_include_alias_columns` or `prefer_column_name_to_alias`. We use the defaults.
-- **Rare syntax**: `LIMIT 1 BY ALL`, `LATERAL` joins, `count(DISTINCT *)`, `USING` with the name of an alias from the same `SELECT`.
+- **Rare syntax**: `LIMIT 1 BY ALL`, `LATERAL` and `PASTE` joins, `count(DISTINCT *)`, `USING` with the name of an alias from the same `SELECT`, `ARRAY JOIN loc` when `loc` is both a `Nested` and an `ALIAS` column.
 - **A part of a column** counts as the whole column: `payload.user` is `payload`, `derive`.
 
 ## Other options
@@ -119,19 +160,24 @@ The last column is the one to look at. We know these reasons:
 |---|---|
 | The entry for one query or expression | `app/schema/columnLineage/index.ts` |
 | Types, and the meaning of every gap | `app/schema/columnLineage/types.ts` |
-| Clauses, `UNION`, influences | `app/schema/columnLineage/queries.ts` |
+| Clauses and `UNION` | `app/schema/columnLineage/queries.ts` |
+| Influences and their conditions | `app/schema/columnLineage/influences.ts` |
 | Items of a `SELECT`, `*` and its transformers | `app/schema/columnLineage/items.ts` |
-| `FROM`, `JOIN`, table functions | `app/schema/columnLineage/relations.ts` |
+| `FROM`, `JOIN`, `ARRAY JOIN`, table functions | `app/schema/columnLineage/relations.ts` |
 | `WITH`, also `RECURSIVE` | `app/schema/columnLineage/commonTables.ts` |
 | What a name means, and the names of output columns | `app/schema/columnLineage/identifiers.ts` |
-| Functions, windows, lambdas, dictionaries | `app/schema/columnLineage/expressions.ts` |
+| Functions, windows, dictionaries | `app/schema/columnLineage/expressions.ts` |
+| Lambdas, and which names are visible in them | `app/schema/columnLineage/lambdas.ts` |
+| What the names in an expression stand for | `app/schema/columnLineage/explanations.ts` |
 | The list of aggregate functions | `app/schema/columnLineage/aggregates.ts` |
 | Edges for the whole schema | `app/schema/columnEdges.ts` |
+| The path of one column in both directions | `app/schema/columnTrace.ts` |
+| The tool on the canvas | `app/components/columnLineage/` |
 | The check against a server | `dev/check-columns.mjs` |
 
 ## Consequences
 
-- No feature shows column lineage yet. MCP and the canvas can use the same result.
+- The canvas shows the lineage of one column at a time. MCP does not show column lineage yet, and can use the same result.
 - Changes of the name rules in ClickHouse must be followed by hand. The check shows them.
 - A new aggregate function that is not in the list gives `derive` instead of `aggregate`. Its sources are still right.
 - A feature must show the gaps. A missing edge is no proof that a column is not used.

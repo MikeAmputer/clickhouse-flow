@@ -3,8 +3,15 @@
  *
  *   ColumnSource   a column whose value gets into an output column. `copy` takes it as it is, `derive` computes from
  *                  it, `aggregate` computes from many rows
- *   Influence      a column that only chooses, joins, groups or sorts rows. It counts for the whole result
+ *   Influence      a column that chooses, joins, multiplies, groups or sorts rows. It counts for the whole result
+ *   Condition      where the query uses it so: a clause and the text after it. NATURAL JOIN has no text,
+ *                  arrayJoin(tags) has no clause
  *   LineageGap     something that could not be followed. A result without gaps is complete
+ *
+ *   ExplainedName  a name in an expression and the text it stands for. See explanations.ts
+ *   NameUse        where such a name stands in the expression, with everything needed to understand it
+ *
+ *   ColumnExpression   how a SELECT computes the column. A UNION has one for each SELECT, a column of `*` has none
  *
  * Kinds of gaps, and what `name` is:
  *
@@ -23,11 +30,11 @@
  *
  * `NameDatabases` are the databases of names that are written without one. See references.ts.
  */
-import type { SourceRange } from '@/app/schema/parser';
+import type { Expression, SourceRange } from '@/app/schema/parser';
 
 export type Transform = 'copy' | 'derive' | 'aggregate';
 
-export type InfluenceKind = 'filter' | 'join' | 'group' | 'sort';
+export type InfluenceKind = 'filter' | 'join' | 'multiply' | 'group' | 'sort';
 
 export type ColumnRef = {
 	table: string;
@@ -36,10 +43,6 @@ export type ColumnRef = {
 
 export type ColumnSource = ColumnRef & {
 	transform: Transform;
-};
-
-export type Influence = ColumnRef & {
-	kind: InfluenceKind;
 };
 
 export type GapKind =
@@ -56,11 +59,59 @@ export type LineageGap = {
 	name: string;
 };
 
+export type ExplainedName = {
+	name: string;
+	range: SourceRange;
+	isArrayJoin: boolean;
+};
+
+export type NameUse = {
+	range: SourceRange;
+	explanations: ExplainedName[];
+};
+
+export type InfluenceClause =
+	| 'PREWHERE'
+	| 'WHERE'
+	| 'HAVING'
+	| 'QUALIFY'
+	| 'LIMIT'
+	| 'LIMIT BY'
+	| 'LIMIT AFTER'
+	| 'LIMIT UNTIL'
+	| 'DISTINCT ON'
+	| 'EXCEPT'
+	| 'INTERSECT'
+	| 'ON'
+	| 'USING'
+	| 'NATURAL JOIN'
+	| 'ARRAY JOIN'
+	| 'GROUP BY'
+	| 'ORDER BY';
+
+export type Condition = {
+	clause: InfluenceClause | null;
+	range: SourceRange | null;
+	explanations: ExplainedName[];
+	nameUses: NameUse[];
+};
+
+export type Influence = ColumnRef & {
+	kind: InfluenceKind;
+	conditions: Condition[];
+};
+
+export type ColumnExpression = {
+	expression: Expression;
+	nameUses: NameUse[];
+};
+
 export type OutputColumn = {
 	name: string;
 	isNameExact: boolean;
 	sources: ColumnSource[];
-	expression: SourceRange | null;
+	expressions: ColumnExpression[];
+	explanations: ExplainedName[];
 };
 
 export type QueryLineage = {

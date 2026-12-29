@@ -28,6 +28,7 @@ export const ENV = parseEnv(process.env, {
 
 	CHF_STYLING_JOIN_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED']).optional(),
 	CHF_STYLING_DISTRIBUTED_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
+	CHF_STYLING_INFLUENCE_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
 	CHF_STYLING_ENGINE_ARGUMENTS_STYLE: z.enum(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']).optional(),
 	CHF_STYLING_MATERIALIZED_VIEW_STYLE: z.enum(['ROWS', 'AS_SELECT', 'CREATE_COMMAND']).optional(),
 

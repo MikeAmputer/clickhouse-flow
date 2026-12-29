@@ -60,6 +60,7 @@ const side = (database: string, tables: ChTable[], columns: ChColumn[] = []): Co
 const stylingConfig: StylingConfig = {
 	joinEdgeStyle: 'DASHED',
 	distributedEdgeStyle: 'DOTTED',
+	influenceEdgeStyle: 'NONE',
 	engineArgumentsStyle: 'SHORTEN_LONG',
 	materializedViewStyle: 'AS_SELECT',
 };

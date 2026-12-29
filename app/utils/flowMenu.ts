@@ -1,11 +1,14 @@
 import type { SvgIconComponent } from '@mui/icons-material';
+import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import BarChartIcon from '@mui/icons-material/BarChart';
 import CloseIcon from '@mui/icons-material/Close';
 import FitScreenIcon from '@mui/icons-material/FitScreen';
+import HandymanOutlinedIcon from '@mui/icons-material/HandymanOutlined';
 import LockIcon from '@mui/icons-material/Lock';
 import PrintIcon from '@mui/icons-material/Print';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import ScienceOutlinedIcon from '@mui/icons-material/ScienceOutlined';
+import type { ColumnRef } from '../schema/columnLineage';
 
 export type ExportFormat = 'PDF' | 'SVG';
 
@@ -16,12 +19,16 @@ export type LockMode = 'none' | 'edges' | 'all';
 export type MenuContext = {
 	nodeId: string | null;
 	tableId: string | null;
+	column: ColumnRef | null;
 	statsOfTableId: string | null;
 	selectedStatsOf: readonly string[];
 	lockMode: LockMode;
 	selectedIds: readonly string[];
 	statsTableIds: ReadonlySet<string>;
 	sandboxTableIds: ReadonlySet<string> | null;
+	hasColumnLineage: boolean;
+	isColumnLineageActive: boolean;
+	hasTracedColumn: boolean;
 };
 
 export type MenuHandlers = {
@@ -30,7 +37,9 @@ export type MenuHandlers = {
 	fitView: () => void;
 	setLockMode: (mode: LockMode) => void;
 	exportDiagram: (format: ExportFormat, nodeIds?: string[]) => void;
+	exportColumnLineage: (format: ExportFormat, withLegend: boolean) => void;
 	openSandbox: (tableId: string) => void;
+	openColumnLineage: (column: ColumnRef | null) => void;
 };
 
 export type MenuChoice = {
@@ -87,12 +96,20 @@ const inMultiSelection = (context: MenuContext): boolean =>
 const selectionIsTarget = (context: MenuContext): boolean =>
 	context.selectedIds.length > 0 && (context.nodeId == null || clickedIsSelected(context));
 
-const exportChoices = (nodeIds: (context: MenuContext) => string[] | undefined): MenuChoice[] =>
+const exportChoices = (
+	run: (format: ExportFormat, context: MenuContext, handlers: MenuHandlers) => void,
+): MenuChoice[] =>
 	exportFormats.map((format): MenuChoice => ({
 		id: format,
 		label: format,
-		run: (context, handlers) => handlers.exportDiagram(format, nodeIds(context)),
+		run: (context, handlers) => run(format, context, handlers),
 	}));
+
+const legendExportChoices: MenuChoice[] = exportFormats.map((format): MenuChoice => ({
+	id: `${format}-with-legend`,
+	label: `${format} with legend`,
+	run: (_, handlers) => handlers.exportColumnLineage(format, true),
+}));
 
 const lockChoice = (mode: LockMode, label: string): MenuChoice => ({
 	id: mode,
@@ -141,16 +158,28 @@ export const flowMenuActions: MenuAction[] = [
 		group: 'export',
 		icon: PrintIcon,
 		label: () => 'Export as',
-		visibleWhen: (context) => context.nodeId == null,
-		choices: exportChoices(() => undefined),
+		visibleWhen: (context) => context.nodeId == null && !context.isColumnLineageActive,
+		choices: exportChoices((format, _, handlers) => handlers.exportDiagram(format)),
 	},
 	{
 		id: 'export-selected',
 		group: 'export',
 		icon: PrintIcon,
 		label: () => 'Export selected as',
-		visibleWhen: selectionIsTarget,
-		choices: exportChoices((context) => [...context.selectedIds]),
+		visibleWhen: (context) => selectionIsTarget(context) && !context.isColumnLineageActive,
+		choices: exportChoices((format, context, handlers) => handlers.exportDiagram(format, [...context.selectedIds])),
+	},
+	{
+		id: 'export-column-lineage',
+		group: 'export',
+		icon: PrintIcon,
+		label: () => 'Export column lineage as',
+		visibleWhen: (context) => context.isColumnLineageActive,
+		enabledWhen: (context) => context.hasTracedColumn,
+		choices: [
+			...exportChoices((format, _, handlers) => handlers.exportColumnLineage(format, false)),
+			...legendExportChoices,
+		],
 	},
 	{
 		id: 'open-sandbox',
@@ -164,6 +193,24 @@ export const flowMenuActions: MenuAction[] = [
 				handlers.openSandbox(context.tableId);
 			}
 		},
+	},
+	{
+		id: 'show-column-lineage',
+		group: 'column-lineage',
+		icon: AccountTreeOutlinedIcon,
+		label: () => 'Show column lineage',
+		visibleWhen: (context) => context.column != null && context.hasColumnLineage,
+		run: (context, handlers) => handlers.openColumnLineage(context.column),
+	},
+	{
+		id: 'tools',
+		group: 'tools',
+		icon: HandymanOutlinedIcon,
+		label: () => 'Tools',
+		visibleWhen: (context) => context.nodeId == null && context.hasColumnLineage,
+		choices: [
+			{ id: 'column-lineage', label: 'Column lineage', run: (_, handlers) => handlers.openColumnLineage(null) },
+		],
 	},
 	{
 		id: 'fit-view',

@@ -1,4 +1,4 @@
-import { parseSelectQuery } from '@/app/schema/parser';
+import { parseSelectQuery, textOf } from '@/app/schema/parser';
 import {
 	resolveQueryColumns,
 	type Catalog,
@@ -251,6 +251,34 @@ describe('nested queries', () => {
 		expect(describeColumns(sql)).toEqual(expected);
 	});
 
+	it.each([
+		['WITH amount * 2 AS a SELECT b FROM (SELECT a + 1 AS b FROM orders)', ['b: derive orders.amount']],
+		['WITH amount AS a, a * 2 AS b SELECT c FROM (SELECT b AS c FROM orders)', ['c: derive orders.amount']],
+		[
+			'SELECT status AS s, (SELECT any(concat(name, s)) FROM customers) AS n FROM orders',
+			['s: copy orders.status', 'n: aggregate customers.name aggregate orders.status'],
+		],
+		[
+			'SELECT (SELECT any(concat(tags, city)) FROM customers) AS n FROM events ARRAY JOIN prices AS tags',
+			['n: aggregate customers.city aggregate events.prices'],
+		],
+		[
+			'SELECT (SELECT any(id) FROM customers WHERE name = id) AS n, id + 1 AS name FROM orders',
+			['n: aggregate customers.id', 'name: derive orders.id'],
+		],
+	])('an alias is resolved in the query that uses it: %s', (sql, expected) => {
+		expect(describeColumns(sql)).toEqual(expected);
+	});
+
+	test('a name with a table in front belongs to that table, even if the columns of both tables are not known', () => {
+		const sql = 'SELECT a.x AS x FROM url(1) AS a JOIN (SELECT x FROM s3(1)) AS b ON 1';
+
+		expect(resolve(sql).columns[0].sources).toEqual([{ table: 'url()', column: 'x', transform: 'copy' }]);
+		expect(resolve('SELECT (SELECT max(o.x) FROM s3(1)) AS m FROM url(1) AS o').columns[0].sources).toEqual([
+			{ table: 'url()', column: 'x', transform: 'aggregate' },
+		]);
+	});
+
 	test('a subquery can use the columns of the query around it', () => {
 		expect(
 			describeColumns('SELECT (SELECT any(name) FROM customers WHERE id = o.customer_id) AS n FROM orders AS o'),
@@ -276,11 +304,103 @@ describe('influences', () => {
 			'SELECT status FROM orders AS o WHERE EXISTS (SELECT * FROM customers WHERE id = o.customer_id)',
 			['filter customers.id', 'filter orders.customer_id'],
 		],
-		['SELECT id FROM events ARRAY JOIN tags', ['join events.tags']],
+		['SELECT id FROM events ARRAY JOIN tags', ['multiply events.tags']],
+		['SELECT id, arrayJoin(tags) AS tag FROM events', ['multiply events.tags']],
+		['SELECT id, UNNEST(tags) AS tag FROM events', ['multiply events.tags']],
+		['SELECT arrayjoin(tags) AS tag FROM events', []],
+		['SELECT arrayJoin([1, 2]) AS n, id FROM events', []],
+		["SELECT id FROM events WHERE arrayJoin(tags) = 'a'", ['filter events.tags', 'multiply events.tags']],
 		['SELECT id FROM orders EXCEPT SELECT id FROM blocked', ['filter blocked.id']],
+		['SELECT id FROM orders STREAM WATERMARK FOR created_at AS created_at - 5', []],
+		[
+			'SELECT name FROM customers AS c JOIN orders AS o STREAM WATERMARK FOR day AS day USING (id)',
+			['join customers.id', 'join orders.id'],
+		],
 		['SELECT id FROM (SELECT id FROM orders WHERE amount > 1)', ['filter orders.amount']],
+		[
+			'WITH c AS (SELECT id FROM customers WHERE city = 1) SELECT id FROM orders WHERE customer_id GLOBAL NOT IN c',
+			['filter customers.city', 'filter customers.id', 'filter orders.customer_id'],
+		],
+		[
+			'WITH c AS (SELECT id FROM customers), o AS (SELECT id FROM orders WHERE customer_id IN c) SELECT id FROM o',
+			['filter customers.id', 'filter orders.customer_id'],
+		],
+		[
+			'SELECT o.id FROM orders AS o, (SELECT id FROM customers) AS c WHERE o.customer_id IN c',
+			['filter customers.id', 'filter orders.customer_id'],
+		],
+		['SELECT id FROM customers WHERE id IN city', ['filter customers.city', 'filter customers.id']],
+		['WITH amount > 5 AS big, o AS (SELECT id FROM orders WHERE big) SELECT id FROM o', ['filter orders.amount']],
+		[
+			'WITH id > 5 AS big SELECT status FROM orders WHERE customer_id IN (SELECT name FROM customers WHERE big)',
+			['filter customers.id', 'filter customers.name', 'filter orders.customer_id'],
+		],
 	])('%s', (sql, expected) => {
 		expect(describeInfluences(sql)).toEqual(expected);
+	});
+});
+
+describe('conditions of influences', () => {
+	const describeConditions = (sql: string): string[] =>
+		resolve(sql).influences.flatMap(({ table, column, conditions }) =>
+			conditions.map(
+				({ clause, range }) =>
+					`${shorten(table)}.${column}: ${[clause, range && textOf(sql, range)].filter(Boolean).join(' ')}`,
+			),
+		);
+
+	it.each([
+		[
+			"SELECT id FROM orders WHERE status = 'new' AND (amount > 1 AND id != 2) AND (id = 3 OR amount = 4)",
+			[
+				"orders.status: WHERE status = 'new'",
+				'orders.amount: WHERE amount > 1',
+				'orders.amount: WHERE id = 3 OR amount = 4',
+				'orders.id: WHERE id != 2',
+				'orders.id: WHERE id = 3 OR amount = 4',
+			],
+		],
+		[
+			'SELECT id, sum(amount) AS total FROM orders GROUP BY id HAVING total > 1',
+			['orders.id: GROUP BY id', 'orders.amount: HAVING total > 1'],
+		],
+		[
+			'SELECT id, lower(status) AS s FROM orders ORDER BY 2 LIMIT 1 BY id',
+			['orders.status: ORDER BY lower(status)', 'orders.id: LIMIT BY id'],
+		],
+		[
+			'SELECT id FROM orders LIMIT 1 BY id LIMIT 3 AFTER amount > 4 ALL UNTIL status = 1',
+			['orders.id: LIMIT BY id', 'orders.amount: LIMIT AFTER amount > 4', 'orders.status: LIMIT UNTIL status = 1'],
+		],
+		['SELECT id FROM orders LIMIT UNTIL status = 1', ['orders.status: LIMIT UNTIL status = 1']],
+		['SELECT lower(status), count() FROM orders GROUP BY ALL', ['orders.status: GROUP BY lower(status)']],
+		[
+			'SELECT name FROM blocked AS b JOIN customers AS c ON b.id = c.id AND c.city = 1',
+			['blocked.id: ON b.id = c.id', 'customers.id: ON b.id = c.id', 'customers.city: ON c.city = 1'],
+		],
+		['SELECT name FROM blocked JOIN customers USING (id)', ['blocked.id: USING id', 'customers.id: USING id']],
+		['SELECT name FROM blocked NATURAL JOIN customers', ['blocked.id: NATURAL JOIN', 'customers.id: NATURAL JOIN']],
+		[
+			'SELECT i.sku FROM events ARRAY JOIN payload.list AS p ARRAY JOIN p.items AS i, tags',
+			[
+				'events.payload: ARRAY JOIN payload.list AS p',
+				'events.payload: ARRAY JOIN p.items AS i',
+				'events.tags: ARRAY JOIN tags',
+			],
+		],
+		['SELECT id FROM orders EXCEPT SELECT id FROM blocked', ['blocked.id: EXCEPT SELECT id FROM blocked']],
+		['SELECT lower(arrayJoin(tags) AS t) AS tag, t FROM events', ['events.tags: arrayJoin(tags)']],
+	])('%s', (sql, expected) => {
+		expect(describeConditions(sql).sort()).toEqual([...expected].sort());
+	});
+
+	test('an alias in a condition is explained', () => {
+		const sql = 'SELECT sum(amount) AS total FROM orders HAVING total > 1';
+		const [{ nameUses }] = resolve(sql).influences[0].conditions;
+
+		expect(nameUses.map(({ range, explanations }) => [textOf(sql, range), textOf(sql, explanations[0].range)])).toEqual(
+			[['total', 'sum(amount)']],
+		);
 	});
 });
 
@@ -290,10 +410,44 @@ describe('gaps', () => {
 		['SELECT unknown FROM orders', ['unresolved-name unknown']],
 		["SELECT * FROM s3('https://example.com/a.csv')", ['unknown-columns s3()']],
 		['SELECT untuple((id, amount)) FROM orders', ['unsupported untuple((id, amount))']],
+		['SELECT timeAttribute() AS t FROM orders STREAM WATERMARK FOR day AS day', ['unsupported timeAttribute()']],
+		['SELECT id FROM orders STREAM WATERMARK FOR day AS day WHERE rowTime() > 1', ['unsupported rowTime()']],
+		[
+			'SELECT windowStart() AS s, windowEnd() AS e FROM orders STREAM WATERMARK FOR day AS day TUMBLE INTERVAL 1 DAY',
+			['unsupported windowStart()', 'unsupported windowEnd()'],
+		],
+		['WITH x -> x + 1 AS rowTime SELECT rowTime(id) AS t FROM orders', []],
 		["SELECT dictGet('lost', 'title', id) AS t FROM orders", ['missing-table shop.lost']],
 		["SELECT dictGet('countries', status, id) AS t FROM orders", ["unsupported dictGet('countries', status, id)"]],
 	])('%s', (sql, expected) => {
 		expect(describeGaps(sql)).toEqual(expected);
+	});
+
+	it.each([
+		'WITH (SELECT moment FROM lost) AS moment SELECT amount + moment AS total FROM orders',
+		'WITH (SELECT moment FROM (SELECT moment FROM lost)) AS moment SELECT amount + moment AS total FROM orders',
+		'WITH moments AS (SELECT moment FROM lost), (SELECT moment FROM moments) AS moment SELECT amount + moment AS total FROM orders',
+	])('the alias of a subquery is not visible inside it: %s', (sql) => {
+		const { columns, gaps }: QueryLineage = resolve(sql);
+
+		expect(columns[0].sources).toEqual([
+			{ table: 'shop.orders', column: 'amount', transform: 'derive' },
+			{ table: 'shop.lost', column: 'moment', transform: 'derive' },
+		]);
+		expect(gaps).toEqual([{ kind: 'missing-table', name: 'shop.lost' }]);
+	});
+
+	test('an argument may stand in an alias if nothing else has its name', () => {
+		const sql = "WITH t = 'a' AS isFirst SELECT arrayFilter(t -> isFirst, tags) AS a FROM events";
+
+		expect(describeColumns(sql)).toEqual(['a: derive events.tags']);
+		expect(describeGaps(sql)).toEqual([]);
+	});
+
+	test('a lambda that calls itself ends', () => {
+		expect(resolve('WITH x -> f(x) + 1 AS f SELECT f(amount) AS a FROM orders').columns[0].sources).toEqual([
+			{ table: 'shop.orders', column: 'amount', transform: 'derive' },
+		]);
 	});
 
 	test('the only table without known columns owns an unknown name', () => {
@@ -310,5 +464,193 @@ describe('gaps', () => {
 		expect(resolve('SELECT id + unknown AS a FROM orders').columns[0].sources).toEqual([
 			{ table: 'shop.orders', column: 'id', transform: 'derive' },
 		]);
+	});
+});
+
+describe('explanations of the names in an expression', () => {
+	const explainLast = (sql: string): string[] =>
+		(resolve(sql).columns.at(-1)?.explanations ?? []).map(
+			({ name, range, isArrayJoin }) => `${name} = ${isArrayJoin ? 'ARRAY JOIN ' : ''}${textOf(sql, range)}`,
+		);
+
+	it.each<[string, string[]]>([
+		['SELECT o.amount * 2 FROM orders AS o', []],
+		['SELECT sum(amount) AS amount FROM orders', []],
+		['SELECT (amount * 2 AS a) + a FROM orders', []],
+		['SELECT id AS a, arrayMap(a -> a + 1, prices) FROM events', []],
+		['SELECT amount * 2 AS a, a + 1 AS b, b * a FROM orders', ['b = a + 1', 'a = amount * 2']],
+		['SELECT lower(status) AS status, concat(status, id) FROM orders', ['status = lower(status)']],
+		['SELECT a + 1 AS b, b + 1 AS a FROM orders', ['b = a + 1']],
+		['WITH amount / 100 AS price SELECT price FROM orders', ['price = amount / 100']],
+		['WITH x -> x * 2 AS f SELECT f(amount) FROM orders', ['f = x -> x * 2']],
+		['SELECT tag FROM events ARRAY JOIN tags AS tag', ['tag = ARRAY JOIN tags']],
+		['SELECT lower(tags) FROM events ARRAY JOIN tags', []],
+		[
+			'SELECT i.sku FROM events ARRAY JOIN payload.list AS p ARRAY JOIN p.items AS i',
+			['i = ARRAY JOIN p.items', 'p = ARRAY JOIN payload.list'],
+		],
+		['SELECT rank() OVER w FROM orders WINDOW w AS (ORDER BY amount)', ['w = (ORDER BY amount)']],
+		['SELECT t.total + 1 FROM (SELECT sum(amount) AS total FROM orders) AS t', ['t.total = sum(amount)']],
+		['WITH t AS (SELECT sum(amount) AS total FROM orders) SELECT total FROM t', ['total = sum(amount)']],
+		['SELECT round(amount) FROM (SELECT amount FROM orders)', []],
+		[
+			'SELECT round(t.total) FROM (SELECT * FROM (SELECT sum(amount) AS total FROM orders)) AS t',
+			['total = sum(amount)'],
+		],
+		['SELECT * FROM (SELECT sum(amount) AS total FROM orders)', ['total = sum(amount)']],
+		[
+			'WITH t AS (SELECT id + 1 AS n FROM orders) SELECT l.n + r.n FROM t AS l JOIN t AS r ON l.n = r.n',
+			['l.n = id + 1', 'r.n = id + 1'],
+		],
+		['WITH amount * 2 AS a SELECT b FROM (SELECT a + 1 AS b FROM orders)', ['b = a + 1', 'a = amount * 2']],
+		['SELECT t.b FROM (SELECT amount * 2 AS a, sum(a) AS b FROM orders) AS t', ['t.b = sum(a)', 'a = amount * 2']],
+		[
+			'SELECT l.n + r.n FROM (SELECT id, amount + 1 AS n FROM orders) AS l JOIN (SELECT id, lower(name) AS n FROM customers) AS r ON l.id = r.id',
+			['l.n = amount + 1', 'r.n = lower(name)'],
+		],
+		[
+			'SELECT lower(k) FROM (SELECT upper(status) AS k FROM orders) AS l RIGHT JOIN (SELECT lower(name) AS k FROM customers) AS r USING (k)',
+			['k = lower(name)'],
+		],
+	])('%s', (sql, expected) => {
+		expect(explainLast(sql)).toEqual(expected);
+	});
+
+	it.each<[string, string[]]>([
+		[
+			'SELECT round(x) FROM (SELECT amount * 2 AS x FROM orders UNION ALL SELECT lower(name) FROM customers)',
+			['x = amount * 2', 'x = lower(name)'],
+		],
+		[
+			'SELECT x FROM (SELECT id AS x FROM orders UNION ALL (SELECT id + 1 FROM orders UNION ALL SELECT id + 2 FROM orders))',
+			['x = id', 'x = id + 1', 'x = id + 2'],
+		],
+		[
+			'SELECT round(amount) FROM (SELECT amount FROM orders UNION ALL SELECT price * 2 FROM (SELECT id + 1 AS price FROM cities))',
+			['amount = price * 2', 'price = id + 1'],
+		],
+		[
+			'WITH a + 1 AS b SELECT b FROM (SELECT amount * 2 AS a FROM orders) UNION ALL WITH lower(a) AS b SELECT b FROM (SELECT id * 3 AS a FROM cities)',
+			['b = a + 1', 'a = amount * 2', 'b = lower(a)', 'a = id * 3'],
+		],
+		['SELECT x FROM (SELECT amount * 2 AS x FROM orders EXCEPT SELECT lower(name) FROM customers)', ['x = amount * 2']],
+		[
+			"WITH RECURSIVE t AS (SELECT id, status AS a FROM orders UNION ALL SELECT id + 1, concat(t.a, '!') FROM t) SELECT a FROM t",
+			['a = status', "a = concat(t.a, '!')", 't.a = status', "t.a = concat(t.a, '!')"],
+		],
+	])('every SELECT of a UNION is explained: %s', (sql, expected) => {
+		expect(explainLast(sql)).toEqual(expected);
+	});
+});
+
+describe('aliases and lambdas', () => {
+	it.each<[string, string, string]>([
+		[
+			'an argument does not hide a column in an alias',
+			'SELECT id + 1 AS a, arrayMap(id -> id + a, prices) AS r FROM events',
+			'r: derive events.id derive events.prices',
+		],
+		[
+			'also in a lambda inside another one',
+			'SELECT id AS a, arrayMap(id -> arrayMap(id -> id + a, prices), tags) AS r FROM events',
+			'r: derive events.id derive events.prices derive events.tags',
+		],
+		[
+			'also when one alias uses another',
+			'SELECT id AS a, a + 1 AS b, arrayMap(id -> id + b, prices) AS r FROM events',
+			'r: derive events.id derive events.prices',
+		],
+		[
+			'also for a part of an alias',
+			'SELECT tuple(id, 2) AS a, arrayMap(id -> id + a.1, prices) AS r FROM events',
+			'r: derive events.id derive events.prices',
+		],
+		[
+			'an alias inside a lambda sees its arguments',
+			'SELECT arrayMap(id -> (id * 2 AS d) + arrayMap(y -> y + d, prices)[1], tags) AS r FROM events',
+			'r: derive events.prices derive events.tags',
+		],
+		[
+			'and a column that only an inner lambda hides',
+			'SELECT arrayMap(x -> (x + id AS d) + arrayMap(id -> id + d, prices)[1], tags) AS r FROM events',
+			'r: derive events.id derive events.prices derive events.tags',
+		],
+		[
+			'an alias inside a lambda wins over the same one outside',
+			'SELECT id AS d, arrayMap(x -> (x * 2 AS d) + d, prices) AS r FROM events',
+			'r: derive events.prices',
+		],
+		[
+			'and is not visible outside',
+			'SELECT arrayMap(x -> (x * 2 AS d), prices) AS r, id AS d, d + 1 AS e FROM events',
+			'e: derive events.id',
+		],
+	])('%s', (_, sql, expected) => {
+		expect(describeColumns(sql).at(-1)).toBe(expected);
+		expect(describeGaps(sql)).toEqual([]);
+	});
+});
+
+test('a condition in a recursive query is explained by all its SELECTs', () => {
+	const sql =
+		'WITH RECURSIVE t AS (SELECT amount AS n FROM orders UNION ALL SELECT t.n + 1 FROM t WHERE t.n < 9) SELECT n FROM t';
+	const { conditions } = resolve(sql).influences[0];
+
+	expect(conditions).toHaveLength(1);
+	expect(conditions[0].explanations.map(({ name, range }) => `${name} = ${textOf(sql, range)}`)).toEqual([
+		't.n = amount',
+		't.n = t.n + 1',
+	]);
+});
+
+describe('expressions of a column', () => {
+	it.each<[string, string[]]>([
+		['SELECT amount AS a FROM orders', ['amount']],
+		['SELECT * FROM (SELECT amount * 2 AS a FROM orders)', []],
+		['SELECT amount AS a FROM orders UNION ALL SELECT lower(name) FROM customers', ['amount', 'lower(name)']],
+		[
+			'SELECT id FROM orders UNION ALL (SELECT id + 1 FROM orders UNION DISTINCT SELECT id + 2 FROM orders)',
+			['id', 'id + 1', 'id + 2'],
+		],
+		['SELECT amount AS a FROM orders EXCEPT SELECT lower(name) FROM customers', ['amount']],
+		['SELECT * FROM cities UNION ALL SELECT id, lower(name) FROM customers', ['lower(name)']],
+	])('%s', (sql, expected) => {
+		expect(
+			resolve(sql)
+				.columns.at(-1)
+				?.expressions.map(({ expression }) => textOf(sql, expression)),
+		).toEqual(expected);
+	});
+
+	it.each([
+		['SELECT amount * 2 AS a FROM orders ORDER BY 1', 'amount * 2'],
+		['FROM (SELECT amount AS a FROM orders UNION ALL SELECT id FROM cities) ORDER BY 1', '1'],
+	])('a position in ORDER BY shows the expression if there is only one: %s', (sql, expected) => {
+		const ranges = resolve(sql).influences.flatMap(({ conditions }) => conditions.map(({ range }) => range!));
+
+		expect([...new Set(ranges.map((range) => textOf(sql, range)))]).toEqual([expected]);
+	});
+});
+
+describe('places of the explained names in an expression', () => {
+	const markLast = (sql: string): string[] =>
+		(resolve(sql).columns.at(-1)?.expressions[0].nameUses ?? []).map(
+			({ range, explanations }) =>
+				`${sql.slice(range.start - 2, range.start)}[${textOf(sql, range)}] ${explanations.map(({ name }) => name).join(' ')}`,
+		);
+
+	it.each<[string, string[]]>([
+		['SELECT (o.amount) FROM orders AS o', []],
+		['SELECT amount * 2 AS a, a + 1 AS b, (b * a) FROM orders', [' ([b] b a', '* [a] a']],
+		['SELECT (i.sku.x) FROM events ARRAY JOIN payload.list AS p ARRAY JOIN p.items AS i', [' ([i] i p']],
+		['SELECT p, (arrayMap(p -> p.x, p)) FROM events ARRAY JOIN tags AS p', [', [p] p']],
+		['SELECT (t.total + 1) FROM (SELECT sum(amount) AS total FROM orders) AS t', [' ([t.total] t.total']],
+		['SELECT (t.data.x) FROM (SELECT concat(payload) AS data FROM events) AS t', [' ([t.data] t.data']],
+		['WITH x -> x * 2 AS f SELECT (f(amount)) FROM orders', [' ([f] f']],
+		['SELECT (rank() OVER w) FROM orders WINDOW w AS (ORDER BY amount)', ['R [w] w']],
+		['SELECT (amount * 2 AS a) + a FROM orders', []],
+		['SELECT id + 1 AS i, i + 1 AS a, (arrayMap(i -> i + a, prices)) FROM events', ['+ [a] a i']],
+	])('%s', (sql, expected) => {
+		expect(markLast(sql)).toEqual(expected);
 	});
 });

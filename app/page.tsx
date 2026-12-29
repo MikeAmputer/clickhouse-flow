@@ -10,6 +10,8 @@ import DatabaseSelector from './components/DatabaseSelector';
 import LoadingOverlay from './components/LoadingOverlay';
 import ToolbarButton from './components/ToolbarButton';
 import FlowCanvasProvider, { FlowCanvasProps } from './components/FlowCanvas';
+import { resolveColumnLineage } from './schema/columnEdges';
+import type { ColumnFlow } from './schema/columnTrace';
 import { SchemaModel } from './schema/SchemaModel';
 import { suppressNativeContextMenu } from './utils/contextMenu';
 import { toTableProps } from './utils/tableProps';
@@ -23,6 +25,7 @@ import {
 	getAvailableDatabases,
 	type AppSettings,
 	type ComparisonInfoResult,
+	type DatabaseInfo,
 	type DatabaseInfoResult,
 	getAppSettings,
 } from '@/app/actions';
@@ -124,6 +127,7 @@ export default function Home() {
 			flowProps: {
 				tableNodes,
 				tableEdges: model.getEdges(),
+				loadColumnFlow: () => composeColumnFlow(dbInfo),
 				sandboxSelection: settings.sandboxEnabled
 					? selectSandboxObjects(new SchemaModel(dbInfo.tables, dbInfo.columns, true))
 					: null,
@@ -323,6 +327,12 @@ export default function Home() {
 			)}
 		</div>
 	);
+}
+
+function composeColumnFlow({ tables, columns }: DatabaseInfo): ColumnFlow {
+	const model = new SchemaModel(tables, columns, true);
+
+	return { lineage: resolveColumnLineage(model), tableEdges: model.getEdges() };
 }
 
 function findPresentationName(tableNodes: TableNodeProps[], fullName: string): string {

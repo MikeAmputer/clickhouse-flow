@@ -49,6 +49,7 @@
   "stylingConfig": {
     "joinEdgeStyle": "DASHED",
     "distributedEdgeStyle": "DOTTED",
+    "influenceEdgeStyle": "DASHED",
     "engineArgumentsStyle": "SHORTEN_LONG",
     "materializedViewStyle": "AS_SELECT"
   },

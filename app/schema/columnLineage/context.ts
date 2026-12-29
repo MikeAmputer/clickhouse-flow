@@ -5,20 +5,12 @@
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `parent` is the SELECT around it
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result
- *   Environment   where an expression is: its scope, the arguments of the lambdas around it, and the expressions with
- *                 an alias that are being resolved. Their aliases are not visible, as in sum(amount) AS amount
+ *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
+ *                 expressions with an alias that are being resolved. Their aliases are not visible, as in sum(amount) AS amount.
+ *                 A subquery keeps them in its scope: in WITH (SELECT day FROM days) AS day the inner `day` is a column
  */
 import type { CommonTable, Expression, Select, WindowDefinition } from '@/app/schema/parser';
-import type {
-	Catalog,
-	ColumnSource,
-	GapKind,
-	Influence,
-	InfluenceKind,
-	LineageGap,
-	NameDatabases,
-	OutputColumn,
-} from './types';
+import type { Catalog, ColumnSource, GapKind, Influence, LineageGap, NameDatabases, OutputColumn } from './types';
 
 export type RelationColumn = OutputColumn & { isInAsterisk: boolean };
 
@@ -42,15 +34,23 @@ export type Scope = {
 	parent: Scope | null;
 	relations: JoinedRelation[];
 	aliases: Map<string, Expression>;
+	arrayJoined: Set<Expression>;
 	commonTables: Map<string, { element: CommonTable; isRecursive: boolean }>;
 	recursiveColumns: Map<string, OutputColumn[]>;
 	windows: Map<string, WindowDefinition>;
 	resolved: Map<Expression, ColumnSource[]>;
+	resolving: ReadonlySet<Expression>;
+};
+
+export type LambdaLevel = {
+	arguments: ReadonlySet<string>;
+	aliases: ReadonlyMap<string, Expression>;
 };
 
 export type Environment = {
 	scope: Scope;
-	lambdaArguments: ReadonlySet<string>;
+	lambdas: readonly LambdaLevel[];
+	outerArguments: ReadonlySet<string>;
 	resolving: ReadonlySet<Expression>;
 };
 
@@ -81,15 +81,21 @@ export function createScope(parent: Scope | null): Scope {
 		parent,
 		relations: [],
 		aliases: new Map(),
+		arrayJoined: new Set(),
 		commonTables: new Map(),
 		recursiveColumns: new Map(),
 		windows: new Map(),
 		resolved: new Map(),
+		resolving: parent?.resolving ?? new Set(),
 	};
 }
 
-export function createEnvironment(scope: Scope, resolving: ReadonlySet<Expression> = new Set()): Environment {
-	return { scope, lambdaArguments: new Set(), resolving };
+export function createEnvironment(scope: Scope, resolving: ReadonlySet<Expression> = scope.resolving): Environment {
+	return { scope, lambdas: [], outerArguments: new Set(), resolving };
+}
+
+export function scopeAround({ scope, resolving }: Environment): Scope {
+	return { ...scope, resolving };
 }
 
 export function addCommonTables(scope: Scope, { with: elements, isRecursive }: Select): void {
@@ -106,10 +112,4 @@ export function listScopes(scope: Scope): Scope[] {
 
 export function addGap(context: Context, kind: GapKind, name: string): void {
 	context.gaps.set(JSON.stringify([kind, name]), { kind, name });
-}
-
-export function addInfluences(context: Context, sources: readonly ColumnSource[], kind: InfluenceKind): void {
-	sources.forEach(({ table, column }) => {
-		context.influences.set(JSON.stringify([table, column, kind]), { table, column, kind });
-	});
 }

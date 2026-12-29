@@ -6,8 +6,13 @@
  *   rank() OVER (ORDER BY price)        price, aggregate
  *   dictGet('shop.countries', 'name', country_id)    country_id, and the column `name` of the dictionary
  *   (SELECT max(price) FROM shop.goods)              price of shop.goods
+ *   id IN goods                         id, and all columns of `goods`: a table, or a name from FROM or WITH
  *   arrayMap(x -> x + rate, prices)     rate and prices, but not x
  *   count(*), EXISTS (SELECT * ...)     nothing: only the number of rows matters
+ *
+ * timeAttribute() and windowStart() of a STREAM come from the column of its WATERMARK. We do not follow them: a gap.
+ *
+ * arrayJoin(tags) repeats the row for every tag, so `tags` is also an influence. unnest is another name for it.
  *
  * The result does not depend on the place of an expression in its SELECT, so it is kept in the scope. Inside a lambda
  * it does, because a name may be an argument there.
@@ -16,19 +21,23 @@ import { textOf, type Expression, type FunctionCall, type Name, type WindowDefin
 import { findTableArgumentRule, readTableArgument, type TableArgument } from '@/app/schema/tableArguments';
 import { isAggregateFunction } from './aggregates';
 import { findCommonTable } from './commonTables';
-import { addGap, listScopes, type Context, type Environment, type Scope } from './context';
-import { readParts, resolveIdentifier } from './identifiers';
+import { addGap, scopeAround, type Context, type Environment, type Relation, type Scope } from './context';
+import { explainNames } from './explanations';
+import { findName, readParts, resolveIdentifier } from './identifiers';
+import { addInfluences } from './influences';
 import { expandMatcher } from './items';
+import { enterLambda, findNamedLambda, isLambda, type LambdaCall } from './lambdas';
 import { resolveQuery } from './queries';
 import { mergeSources, strengthen } from './sources';
-import type { CatalogColumn, ColumnSource } from './types';
+import type { CatalogColumn, ColumnSource, OutputColumn } from './types';
 
+const streamTimeFunctions: ReadonlySet<string> = new Set(['timeAttribute', 'rowTime', 'windowStart', 'windowEnd']);
 const setFunctionRegex = /^(?:global)?(?:not)?(?:null)?in(?:ignoreset)?$/i;
 const lookupFunctionRegex = /^(?:dictGet(?!Hierarchy|Children|Descendants)|joinGet)/;
 
 export function evaluate(context: Context, expression: Expression, environment: Environment): ColumnSource[] {
-	const { scope, lambdaArguments, resolving }: Environment = environment;
-	const canKeep: boolean = lambdaArguments.size === 0 && !resolving.has(expression);
+	const { scope, lambdas, outerArguments, resolving }: Environment = environment;
+	const canKeep: boolean = lambdas.length === 0 && outerArguments.size === 0 && !resolving.has(expression);
 	const known: ColumnSource[] | undefined = canKeep ? scope.resolved.get(expression) : undefined;
 
 	if (known) {
@@ -61,7 +70,9 @@ export function collectAliases(expression: Expression, aliases: Map<string, Expr
 		aliases.set(expression.alias.text, expression);
 	}
 
-	listParts(expression).forEach((part) => collectAliases(part, aliases));
+	if (!isLambda(expression)) {
+		listParts(expression).forEach((part) => collectAliases(part, aliases));
+	}
 }
 
 export function hasAggregate(expression: Expression): boolean {
@@ -108,7 +119,7 @@ function evaluateNew(context: Context, expression: Expression, environment: Envi
 			return strengthen(evaluate(context, expression.value, environment), 'derive');
 		case 'subquery':
 			return strengthen(
-				resolveQuery(context, expression.query, environment.scope).flatMap(({ sources }) => sources),
+				resolveQuery(context, expression.query, scopeAround(environment)).flatMap(({ sources }) => sources),
 				'derive',
 			);
 		case 'columns':
@@ -129,32 +140,31 @@ function evaluateCall(context: Context, call: FunctionCall, environment: Environ
 	const isCount: boolean = call.name.toLowerCase() === 'count';
 	const args: Expression[] = (call.arguments ?? []).filter(({ kind }) => !isCount || kind !== 'columns');
 
-	if (call.name === 'lambda' && args.length === 2) {
-		return evaluate(context, args[1], {
-			...environment,
-			lambdaArguments: new Set([...environment.lambdaArguments, ...listLambdaArguments(args[0])]),
-		});
+	if (isLambda(call)) {
+		return evaluate(context, call.arguments[1], enterLambda(call, environment));
 	}
 
 	if (call.name.toLowerCase() === 'exists' && args[0]?.kind === 'subquery') {
-		resolveQuery(context, args[0].query, environment.scope);
+		resolveQuery(context, args[0].query, scopeAround(environment));
 
 		return [];
 	}
 
-	const { scope }: Environment = environment;
-	const namedLambda: Expression | undefined = listScopes(scope).flatMap(
-		({ aliases }) => aliases.get(call.name) ?? [],
-	)[0];
+	const { scope, resolving }: Environment = environment;
+	const namedLambda: LambdaCall | null = findNamedLambda(call.name, environment);
 
-	if (namedLambda?.kind === 'function' && namedLambda.name === 'lambda') {
+	if (namedLambda && !resolving.has(namedLambda)) {
 		return strengthen(
 			evaluateAll(context, [...args, namedLambda], environment),
 			hasAggregate(namedLambda) ? 'aggregate' : 'derive',
 		);
 	}
 
-	const set: string | null = findSetTable(context, call, scope);
+	if (isStreamTime(call)) {
+		addGap(context, 'unsupported', textOf(context.sql, call));
+	}
+
+	const set: ColumnSource[] | null = findSetSources(context, call, environment);
 	const sources: ColumnSource[] = [
 		...evaluateAll(
 			context,
@@ -167,21 +177,26 @@ function evaluateCall(context: Context, call: FunctionCall, environment: Environ
 			environment,
 		),
 		...evaluateLookup(context, call),
-		...(set ? listTableSources(set, context.catalog(set) ?? []) : []),
+		...(set ?? []),
 	];
+
+	if (isArrayJoin(call)) {
+		addInfluences(context, sources, 'multiply', {
+			clause: null,
+			range: { start: call.start, end: call.end },
+			...explainNames(call, environment),
+		});
+	}
 
 	return strengthen(sources, call.window || isAggregateFunction(call.name) ? 'aggregate' : 'derive');
 }
 
-function listLambdaArguments(argument: Expression): string[] {
-	switch (argument.kind) {
-		case 'identifier':
-			return [argument.parts[0].text];
-		case 'function':
-			return (argument.arguments ?? []).flatMap(listLambdaArguments);
-		default:
-			return [];
-	}
+function isStreamTime({ name, arguments: args }: FunctionCall): boolean {
+	return streamTimeFunctions.has(name) && args?.length === 0;
+}
+
+function isArrayJoin({ name }: FunctionCall): boolean {
+	return name === 'arrayJoin' || name.toLowerCase() === 'unnest';
 }
 
 function listWindowExpressions(window: WindowDefinition | Name | null, scope: Scope): Expression[] {
@@ -198,19 +213,48 @@ function listWindowExpressions(window: WindowDefinition | Name | null, scope: Sc
 	return [...(parent && parent !== window ? listWindowExpressions(parent, scope) : []), ...window.expressions];
 }
 
-function findSetTable(context: Context, { name, arguments: args }: FunctionCall, scope: Scope): string | null {
+function findSetSources(
+	context: Context,
+	{ name, arguments: args }: FunctionCall,
+	environment: Environment,
+): ColumnSource[] | null {
 	const set: Expression | undefined = args?.[1];
 
-	if (!setFunctionRegex.test(name) || set?.kind !== 'identifier' || set.parts.length > 2) {
+	if (
+		!setFunctionRegex.test(name) ||
+		set?.kind !== 'identifier' ||
+		set.parts.length > 2 ||
+		findName(set, environment) !== null
+	) {
 		return null;
 	}
 
+	const { scope }: Environment = environment;
 	const parts: string[] = readParts(set);
-	const isAlias: boolean = scope.relations.some(({ relation: { names } }) => names.includes(parts[0]));
-	const isCommonTable: boolean = parts.length === 1 && findCommonTable(context, parts[0], scope) !== null;
-	const table: string = parts.length === 2 ? parts.join('.') : `${context.databases.table}.${parts[0]}`;
+	const isWord: boolean = parts.length === 1;
+	const relation: Relation | undefined = isWord
+		? scope.relations.find((joined) => joined.relation.names.includes(parts[0]))?.relation
+		: undefined;
 
-	return !isAlias && !isCommonTable && context.catalog(table) ? table : null;
+	if (relation?.hasUnknownColumns) {
+		return null;
+	}
+
+	const columns: readonly OutputColumn[] | null =
+		relation?.columns.filter(({ isInAsterisk }) => isInAsterisk) ??
+		(isWord ? findCommonTable(context, parts[0], scope) : null);
+
+	if (columns) {
+		return strengthen(
+			columns.flatMap(({ sources }) => sources),
+			'derive',
+		);
+	}
+
+	const table: string = isWord ? `${context.databases.table}.${parts[0]}` : parts.join('.');
+	const known: readonly CatalogColumn[] | null = context.catalog(table);
+
+	return known && listTableSources(table, known);
 }
 
 function listTableSources(table: string, columns: readonly CatalogColumn[]): ColumnSource[] {

@@ -332,7 +332,9 @@ function parseClause(cursor: Cursor, select: Select): boolean {
 	}
 
 	if (cursor.takeKeyword('LIMIT')) {
-		return add('LIMIT', parseLimit(cursor, isBoundary));
+		select.clauses.push(...parseLimit(cursor, start, isBoundary));
+
+		return true;
 	}
 
 	if (cursor.takeKeyword('OFFSET')) {
@@ -454,30 +456,38 @@ function parseInterpolate(cursor: Cursor): Expression[] {
 	return expressions;
 }
 
-function parseLimit(cursor: Cursor, isBoundary: () => boolean): Expression[] {
-	const expressions: Expression[] = parseLimitRange(cursor);
-	const parseOne = (): Expression => parseItemOrSkip(cursor, () => parseExpression(cursor, 'explicit'), isBoundary);
+function parseLimit(cursor: Cursor, start: number, isBoundary: () => boolean): Clause[] {
+	const range: Clause[] = parseLimitRange(cursor);
+	const isCountEnd = (): boolean => cursor.isSymbol(',') || cursor.isAnyKeyword(limitFollowers) || isBoundary();
+	const parseOne = (): Expression => parseItemOrSkip(cursor, () => parseExpression(cursor, 'explicit'), isCountEnd);
 
-	if (expressions.length > 0) {
-		return expressions;
+	if (range.length > 0) {
+		return range;
 	}
 
-	expressions.push(parseOne());
+	const counts: Expression[] = [parseOne()];
 
 	if (cursor.takeSymbol(',') || cursor.takeKeyword('OFFSET')) {
-		expressions.push(parseOne());
+		counts.push(parseOne());
 	}
 
 	cursor.takeKeyword('WITH TIES');
 
-	if (cursor.takeKeyword('BY') && !cursor.takeKeyword('ALL')) {
-		expressions.push(...parseExpressionList(cursor, 'explicit', isBoundary));
+	const clauses: Clause[] = [{ keyword: 'LIMIT', expressions: counts, ...cursor.rangeFrom(start) }];
+	const byStart: number = cursor.position;
+
+	if (cursor.takeKeyword('BY')) {
+		const expressions: Expression[] = cursor.takeKeyword('ALL')
+			? []
+			: parseExpressionList(cursor, 'explicit', isBoundary);
+
+		clauses.push({ keyword: 'LIMIT BY', expressions, ...cursor.rangeFrom(byStart) });
 	}
 
-	return [...expressions, ...parseLimitRange(cursor)];
+	return [...clauses, ...parseLimitRange(cursor)];
 }
 
-function parseLimitRange(cursor: Cursor): Expression[] {
+function parseLimitRange(cursor: Cursor): Clause[] {
 	const isCount: boolean = cursor.isAnyKeyword(limitFollowers, 1);
 
 	if (isCount || !cursor.isAnyKeyword(['AFTER', 'UNTIL'])) {
@@ -486,18 +496,25 @@ function parseLimitRange(cursor: Cursor): Expression[] {
 
 	return (
 		cursor.attempt(() => {
-			const expressions: Expression[] = [];
+			const clauses: Clause[] = [];
+			const afterStart: number = cursor.position;
 
 			if (cursor.takeKeyword('AFTER')) {
-				expressions.push(parseExpression(cursor, 'explicit'));
+				const expressions: Expression[] = [parseExpression(cursor, 'explicit')];
+
 				cursor.takeKeyword('ALL');
+				clauses.push({ keyword: 'LIMIT AFTER', expressions, ...cursor.rangeFrom(afterStart) });
 			}
+
+			const untilStart: number = cursor.position;
 
 			if (cursor.takeKeyword('UNTIL')) {
-				expressions.push(parseExpression(cursor, 'explicit'));
+				const expressions: Expression[] = [parseExpression(cursor, 'explicit')];
+
+				clauses.push({ keyword: 'LIMIT UNTIL', expressions, ...cursor.rangeFrom(untilStart) });
 			}
 
-			return expressions;
+			return clauses;
 		}) ?? []
 	);
 }
@@ -611,7 +628,8 @@ function parseSourceOrSkip(
 			join,
 			joinModifiers: modifiers,
 			isUsing,
-			conditions: [...streamExpressions, ...conditions],
+			conditions,
+			streamExpressions,
 			...cursor.rangeFrom(start),
 		};
 	};
@@ -636,6 +654,7 @@ function parseSourceOrSkip(
 			alias: null,
 			columnNames: [],
 			conditions: [],
+			streamExpressions: [],
 			start: source.start,
 			end: source.end,
 		};

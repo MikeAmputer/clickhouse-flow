@@ -49,6 +49,7 @@ const databaseConfig: DatabaseConfig = {
 const stylingConfig: StylingConfig = {
 	joinEdgeStyle: 'NONE',
 	distributedEdgeStyle: 'NONE',
+	influenceEdgeStyle: 'NONE',
 	engineArgumentsStyle: 'SHORTEN_LONG',
 	materializedViewStyle: 'AS_SELECT',
 };
@@ -1880,6 +1881,8 @@ describe('display settings', () => {
 		{ distributedEdgeStyle: 'COMMON' },
 		{ distributedEdgeStyle: 'DASHED' },
 		{ distributedEdgeStyle: 'DOTTED' },
+		{ influenceEdgeStyle: 'NONE' },
+		{ influenceEdgeStyle: 'DASHED' },
 		{ materializedViewStyle: 'ROWS' },
 		{ materializedViewStyle: 'AS_SELECT' },
 		{ materializedViewStyle: 'CREATE_COMMAND' },

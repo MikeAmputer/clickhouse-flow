@@ -2,8 +2,12 @@
  * Column lineage of the whole schema, in the direction of the data. SchemaModel must be built with all of its edges.
  *
  *   edges        a value of the source column gets into the target column
- *   influences   the source column filters, joins, groups or sorts the rows of the target table
+ *   influences   the source column filters, joins, multiplies, groups or sorts the rows of the target table.
+ *                `conditions` say how: WHERE status = 'paid'
  *   gaps         what could not be followed, by table. See columnLineage/types.ts
+ *
+ * `expressions` of an edge compute the target column. A UNION has one for each of its SELECTs, but the same one only
+ * once.
  *
  * `via` says how the value gets there:
  *
@@ -21,12 +25,17 @@ import {
 	resolveQueryColumns,
 	type Catalog,
 	type CatalogColumn,
+	type ColumnExpression,
 	type ColumnRef,
 	type ColumnSource,
+	type Condition,
+	type ExplainedName,
 	type ExpressionLineage,
+	type InfluenceClause,
 	type InfluenceKind,
 	type LineageGap,
 	type NameDatabases,
+	type NameUse,
 	type OutputColumn,
 	type QueryLineage,
 	type Transform,
@@ -38,18 +47,43 @@ import type { SchemaModel, TableEdge, TableEntry } from './SchemaModel';
 
 export type ColumnEdgeVia = 'query' | 'write' | 'default' | 'computed';
 
+export type Explanation = {
+	name: string;
+	text: string;
+};
+
+export type ExplainedPart = {
+	start: number;
+	end: number;
+	explanations: Explanation[];
+};
+
+export type ExplainedText = {
+	text: string;
+	nameUses: ExplainedPart[];
+};
+
 export type ColumnEdge = {
 	source: ColumnRef;
 	target: ColumnRef;
 	transform: Transform;
 	via: ColumnEdgeVia;
+	expressions: ExplainedText[];
+	explanations: Explanation[];
+};
+
+export type InfluenceCondition = {
+	clause: InfluenceClause | null;
 	expression: string | null;
+	explanations: Explanation[];
+	nameUses: ExplainedPart[];
 };
 
 export type TableInfluence = {
 	source: ColumnRef;
 	target: string;
 	kind: InfluenceKind;
+	conditions: InfluenceCondition[];
 };
 
 export type TableGap = LineageGap & {
@@ -162,7 +196,8 @@ function resolveQuery(
 							{
 								sources: output.sources,
 								target: { table: fullName, column: name },
-								expression: output.expression && textOf(sql, output.expression),
+								expressions: listUnique(output.expressions.map((expression) => toExplainedText(sql, expression))),
+								explanations: listExplanations(sql, output.explanations),
 							},
 						]
 					: [],
@@ -177,7 +212,48 @@ function resolveQuery(
 		),
 		influences: influences
 			.filter(({ table }) => entries.has(table))
-			.map(({ table, column, kind }) => ({ source: { table, column }, target: fullName, kind })),
+			.map(({ table, column, kind, conditions }) => ({
+				source: { table, column },
+				target: fullName,
+				kind,
+				conditions: conditions.map((condition) => toInfluenceCondition(sql, condition)),
+			})),
+	};
+}
+
+function toInfluenceCondition(sql: string, { clause, range, explanations, nameUses }: Condition): InfluenceCondition {
+	return {
+		clause,
+		expression: range && textOf(sql, range),
+		explanations: listExplanations(sql, explanations),
+		nameUses: nameUses.map((use) => toExplainedPart(sql, use, range?.start ?? 0)),
+	};
+}
+
+function toExplainedText(sql: string, { expression, nameUses }: ColumnExpression): ExplainedText {
+	return {
+		text: textOf(sql, expression),
+		nameUses: nameUses.map((use) => toExplainedPart(sql, use, expression.start)),
+	};
+}
+
+function listExplanations(sql: string, explanations: readonly ExplainedName[]): Explanation[] {
+	return listUnique(explanations.map((explained) => toExplanation(sql, explained)));
+}
+
+function listUnique<Item>(items: readonly Item[]): Item[] {
+	return [...new Map(items.map((item) => [JSON.stringify(item), item])).values()];
+}
+
+function toExplanation(sql: string, { name, range, isArrayJoin }: ExplainedName): Explanation {
+	return { name, text: `${isArrayJoin ? 'ARRAY JOIN ' : ''}${textOf(sql, range)}` };
+}
+
+function toExplainedPart(sql: string, { range, explanations }: NameUse, offset: number): ExplainedPart {
+	return {
+		start: range.start - offset,
+		end: range.end - offset,
+		explanations: listExplanations(sql, explanations),
 	};
 }
 
@@ -206,7 +282,14 @@ function resolveDefaults({ fullName, table, columns }: TableEntry, { entries, ca
 
 		return [
 			composeEdges(
-				[{ sources, target: { table: fullName, column: name }, expression: defaultExpression }],
+				[
+					{
+						sources,
+						target: { table: fullName, column: name },
+						expressions: [{ text: defaultExpression, nameUses: [] }],
+						explanations: [],
+					},
+				],
 				defaultKind === 'DEFAULT' ? 'default' : 'computed',
 				gaps,
 				fullName,
@@ -223,7 +306,7 @@ function resolveDefaults({ fullName, table, columns }: TableEntry, { entries, ca
 }
 
 function composeEdges(
-	columns: { sources: ColumnSource[]; target: ColumnRef; expression: string | null }[],
+	columns: (Pick<ColumnEdge, 'target' | 'expressions' | 'explanations'> & { sources: ColumnSource[] })[],
 	via: ColumnEdgeVia,
 	gaps: LineageGap[],
 	fullName: string,
@@ -239,10 +322,10 @@ function composeEdges(
 	);
 
 	return {
-		edges: columns.flatMap(({ sources, target, expression }) =>
+		edges: columns.flatMap(({ sources, ...edge }) =>
 			sources
 				.filter(({ table }) => entries.has(table))
-				.map(({ table, column, transform }) => ({ source: { table, column }, target, transform, via, expression })),
+				.map(({ table, column, transform }) => ({ source: { table, column }, transform, via, ...edge })),
 		),
 		influences: [],
 		gaps: [...gaps, ...[...outside].map((name): LineageGap => ({ kind: 'external-source', name }))].map((gap) => ({
@@ -314,7 +397,8 @@ function composeSameNames(
 			target: { table: target, column: name },
 			transform: 'copy',
 			via: 'write',
-			expression: null,
+			expressions: [],
+			explanations: [],
 		}));
 }
 

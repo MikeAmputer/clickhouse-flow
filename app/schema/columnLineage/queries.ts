@@ -5,9 +5,11 @@
  * only filter its rows. WITH of the first SELECT is visible in the others.
  *
  *   filter   WHERE, PREWHERE, HAVING, QUALIFY, LIMIT 1 BY name, DISTINCT ON
- *   join     ON, USING, ARRAY JOIN
+ *   join     ON, USING
  *   group    GROUP BY
  *   sort     ORDER BY
+ *
+ * ARRAY JOIN and arrayJoin() multiply the rows. See relations.ts and expressions.ts.
  *
  * A number in GROUP BY and ORDER BY is the position of an output column. ALL in GROUP BY means everything outside of
  * aggregate functions, in ORDER BY it means all items.
@@ -19,33 +21,43 @@ import {
 	type Expression,
 	type Query,
 	type Select,
+	type SetOperator,
 	type TableElement,
 } from '@/app/schema/parser';
 import {
 	addCommonTables,
 	addGap,
-	addInfluences,
 	createEnvironment,
 	createScope,
 	type Context,
 	type Environment,
 	type Scope,
 } from './context';
-import { collectAliases, evaluate, listGroupKeys } from './expressions';
+import { mergeExplanations } from './explanations';
+import { collectAliases, listGroupKeys } from './expressions';
+import { addCondition, addInfluences } from './influences';
 import { projectItems } from './items';
 import { addRelations, expandAsterisk } from './relations';
 import { mergeSources } from './sources';
-import type { ColumnSource, InfluenceKind, OutputColumn } from './types';
+import type { ColumnExpression, InfluenceClause, InfluenceKind, OutputColumn } from './types';
 
-const influenceKinds: Partial<Record<ClauseKeyword, InfluenceKind>> = {
-	PREWHERE: 'filter',
-	WHERE: 'filter',
-	HAVING: 'filter',
-	QUALIFY: 'filter',
-	LIMIT: 'filter',
-	'DISTINCT ON': 'filter',
-	'GROUP BY': 'group',
-	'ORDER BY': 'sort',
+type ClauseInfluence = {
+	kind: InfluenceKind;
+	clause: InfluenceClause;
+};
+
+const clauseInfluences: Partial<Record<ClauseKeyword, ClauseInfluence>> = {
+	PREWHERE: { kind: 'filter', clause: 'PREWHERE' },
+	WHERE: { kind: 'filter', clause: 'WHERE' },
+	HAVING: { kind: 'filter', clause: 'HAVING' },
+	QUALIFY: { kind: 'filter', clause: 'QUALIFY' },
+	LIMIT: { kind: 'filter', clause: 'LIMIT' },
+	'LIMIT BY': { kind: 'filter', clause: 'LIMIT BY' },
+	'LIMIT AFTER': { kind: 'filter', clause: 'LIMIT AFTER' },
+	'LIMIT UNTIL': { kind: 'filter', clause: 'LIMIT UNTIL' },
+	'DISTINCT ON': { kind: 'filter', clause: 'DISTINCT ON' },
+	'GROUP BY': { kind: 'group', clause: 'GROUP BY' },
+	'ORDER BY': { kind: 'sort', clause: 'ORDER BY' },
 };
 
 export function resolveQuery(context: Context, query: Query, parent: Scope | null): OutputColumn[] {
@@ -68,20 +80,29 @@ export function resolveQuery(context: Context, query: Query, parent: Scope | nul
 	return others.reduce(
 		(columns, select, index) => {
 			const right: OutputColumn[] = resolveSelectOrQuery(context, select, shared);
+			const operator: SetOperator = query.operators[index];
 
-			if (query.operators[index] === 'UNION') {
-				return columns.map((column, position) => ({
-					...column,
-					sources: mergeSources([...column.sources, ...(right[position]?.sources ?? [])]),
-				}));
+			if (operator === 'UNION') {
+				return columns.map((column, position) => (right[position] ? uniteColumns(column, right[position]) : column));
 			}
 
-			right.forEach(({ sources }) => addInfluences(context, sources, 'filter'));
+			right.forEach(({ sources }) =>
+				addInfluences(context, sources, 'filter', { clause: operator, range: select, explanations: [], nameUses: [] }),
+			);
 
 			return columns;
 		},
 		resolveSelectOrQuery(context, first, parent),
 	);
+}
+
+function uniteColumns(left: OutputColumn, right: OutputColumn): OutputColumn {
+	return {
+		...left,
+		sources: mergeSources([...left.sources, ...right.sources]),
+		expressions: [...left.expressions, ...right.expressions],
+		explanations: mergeExplanations([...left.explanations, ...right.explanations]),
+	};
 }
 
 export function resolveSelectOrQuery(context: Context, select: Select | Query, parent: Scope | null): OutputColumn[] {
@@ -107,36 +128,45 @@ function resolveSelect(context: Context, select: Select, parent: Scope | null): 
 	const columns: OutputColumn[] = items.length > 0 ? projectItems(context, items, environment) : expandAsterisk(scope);
 
 	select.clauses.forEach((clause) => {
-		const kind: InfluenceKind | undefined = influenceKinds[clause.keyword];
+		const influence: ClauseInfluence | undefined = clauseInfluences[clause.keyword];
 
-		if (kind) {
-			addInfluences(context, evaluateClause(context, clause, items, columns, environment), kind);
+		if (influence) {
+			addClause(context, clause, influence, items, columns, environment);
 		}
 	});
 
 	return columns;
 }
 
-function evaluateClause(
+function addClause(
 	context: Context,
 	{ keyword, expressions }: Clause,
+	{ kind, clause }: ClauseInfluence,
 	items: readonly Expression[],
 	columns: readonly OutputColumn[],
 	environment: Environment,
-): ColumnSource[] {
+): void {
 	const isOrder: boolean = keyword === 'ORDER BY';
 	const canUsePosition: boolean = isOrder || keyword === 'GROUP BY';
 	const isAll: boolean = isOrder ? isWordAll(expressions, environment.scope) : expressions.length === 0;
+	const used: readonly Expression[] =
+		canUsePosition && isAll ? (isOrder ? items : items.flatMap(listGroupKeys)) : expressions;
 
-	if (canUsePosition && isAll) {
-		return (isOrder ? items : items.flatMap(listGroupKeys)).flatMap((item) => evaluate(context, item, environment));
-	}
+	used.forEach((expression) => {
+		if (!canUsePosition || isAll || expression.kind !== 'literal') {
+			return addCondition(context, expression, kind, clause, environment);
+		}
 
-	return expressions.flatMap((expression) =>
-		canUsePosition && expression.kind === 'literal'
-			? (columns[Number(expression.text) - 1]?.sources ?? [])
-			: evaluate(context, expression, environment),
-	);
+		const column: OutputColumn | undefined = columns[Number(expression.text) - 1];
+
+		if (column) {
+			const [shown = { expression, nameUses: [] }, ...others]: ColumnExpression[] = column.expressions;
+			const { expression: range, nameUses }: ColumnExpression =
+				others.length > 0 ? { expression, nameUses: [] } : shown;
+
+			addInfluences(context, column.sources, kind, { clause, range, explanations: column.explanations, nameUses });
+		}
+	});
 }
 
 function isWordAll([first, ...others]: readonly Expression[], { aliases }: Scope): boolean {

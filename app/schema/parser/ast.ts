@@ -155,6 +155,7 @@ export type TableElement =
 			joinModifiers: string[];
 			isUsing: boolean;
 			conditions: Expression[];
+			streamExpressions: Expression[];
 	  })
 	| (SourceRange & { kind: 'array-join'; expressions: Expression[] });
 
@@ -177,6 +178,9 @@ export type ClauseKeyword =
 	| 'ORDER BY'
 	| 'INTERPOLATE'
 	| 'LIMIT'
+	| 'LIMIT BY'
+	| 'LIMIT AFTER'
+	| 'LIMIT UNTIL'
 	| 'OFFSET'
 	| 'FETCH'
 	| 'SETTINGS';

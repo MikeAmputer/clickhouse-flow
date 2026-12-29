@@ -2,9 +2,15 @@
  * Finds the column that a name means. ClickHouse looks for it in this order (tryResolveIdentifier in
  * src/Analyzer/Resolve/QueryAnalyzer.cpp), first in the SELECT itself and then in the ones around it:
  *
- *   1. an argument of a lambda, which is not a column
+ *   1. an argument of a lambda, which is not a column, or an alias inside of that lambda. See lambdas.ts
  *   2. an alias of the same SELECT
  *   3. a column of what the SELECT reads
+ *
+ * An alias of a SELECT around it is resolved in the SELECT that uses it. Here `amount` is a column of refunds:
+ *
+ *   WITH amount > 5 AS big SELECT id FROM orders WHERE id IN (SELECT id FROM refunds WHERE big)
+ *
+ * An alias of ARRAY JOIN is a column of its own SELECT, so it is resolved there.
  *
  * In one table, a name with dots is tried as the whole name of a column, then without the table in front of it, and
  * then as a part of a column: payload.user of a JSON column `payload`, or `items` of the Nested columns `items.sku`.
@@ -33,8 +39,24 @@ import {
 	type Scope,
 } from './context';
 import { evaluate } from './expressions';
+import { leaveLambdas } from './lambdas';
 import { mergeSources, strengthen } from './sources';
 import type { ColumnSource } from './types';
+
+export type UsedColumn = {
+	name: string;
+	column: RelationColumn;
+};
+
+export type FoundColumns = {
+	sources: ColumnSource[];
+	columns: UsedColumn[];
+};
+
+export type FoundName =
+	| { kind: 'lambda-argument' }
+	| { kind: 'alias'; name: string; expression: Expression; isPart: boolean; environment: Environment }
+	| ({ kind: 'columns' } & FoundColumns);
 
 export function readParts({ parts }: Identifier): string[] {
 	return parts.map(({ text }) => text);
@@ -45,26 +67,27 @@ export function squeeze(text: string): string {
 }
 
 export function resolveIdentifier(context: Context, identifier: Identifier, environment: Environment): ColumnSource[] {
-	const parts: string[] = readParts(identifier);
+	const name: FoundName | null = findName(identifier, environment);
 
-	if (environment.lambdaArguments.has(parts[0])) {
-		return [];
-	}
+	switch (name?.kind) {
+		case 'lambda-argument':
+			return [];
+		case 'alias': {
+			const sources: ColumnSource[] = evaluate(context, name.expression, name.environment);
 
-	const scopes: Scope[] = listScopes(environment.scope);
-
-	for (const scope of scopes) {
-		const inner: Environment =
-			scope === environment.scope ? environment : createEnvironment(scope, environment.resolving);
-		const found: ColumnSource[] | null =
-			resolveAlias(context, identifier, parts, inner) ?? findInRelations(scope, parts);
-
-		if (found) {
-			return found;
+			return name.isPart ? strengthen(sources, 'derive') : sources;
 		}
+		case 'columns':
+			return name.sources;
 	}
 
-	for (const scope of scopes) {
+	const parts: string[] = readParts(identifier);
+	const scopes: Scope[] = listScopes(environment.scope);
+	const owner: Scope | undefined = scopes.find(({ relations }) =>
+		relations.some(({ relation }) => countOwnQualifiers(relation, parts) > 0),
+	);
+
+	for (const scope of owner ? [owner] : scopes) {
 		const found: ColumnSource | null = guessTable(scope, parts);
 
 		if (found) {
@@ -72,9 +95,38 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 		}
 	}
 
-	addGap(context, 'unresolved-name', parts.join('.'));
+	if (!environment.outerArguments.has(parts[0])) {
+		addGap(context, 'unresolved-name', parts.join('.'));
+	}
 
 	return [];
+}
+
+export function findName(identifier: Identifier, environment: Environment): FoundName | null {
+	const parts: string[] = readParts(identifier);
+
+	for (const [index, lambda] of environment.lambdas.entries()) {
+		const alias: FoundName | null = lambda.arguments.has(parts[0])
+			? { kind: 'lambda-argument' }
+			: findAlias(identifier, parts, lambda.aliases, environment.scope, leaveLambdas(environment, index));
+
+		if (alias) {
+			return alias;
+		}
+	}
+
+	const outsideLambdas: Environment = leaveLambdas(environment, environment.lambdas.length);
+
+	for (const scope of listScopes(environment.scope)) {
+		const alias: FoundName | null = findAlias(identifier, parts, scope.aliases, scope, outsideLambdas);
+		const found: FoundColumns | null = alias ? null : findInRelations(scope, parts);
+
+		if (alias || found) {
+			return alias ?? (found && { kind: 'columns', ...found });
+		}
+	}
+
+	return null;
 }
 
 export function nameColumn(scope: Scope, parts: readonly string[]): string {
@@ -99,13 +151,13 @@ export function shortenName(
 	return (names.find((name) => !isAmbiguous(scope, owner, name)) ?? parts).join('.');
 }
 
-export function findInRelation(relation: Relation, parts: readonly string[]): ColumnSource[] | null {
+export function findInRelation(relation: Relation, parts: readonly string[]): FoundColumns | null {
 	const qualifiers: number = countOwnQualifiers(relation, parts);
+	const isWhole: boolean = findExact(relation.columns, parts) !== undefined;
 
 	return (
-		findExact(relation.columns, parts)?.sources ??
-		(qualifiers > 0 ? findColumn(relation.columns, parts.slice(qualifiers)) : null) ??
-		findColumn(relation.columns, parts)
+		(qualifiers > 0 && !isWhole ? findColumn(relation.columns, parts, qualifiers) : null) ??
+		findColumn(relation.columns, parts, 0)
 	);
 }
 
@@ -137,48 +189,57 @@ function countOwnQualifiers({ names, table }: Relation, parts: readonly string[]
 	return parts.length > 2 && table === `${first}.${second}` ? 2 : 0;
 }
 
-function resolveAlias(
-	context: Context,
+function findAlias(
 	identifier: Identifier,
 	parts: readonly string[],
-	environment: Environment,
-): ColumnSource[] | null {
-	const { scope, resolving }: Environment = environment;
+	aliases: ReadonlyMap<string, Expression>,
+	owner: Scope,
+	user: Environment,
+): FoundName | null {
+	const { scope, resolving }: Environment = user;
+	const environmentOf = (expression: Expression): Environment =>
+		owner !== scope && owner.arrayJoined.has(expression) ? createEnvironment(owner, resolving) : user;
 	const isVisible = (expression: Expression | undefined): expression is Expression =>
 		expression !== undefined && expression !== identifier && !resolving.has(expression);
-	const whole: Expression | undefined = scope.aliases.get(parts.join('.'));
+	const name: string = parts.join('.');
+	const whole: Expression | undefined = aliases.get(name);
 
 	if (isVisible(whole)) {
-		return evaluate(context, whole, environment);
+		return { kind: 'alias', name, expression: whole, isPart: false, environment: environmentOf(whole) };
 	}
 
-	const start: Expression | undefined = scope.aliases.get(parts[0]);
-	const isTable: boolean = scope.relations.some(({ relation: { names } }) => names.includes(parts[0]));
+	const start: Expression | undefined = aliases.get(parts[0]);
+	const isTable: boolean = owner.relations.some(({ relation: { names } }) => names.includes(parts[0]));
 
 	return parts.length > 1 && !isTable && isVisible(start)
-		? strengthen(evaluate(context, start, environment), 'derive')
+		? { kind: 'alias', name: parts[0], expression: start, isPart: true, environment: environmentOf(start) }
 		: null;
 }
 
-function findInRelations({ relations }: Scope, parts: readonly string[]): ColumnSource[] | null {
-	const qualified: ColumnSource[] | undefined = relations
+function findInRelations({ relations }: Scope, parts: readonly string[]): FoundColumns | null {
+	const qualified: FoundColumns | undefined = relations
 		.filter(({ relation }) => countOwnQualifiers(relation, parts) > 0)
 		.flatMap(({ relation }) => {
-			const sources: ColumnSource[] | null = findInRelation(relation, parts);
+			const found: FoundColumns | null = findInRelation(relation, parts);
 
-			return sources ? [sources] : [];
+			return found ? [found] : [];
 		})[0];
 
 	return (
 		qualified ??
-		relations.reduce<ColumnSource[] | null>((found, { relation, side, using }) => {
-			const here: ColumnSource[] | null = findInRelation(relation, parts);
+		relations.reduce<FoundColumns | null>((found, { relation, side, using }) => {
+			const here: FoundColumns | null = findInRelation(relation, parts);
 
 			if (!found || !here || parts.length > 1 || !using.includes(parts[0]) || side === 'left') {
 				return found ?? here;
 			}
 
-			return side === 'right' ? here : strengthen([...found, ...here], 'derive');
+			return side === 'right'
+				? here
+				: {
+						sources: strengthen([...found.sources, ...here.sources], 'derive'),
+						columns: [...found.columns, ...here.columns],
+					};
 		}, null)
 	);
 }
@@ -202,11 +263,20 @@ function findExact(columns: readonly RelationColumn[], parts: readonly string[])
 	return columns.find(({ name }) => name === path) ?? columns.find(({ name }) => squeeze(name) === squeeze(path));
 }
 
-function findColumn(columns: readonly RelationColumn[], parts: readonly string[]): ColumnSource[] | null {
+function findColumn(
+	columns: readonly RelationColumn[],
+	allParts: readonly string[],
+	qualifiers: number,
+): FoundColumns | null {
+	const parts: string[] = allParts.slice(qualifiers);
+	const toUsed = (column: RelationColumn): UsedColumn => ({
+		name: [...allParts.slice(0, qualifiers), column.name].join('.'),
+		column,
+	});
 	const exact: RelationColumn | undefined = findExact(columns, parts);
 
 	if (exact) {
-		return exact.sources;
+		return { sources: exact.sources, columns: [toUsed(exact)] };
 	}
 
 	const owner: RelationColumn | undefined = parts
@@ -214,17 +284,20 @@ function findColumn(columns: readonly RelationColumn[], parts: readonly string[]
 		.flatMap((prefix) => columns.find(({ name }) => name === prefix) ?? [])[0];
 
 	if (owner) {
-		return strengthen(owner.sources, 'derive');
+		return { sources: strengthen(owner.sources, 'derive'), columns: [toUsed(owner)] };
 	}
 
 	const nested: RelationColumn[] = columns.filter(({ name }) => name.startsWith(`${parts.join('.')}.`));
 
 	return nested.length > 0
-		? mergeSources(
-				strengthen(
-					nested.flatMap(({ sources }) => sources),
-					'derive',
+		? {
+				sources: mergeSources(
+					strengthen(
+						nested.flatMap(({ sources }) => sources),
+						'derive',
+					),
 				),
-			)
+				columns: nested.map(toUsed),
+			}
 		: null;
 }

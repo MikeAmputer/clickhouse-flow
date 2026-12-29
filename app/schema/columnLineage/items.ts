@@ -20,11 +20,14 @@ import {
 } from '@/app/schema/parser';
 import { isAggregateFunction } from './aggregates';
 import { addGap, type Context, type Environment, type JoinedRelation, type Relation } from './context';
+import { explainColumn, explainNames, type ExplainedNames } from './explanations';
 import { evaluate } from './expressions';
 import { nameColumn, readParts, squeeze } from './identifiers';
 import { expandAsterisk, expandRelation, type MatchedColumn } from './relations';
 import { mergeSources, strengthen } from './sources';
 import type { ColumnSource, OutputColumn } from './types';
+
+type ColumnText = Pick<OutputColumn, 'expressions' | 'explanations'>;
 
 export function projectItems(context: Context, items: readonly Expression[], environment: Environment): OutputColumn[] {
 	return items.flatMap((item) => projectItem(context, item, environment));
@@ -41,7 +44,8 @@ export function expandMatcher(context: Context, matcher: ColumnsMatcher, environ
 				name: squeeze(textOf(context.sql, matcher)),
 				isNameExact: false,
 				sources: matcher.source ? strengthen(evaluate(context, matcher.source, environment), 'derive') : [],
-				expression: matcher,
+				expressions: [{ expression: matcher, nameUses: [] }],
+				explanations: [],
 			},
 		];
 	}
@@ -51,7 +55,13 @@ export function expandMatcher(context: Context, matcher: ColumnsMatcher, environ
 			(columns, transformer) => transformColumns(context, columns, transformer, environment),
 			chooseColumns(context, matcher, relations, environment),
 		)
-		.map(({ name, isNameExact, sources, expression }) => ({ name, isNameExact, sources, expression }));
+		.map(({ name, isNameExact, sources, expressions, explanations }) => ({
+			name,
+			isNameExact,
+			sources,
+			expressions,
+			explanations,
+		}));
 }
 
 function projectItem(context: Context, item: Expression, environment: Environment): OutputColumn[] {
@@ -64,13 +74,14 @@ function projectItem(context: Context, item: Expression, environment: Environmen
 	}
 
 	const sources: ColumnSource[] = evaluate(context, item, environment);
+	const text: ColumnText = describeItem(item, environment);
 
 	if (item.alias) {
-		return [{ name: item.alias.text, isNameExact: true, sources, expression: item }];
+		return [{ name: item.alias.text, isNameExact: true, sources, ...text }];
 	}
 
 	if (item.kind !== 'identifier') {
-		return [{ name: squeeze(textOf(context.sql, item)), isNameExact: false, sources, expression: item }];
+		return [{ name: squeeze(textOf(context.sql, item)), isNameExact: false, sources, ...text }];
 	}
 
 	const parts: string[] = readParts(item);
@@ -80,9 +91,15 @@ function projectItem(context: Context, item: Expression, environment: Environmen
 			name: nameColumn(environment.scope, parts),
 			isNameExact: removeQuotes(textOf(context.sql, item)) === removeQuotes(parts.join('.')),
 			sources,
-			expression: item,
+			...text,
 		},
 	];
+}
+
+function describeItem(expression: Expression, environment: Environment): ColumnText {
+	const { explanations, nameUses }: ExplainedNames = explainNames(expression, environment);
+
+	return { expressions: [{ expression, nameUses }], explanations };
 }
 
 function removeQuotes(text: string): string {
@@ -125,7 +142,11 @@ function chooseColumns(
 	const matched: MatchedColumn[] = source
 		? relations.flatMap((relation) => expandRelation(environment.scope, relation))
 		: expandAsterisk(environment.scope);
-	const all: MatchedColumn[] = matched.map((column) => ({ ...column, expression: null }));
+	const all: MatchedColumn[] = matched.map((column) => ({
+		...column,
+		expressions: [],
+		explanations: explainColumn(column.originalName, column),
+	}));
 
 	return pattern ? all.filter(({ originalName }) => matches(context, pattern.value, originalName)) : all;
 }
@@ -176,7 +197,7 @@ function transformColumns(
 							...column,
 							name: column.originalName,
 							sources: evaluate(context, replacement, inner),
-							expression: replacement,
+							...describeItem(replacement, inner),
 						}
 					: column;
 			});
@@ -201,7 +222,7 @@ function applyFunction(
 	return {
 		...column,
 		name: lambda ? column.name : `${name}(${column.name})`,
-		isNameExact: applied.kind === 'identifier' && !column.expression && column.isNameExact,
+		isNameExact: applied.kind === 'identifier' && column.expressions.length === 0 && column.isNameExact,
 		sources: mergeSources(
 			strengthen(
 				[...column.sources, ...(lambda ? evaluate(context, lambda, environment) : [])],

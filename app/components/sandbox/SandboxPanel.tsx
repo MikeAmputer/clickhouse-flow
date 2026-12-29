@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Alert, Button, CircularProgress, Dialog } from '@mui/material';
+import type { ColumnRef } from '../../schema/columnLineage';
 import { insertSandboxRows, type SandboxFailure } from '../../sandbox/actions';
 import { findSandboxObject, findViewTarget, type SandboxRole, type SandboxSelection } from '../../sandbox/selection';
 import { maxRequestBytes } from '../../sandbox/transfer';
@@ -19,6 +20,7 @@ export type SandboxPanelProps = {
 	sandbox: ActiveSandbox;
 	selection: SandboxSelection;
 	tables: ReadonlyMap<string, TableProps>;
+	pickedColumn: ColumnRef | null;
 	onSelect: (table: string) => void;
 	onReopen: () => void;
 };
@@ -147,7 +149,7 @@ type SandboxTablesProps = SandboxPanelProps & {
 };
 
 const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
-	const { id, sandbox, selection, tables, height, allowsRealData, maxRows, onSelect, onReopen } = props;
+	const { id, sandbox, selection, tables, pickedColumn, height, allowsRealData, maxRows, onSelect, onReopen } = props;
 	const [drafts, setDrafts] = useState<TableDrafts>({ table: sandbox.selected, rows: [] });
 	const [shownMessages, setShownMessages] = useState<ShownMessages | null>(null);
 	const [cutOffTable, setCutOffTable] = useState<string | null>(null);
@@ -370,6 +372,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					role={role}
 					selection={selection}
 					height={height}
+					pickedColumn={pickedColumn?.table === current ? pickedColumn.column : null}
 					drafts={drafts.rows}
 					version={version}
 					isBusy={isBusy}

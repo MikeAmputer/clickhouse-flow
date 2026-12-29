@@ -1,0 +1,357 @@
+import React, { useRef } from 'react';
+import { ButtonBase, IconButton, Paper } from '@mui/material';
+import CloseIcon from '@mui/icons-material/Close';
+import type { TableGap } from '@/app/schema/columnEdges';
+import type { ColumnRef } from '@/app/schema/columnLineage';
+import { keyOfColumn, type ColumnPath, type ColumnTrace, type TraceDirection } from '@/app/schema/columnTrace';
+import { menuHighlightColor } from '@/app/ui/menuColors';
+import { influenceTextColor, markColor, rowColors } from './colors';
+import ExpressionText, { OriginText } from './ExpressionText';
+import PanelSearchField from './PanelSearchField';
+import PanelSection from './PanelSection';
+import TransformMark from './TransformMark';
+import {
+	describeGap,
+	describeInfluence,
+	findOrigin,
+	listExplanations,
+	listSteps,
+	splitCondition,
+	summarizeInfluences,
+	traceDirections,
+	type ColumnOrigin,
+	type ExplainedTable,
+	type InfluenceSummary,
+	type LineEnd,
+	type TraceStep,
+} from './traceView';
+import { usePanelSearch, type PanelSearch } from './usePanelSearch';
+
+export type ColumnLineagePanelProps = {
+	trace: ColumnTrace | null;
+	nameOf: (table: string) => string;
+	isOnCanvas: (table: string) => boolean;
+	onShow: (target: LineEnd) => void;
+	onClose: () => void;
+};
+
+type ColumnButtonProps = Pick<ColumnLineagePanelProps, 'nameOf' | 'isOnCanvas' | 'onShow'> & {
+	column: ColumnRef;
+	target?: LineEnd;
+	depth?: number;
+	openLevels?: readonly number[];
+	children?: React.ReactNode;
+};
+
+type ExpressionProps = {
+	origin: ColumnOrigin | null;
+	hasNext?: boolean;
+};
+
+type PathSectionProps = Omit<ColumnButtonProps, 'column' | 'target' | 'depth' | 'openLevels' | 'children'> & {
+	trace: ColumnTrace;
+	direction: TraceDirection;
+};
+
+type ExplanationSectionProps = Pick<ColumnLineagePanelProps, 'nameOf'> & {
+	trace: ColumnTrace;
+};
+
+type TraceContentProps = Omit<ColumnLineagePanelProps, 'trace'> & {
+	trace: ColumnTrace;
+};
+
+type SectionText = {
+	title: string;
+	hint: string;
+};
+
+const stepPadding = 8;
+const stepIndent = 16;
+const levelLineOffset = 5;
+const branchTop = 12;
+const branchWidth = 9;
+
+const pathTexts: Record<TraceDirection, SectionText> = {
+	upstream: { title: 'Made from', hint: 'Columns whose values end up in the picked column' },
+	downstream: { title: 'Used in', hint: 'Columns that get their value from the picked column' },
+};
+
+const influenceTexts: Record<TraceDirection, SectionText> = {
+	upstream: {
+		title: 'Rows affected by',
+		hint: 'Columns that filter, join, multiply, group or sort the rows that the value comes from',
+	},
+	downstream: {
+		title: 'Affects rows of',
+		hint: 'Tables whose rows are filtered, joined, multiplied, grouped or sorted by the picked column or by a column made from it',
+	},
+};
+
+const emptyTexts: Record<TraceDirection, string> = {
+	upstream: 'No sources in the loaded definitions',
+	downstream: 'No uses in the loaded definitions',
+};
+
+const plainRowStyle: React.CSSProperties = { padding: `2px 12px 2px ${stepPadding}px`, overflowWrap: 'anywhere' };
+
+const codeStyle: React.CSSProperties = {
+	marginTop: 2,
+	padding: '2px 6px',
+	borderRadius: 3,
+	backgroundColor: 'rgba(0, 0, 0, 0.06)',
+	color: '#333',
+	fontFamily: 'var(--font-jb-mono-regular), monospace',
+	fontSize: 11.5,
+	lineHeight: '17px',
+	overflowWrap: 'anywhere',
+};
+
+const levelLineStyle: React.CSSProperties = { position: 'absolute', width: 1, backgroundColor: '#b3b3b3' };
+
+const leftOfLevel = (level: number): number => stepPadding + level * stepIndent + levelLineOffset;
+
+const Expression: React.FC<ExpressionProps> = ({ origin, hasNext = false }) =>
+	origin !== null &&
+	origin.expressions.length > 0 && (
+		<div style={{ position: 'relative', paddingLeft: stepIndent }}>
+			{hasNext && <span aria-hidden="true" style={{ ...levelLineStyle, top: 0, bottom: -4, left: levelLineOffset }} />}
+			<div data-searchable export-mono="true" style={codeStyle}>
+				<OriginText origin={origin} />
+			</div>
+		</div>
+	);
+
+const ColumnButton: React.FC<ColumnButtonProps> = ({
+	column,
+	target = column,
+	depth = 0,
+	openLevels = [],
+	nameOf,
+	isOnCanvas,
+	onShow,
+	children,
+}) => (
+	<ButtonBase
+		disabled={!isOnCanvas(target.table)}
+		onClick={() => onShow(target)}
+		sx={{
+			display: 'block',
+			width: '100%',
+			padding: '3px 12px',
+			paddingLeft: `${stepPadding + depth * stepIndent}px`,
+			textAlign: 'left',
+			fontSize: 13,
+			overflowWrap: 'anywhere',
+			'&:hover, &.Mui-focusVisible': { backgroundColor: menuHighlightColor },
+		}}
+	>
+		{openLevels.map((level) => (
+			<span
+				key={level}
+				aria-hidden="true"
+				style={{ ...levelLineStyle, top: 0, bottom: -1, left: leftOfLevel(level) }}
+			/>
+		))}
+		{depth > 0 && (
+			<>
+				<span
+					aria-hidden="true"
+					style={{ ...levelLineStyle, top: 0, left: leftOfLevel(depth - 1), height: branchTop + 1 }}
+				/>
+				<span
+					aria-hidden="true"
+					style={{ ...levelLineStyle, top: branchTop, left: leftOfLevel(depth - 1), width: branchWidth, height: 1 }}
+				/>
+			</>
+		)}
+		<span data-searchable>
+			<span style={{ color: 'rgba(0, 0, 0, 0.6)' }}>{nameOf(column.table)}.</span>
+			<span style={{ fontWeight: 600 }}>{column.column}</span>
+		</span>
+		{children}
+	</ButtonBase>
+);
+
+const isEmptyPath = ({ edges, gaps }: ColumnPath): boolean => edges.length === 0 && gaps.length === 0;
+
+const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }) => {
+	const steps: TraceStep[] = listSteps(trace, direction);
+	const influences: InfluenceSummary[] = summarizeInfluences(trace[direction].influences);
+	const { nameOf } = table;
+	const gaps: Map<string, TableGap> = new Map(
+		trace[direction].gaps.map((gap) => [`${gap.table} ${describeGap(gap)}`, gap]),
+	);
+
+	return (
+		<>
+			{(steps.length > 0 || gaps.size > 0) && (
+				<PanelSection
+					kind={direction}
+					{...pathTexts[direction]}
+					count={steps.filter(({ isRepeated }) => !isRepeated).length}
+				>
+					{steps.length === 0 && <div style={{ ...plainRowStyle, color: '#777' }}>{emptyTexts[direction]}</div>}
+					{steps.map(({ column, depth, origin, isRepeated, hasNext, openLevels }, index) => (
+						<ColumnButton key={index} column={column} depth={depth} openLevels={openLevels} {...table}>
+							<TransformMark origin={origin} />
+							{isRepeated && <span style={{ marginLeft: 6, color: '#777' }}>(see above)</span>}
+							{!isRepeated && <Expression origin={origin} hasNext={hasNext} />}
+						</ColumnButton>
+					))}
+				</PanelSection>
+			)}
+
+			{influences.length > 0 && (
+				<PanelSection kind="influence" {...influenceTexts[direction]} count={influences.length}>
+					{influences.map(({ source, target, kinds, conditions }) => (
+						<ColumnButton
+							key={`${keyOfColumn(source)}${target}`}
+							column={source}
+							target={direction === 'upstream' ? source : { table: target, column: null }}
+							{...table}
+						>
+							<span style={{ color: influenceTextColor, fontWeight: 600 }}>{` ${describeInfluence(kinds)} `}</span>
+							<span data-searchable>{nameOf(target)}</span>
+							<div style={{ paddingLeft: stepIndent }}>
+								<div export-mono="true" style={codeStyle}>
+									{conditions.map((condition, index) => (
+										<div key={index} data-searchable>
+											<ExpressionText parts={splitCondition(condition)} />
+										</div>
+									))}
+								</div>
+							</div>
+						</ColumnButton>
+					))}
+				</PanelSection>
+			)}
+
+			{gaps.size > 0 && (
+				<PanelSection
+					kind="gap"
+					title="May be incomplete"
+					hint="What could not be followed: columns may be missing from the list above"
+					count={gaps.size}
+				>
+					{[...gaps].map(([key, gap]) => (
+						<div key={key} style={plainRowStyle}>
+							<span data-searchable>{nameOf(gap.table)}</span>
+							{` ${describeGap(gap)}`}
+						</div>
+					))}
+				</PanelSection>
+			)}
+		</>
+	);
+};
+
+const ExplanationSection: React.FC<ExplanationSectionProps> = ({ trace, nameOf }) => {
+	const tables: ExplainedTable[] = listExplanations(trace);
+
+	return (
+		tables.length > 0 && (
+			<PanelSection
+				kind="name"
+				title="Names in expressions"
+				hint="What aliases and columns of subqueries stand for"
+				count={tables.reduce((count, { explanations }) => count + explanations.length, 0)}
+			>
+				{tables.map(({ table, explanations }) => (
+					<div key={table} style={plainRowStyle}>
+						<span data-searchable style={{ color: '#666' }}>
+							{nameOf(table)}
+						</span>
+						<div export-mono="true" style={codeStyle}>
+							{explanations.map(({ name, text }) => (
+								<div key={`${name} ${text}`} data-searchable>
+									<span style={{ color: markColor, fontWeight: 700 }}>{name}</span>
+									{` = ${text}`}
+								</div>
+							))}
+						</div>
+					</div>
+				))}
+			</PanelSection>
+		)
+	);
+};
+
+const TraceContent: React.FC<TraceContentProps> = ({ trace, onClose, ...table }) => {
+	const listRef = useRef<HTMLDivElement>(null);
+	const search: PanelSearch = usePanelSearch(listRef);
+
+	return (
+		<>
+			<PanelSearchField search={search} onClose={onClose} />
+			<div ref={listRef} style={{ minHeight: 0, overflowY: 'auto', userSelect: 'text' }}>
+				<div style={{ backgroundColor: rowColors.start, padding: '6px 0 6px 4px' }}>
+					<ColumnButton column={trace.start} {...table}>
+						<TransformMark origin={findOrigin(trace.upstream.edges, trace.start)} />
+						<Expression origin={findOrigin(trace.upstream.edges, trace.start)} />
+					</ColumnButton>
+				</div>
+				{traceDirections.every((direction) => isEmptyPath(trace[direction])) && (
+					<div style={{ padding: '8px 12px', color: '#777' }}>No sources or uses in the loaded definitions</div>
+				)}
+				{traceDirections.map((direction) => (
+					<PathSections key={direction} trace={trace} direction={direction} {...table} />
+				))}
+				<ExplanationSection trace={trace} nameOf={table.nameOf} />
+			</div>
+		</>
+	);
+};
+
+const ColumnLineagePanel: React.FC<ColumnLineagePanelProps> = ({ trace, onClose, ...table }) => (
+	<Paper
+		elevation={5}
+		aria-label="ch-column-lineage"
+		export-legend="true"
+		style={{
+			display: 'flex',
+			flexDirection: 'column',
+			width: 360,
+			minHeight: 0,
+			color: '#000',
+			fontSize: 13,
+			lineHeight: '20px',
+			cursor: 'default',
+		}}
+	>
+		<div
+			style={{
+				display: 'flex',
+				alignItems: 'center',
+				padding: '2px 4px 2px 12px',
+				borderBottom: '1px solid #ddd',
+				fontSize: 14,
+				fontWeight: 500,
+			}}
+		>
+			Column lineage
+			<IconButton
+				export-remove="true"
+				size="small"
+				aria-label="close-column-lineage"
+				onClick={onClose}
+				style={{ marginLeft: 'auto' }}
+			>
+				<CloseIcon fontSize="small" />
+			</IconButton>
+		</div>
+
+		{trace ? (
+			<TraceContent key={keyOfColumn(trace.start)} trace={trace} onClose={onClose} {...table} />
+		) : (
+			<div style={{ padding: '28px 24px', textAlign: 'center', fontSize: 14 }}>
+				Click a column to show its lineage.
+				<div style={{ marginTop: 6, color: '#777', fontSize: 12 }}>
+					Expand a table or a materialized view to see its columns.
+				</div>
+			</div>
+		)}
+	</Paper>
+);
+
+export default ColumnLineagePanel;

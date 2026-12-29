@@ -3,7 +3,7 @@
  *
  * Inside its own query, a name from WITH means something else: in WITH orders AS (SELECT * FROM orders) the second
  * `orders` is a table. With RECURSIVE it is the result so far, which starts as the first SELECT of the UNION. So such a
- * query is resolved again until it finds no new sources.
+ * query is resolved again until it finds no new sources and expressions.
  */
 import type { CommonTable, Select, Query } from '@/app/schema/parser';
 import { createScope, listScopes, type Context, type Scope } from './context';
@@ -66,11 +66,11 @@ function resolveRecursive(
 
 	const next: OutputColumn[] = renameColumns(resolveQuery(context, element.query, scope), element);
 
-	return countSources(next) > countSources(previous) ? resolveRecursive(context, element, next, owner) : next;
+	return countOrigins(next) > countOrigins(previous) ? resolveRecursive(context, element, next, owner) : next;
 }
 
-function countSources(columns: readonly OutputColumn[]): number {
-	return columns.reduce((count, { sources }) => count + sources.length, 0);
+function countOrigins(columns: readonly OutputColumn[]): number {
+	return columns.reduce((count, { sources, expressions }) => count + sources.length + expressions.length, 0);
 }
 
 function renameColumns(columns: readonly OutputColumn[], { columnNames }: CommonTable): OutputColumn[] {

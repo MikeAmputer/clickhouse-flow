@@ -11,10 +11,19 @@ import { exportReactFlow, type ExportScope } from '../utils/export';
 import { exportWithSettledLayout } from '../utils/exportLayout';
 import { flowMenuActions, type ExportFormat, type LockMode, type MenuHandlers } from '../utils/flowMenu';
 import { findBoxAt, type IdBox } from '../utils/hitTest';
+import { toColumnEdges } from './columnLineage/columnEdges';
+import { ColumnLineageContext } from './columnLineage/ColumnLineageContext';
+import ColumnLineagePanel from './columnLineage/ColumnLineagePanel';
+import { findClickedColumn, measureOffset } from './columnLineage/columnRows';
+import { flashTarget } from './columnLineage/flashTarget';
+import type { LineEnd } from './columnLineage/traceView';
+import { useColumnLineage } from './columnLineage/useColumnLineage';
 import ContextMenu, { type ContextMenuState } from './ContextMenu';
 import DiffPanel, { DiffPanelContext, type ComparedNames } from './DiffPanel';
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
-import type { DistributedEdgeStyle, StylingConfig } from '../config';
+import type { DistributedEdgeStyle, InfluenceEdgeStyle, StylingConfig } from '../config';
+import type { ColumnRef } from '../schema/columnLineage';
+import type { ColumnFlow } from '../schema/columnTrace';
 import { diffColors } from '../ui/diffColors';
 import type {
 	ComparisonStatus,
@@ -93,6 +102,7 @@ const statsNodeSize: BoxSize = { width: 260, height: 140 };
 export type FlowCanvasProps = {
 	tableNodes: TableNodeProps[];
 	tableEdges: FlowEdge[];
+	loadColumnFlow?: () => ColumnFlow;
 	comparedNames?: ComparedNames;
 	summary?: ComparisonSummaryData;
 	sandboxSelection?: SandboxSelection | null;
@@ -128,6 +138,7 @@ function composeNodes(tableNodes: TableNodeProps[]): CustomNodeType[] {
 const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 	tableNodes,
 	tableEdges,
+	loadColumnFlow,
 	comparedNames,
 	summary,
 	summarySlot,
@@ -325,7 +336,33 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 	const [lockMode, setLockMode] = useState<LockMode>('edges');
 	const locked: boolean = lockMode === 'all';
 
-	const defaultEdgeOptions = useMemo<DefaultEdgeOptions>(() => ({ selectable: lockMode === 'none' }), [lockMode]);
+	const influenceStyle: InfluenceEdgeStyle = appSettings?.stylingConfig.influenceEdgeStyle ?? 'NONE';
+	const {
+		isActive: isPickingColumns,
+		trace: columnTrace,
+		canvasTrace,
+		contextValue: columnLineageValue,
+		open: openColumnLineage,
+		close: closeColumnLineage,
+	} = useColumnLineage(loadColumnFlow, influenceStyle !== 'NONE', sandboxStart);
+
+	const shownEdges = useMemo<Edge[]>(() => {
+		const lines = canvasTrace?.lines.filter(
+			({ source, target }) => !lineage || (lineage.has(source.table) && lineage.has(target.table)),
+		);
+
+		return lines ? [...edges, ...toColumnEdges(lines, influenceStyle)] : edges;
+	}, [edges, canvasTrace, lineage, influenceStyle]);
+
+	const clearSelection = useCallback((): void => {
+		reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));
+		reactFlowInstance.setEdges((current) => current.map((edge) => ({ ...edge, selected: false })));
+	}, [reactFlowInstance]);
+
+	const defaultEdgeOptions = useMemo<DefaultEdgeOptions>(
+		() => ({ selectable: lockMode === 'none' && !isPickingColumns }),
+		[lockMode, isPickingColumns],
+	);
 
 	const [searchOpen, setSearchOpen] = useState<boolean>(false);
 	const [searchQuery, setSearchQuery] = useState<string>('');
@@ -369,7 +406,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		[searchSuspended, searchQuery, matches, activeTable],
 	);
 
-	const centerOnTable = (id: string): void => {
+	const centerOnTable = (id: string, target?: LineEnd): void => {
 		const node = reactFlowInstance.getNode(id);
 
 		if (!node) {
@@ -379,10 +416,17 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		const width: number = node.measured?.width ?? 250;
 		const height: number = node.measured?.height ?? 100;
 
-		reactFlowInstance.setCenter(node.position.x + width / 2, node.position.y + height / 2, {
+		const offset: number = target ? measureOffset(id, target.column, height) : height / 2;
+
+		reactFlowInstance.setCenter(node.position.x + width / 2, node.position.y + offset, {
 			zoom: Math.min(1, Math.max(reactFlowInstance.getZoom(), 0.7)),
 			duration: 300,
 		});
+	};
+
+	const showLineageTarget = (target: LineEnd): void => {
+		centerOnTable(target.table, target);
+		flashTarget(target);
 	};
 
 	const closeSearch = useCallback((): void => {
@@ -476,9 +520,10 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 
 			event.stopPropagation();
 
-			if (reactFlowInstance.getNodes().some((node) => node.selected)) {
-				reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));
-				reactFlowInstance.setEdges((current) => current.map((edge) => ({ ...edge, selected: false })));
+			if (isPickingColumns && event.target !== searchInputRef.current) {
+				closeColumnLineage();
+			} else if (reactFlowInstance.getNodes().some((node) => node.selected)) {
+				clearSelection();
 			} else {
 				closeSearch();
 			}
@@ -487,7 +532,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		window.addEventListener('keydown', onKeyDown, true);
 
 		return () => window.removeEventListener('keydown', onKeyDown, true);
-	}, [reactFlowInstance, closeSearch]);
+	}, [reactFlowInstance, closeSearch, clearSelection, isPickingColumns, closeColumnLineage]);
 
 	useEffect(() => {
 		if (!hasTables) {
@@ -508,6 +553,11 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 			}
 
 			event.preventDefault();
+
+			if (isPickingColumns) {
+				return;
+			}
+
 			reactFlowInstance.setNodes((current) =>
 				current.map((node) => ({ ...node, selected: node.style?.visibility !== 'hidden' })),
 			);
@@ -516,7 +566,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		window.addEventListener('keydown', onKeyDown);
 
 		return () => window.removeEventListener('keydown', onKeyDown);
-	}, [reactFlowInstance, hasTables]);
+	}, [reactFlowInstance, hasTables, isPickingColumns]);
 
 	const [menu, setMenu] = useState<ContextMenuState | null>(null);
 
@@ -542,6 +592,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 			context: {
 				nodeId,
 				tableId: nodeId != null && reactFlowInstance.getNode(nodeId)?.type === 'ch-table' ? nodeId : null,
+				column: nodeId === null ? null : findClickedColumn(event.target as Element, nodeId),
 				statsOfTableId:
 					nodeId != null && reactFlowInstance.getNode(nodeId)?.type === 'ch-stats'
 						? nodeId.slice(statsNodePrefix.length)
@@ -556,6 +607,9 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 					.map((node) => node.id),
 				statsTableIds,
 				sandboxTableIds,
+				hasColumnLineage: loadColumnFlow !== undefined,
+				isColumnLineageActive: isPickingColumns,
+				hasTracedColumn: canvasTrace !== null,
 				lockMode,
 			},
 		});
@@ -668,7 +722,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 			});
 	};
 
-	const exportFlow = async (format: ExportFormat, nodeIds?: string[]): Promise<void> => {
+	const exportFlow = async (format: ExportFormat, nodeIds?: string[], withLegend = false): Promise<void> => {
 		if (!dbConfigName || !appSettings || isExporting) {
 			return;
 		}
@@ -682,6 +736,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 						reactFlowInstance
 							.getEdges()
 							.filter((edge) => scopeIds.has(edge.source) && scopeIds.has(edge.target))
+							.filter((edge) => !canvasTrace || edge.type === 'ch-column')
 							.map((edge) => edge.id),
 					),
 				}
@@ -705,6 +760,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 						dbConfigName,
 						format,
 						scope,
+						withLegend,
 					);
 				},
 			});
@@ -721,8 +777,30 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 					.map(({ id }) => ({ id }))
 			: undefined;
 
-	const selectInSandbox = (event: MouseEvent, node: Node): void => {
-		if (sandbox && node.type === 'ch-table') {
+	const selectInSandbox = (table: string): void => {
+		selectOnCanvas(table);
+		onSandboxSelect?.(table);
+	};
+
+	const pickColumn = (column: ColumnRef | null): void => {
+		openColumnLineage(column);
+
+		if (!sandbox) {
+			clearSelection();
+		} else if (column) {
+			selectInSandbox(column.table);
+		}
+	};
+
+	const clickNode = (event: MouseEvent, node: Node): void => {
+		if (isPickingColumns) {
+			const isButton: boolean = event.target instanceof Element && event.target.closest('button') !== null;
+			const column: ColumnRef | null = isButton ? null : findClickedColumn(event.target, node.id);
+
+			if (column) {
+				pickColumn(column);
+			}
+		} else if (sandbox && node.type === 'ch-table') {
 			onSandboxSelect?.(node.id);
 		}
 	};
@@ -748,83 +826,123 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		exportDiagram: (format, nodeIds) => {
 			exportFlow(format, nodeIds ?? listShownNodes()?.map((node) => node.id));
 		},
+		exportColumnLineage: (format, withLegend) => {
+			const tracedNodes: Node[] = reactFlowInstance
+				.getNodes()
+				.filter((node) => canvasTrace?.tables.has(node.id) && isShown(node.id));
+
+			exportFlow(
+				format,
+				tracedNodes.map((node) => node.id),
+				withLegend,
+			);
+		},
 		openSandbox: (tableId) => onSandboxOpen?.(tableId),
+		openColumnLineage: pickColumn,
 	};
 
 	return appSettings ? (
 		<SearchContext.Provider value={searchContextValue}>
 			<DiffPanelContext.Provider value={comparedNames ? setDiffTableId : null}>
 				<FadedTablesContext.Provider value={fadedTables}>
-					<div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-						<div style={{ flex: 1, minHeight: 0 }}>
-							<ReactFlow
-								id="clickhouse-dag-flow"
-								className="ch-show-selection"
-								multiSelectionKeyCode={multiSelectionKeys}
-								style={{ background: appSettings.canvasConfig.backgroundColor }}
-								nodes={nodes}
-								edges={edges}
-								onNodesChange={onNodesChange}
-								onEdgesChange={onEdgesChange}
-								nodeTypes={nodeTypes}
-								edgeTypes={edgeTypes}
-								onNodeClick={selectInSandbox}
-								deleteKeyCode={sandbox || locked ? null : 'Backspace'}
-								onNodeContextMenu={openNodeMenu}
-								onSelectionContextMenu={openSelectionMenu}
-								onPaneContextMenu={(event) => openMenu(event, null)}
-								onNodesDelete={removeStatsOfDeletedTables}
-								minZoom={0.1}
-								maxZoom={1}
-								proOptions={{ hideAttribution: true }}
-								snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
-								snapToGrid={appSettings.canvasConfig.snapToGrid}
-								nodesDraggable={!locked}
-								nodesConnectable={!locked}
-								defaultEdgeOptions={defaultEdgeOptions}
-							>
-								{isExporting && (
-									<Panel position="bottom-left" export-hide="true">
-										<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
-											<CircularProgress size={14} color="inherit" aria-label="Exporting" />
-											<span>Exporting…</span>
-										</Stack>
-									</Panel>
-								)}
+					<ColumnLineageContext.Provider value={columnLineageValue}>
+						<div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+							<div style={{ flex: 1, minHeight: 0 }}>
+								<ReactFlow
+									id="clickhouse-dag-flow"
+									className={[
+										'ch-show-selection',
+										isPickingColumns && 'ch-column-picking',
+										canvasTrace && 'ch-column-tracing',
+									]
+										.filter(Boolean)
+										.join(' ')}
+									multiSelectionKeyCode={multiSelectionKeys}
+									style={{ background: appSettings.canvasConfig.backgroundColor }}
+									nodes={nodes}
+									edges={shownEdges}
+									onNodesChange={onNodesChange}
+									onEdgesChange={onEdgesChange}
+									nodeTypes={nodeTypes}
+									edgeTypes={edgeTypes}
+									onNodeClick={clickNode}
+									deleteKeyCode={sandbox || locked ? null : 'Backspace'}
+									onNodeContextMenu={openNodeMenu}
+									onSelectionContextMenu={openSelectionMenu}
+									onPaneContextMenu={(event) => openMenu(event, null)}
+									onNodesDelete={removeStatsOfDeletedTables}
+									minZoom={0.1}
+									maxZoom={1}
+									proOptions={{ hideAttribution: true }}
+									snapGrid={[appSettings.canvasConfig.gridSize, appSettings!.canvasConfig.gridSize]}
+									snapToGrid={appSettings.canvasConfig.snapToGrid}
+									elementsSelectable={!isPickingColumns}
+									nodesDraggable={!locked}
+									nodesConnectable={!locked}
+									defaultEdgeOptions={defaultEdgeOptions}
+								>
+									{isExporting && (
+										<Panel position="bottom-left" export-hide="true">
+											<Stack direction="row" spacing={1} sx={{ alignItems: 'center', fontSize: 13, color: '#000' }}>
+												<CircularProgress size={14} color="inherit" aria-label="Exporting" />
+												<span>Exporting…</span>
+											</Stack>
+										</Panel>
+									)}
 
-								{searchOpen && (
-									<Panel position="top-right" export-hide="true">
-										<SearchPanel
-											query={searchQuery}
-											onQueryChange={changeSearchQuery}
-											matchCount={matchIds.length}
-											activeIndex={activeMatchIndex}
-											onNext={() => stepMatch(1)}
-											onPrevious={() => stepMatch(-1)}
-											onClose={closeSearch}
-											inputRef={searchInputRef}
-										/>
-									</Panel>
-								)}
-							</ReactFlow>
+									{(searchOpen || isPickingColumns) && (
+										<Panel
+											position="top-right"
+											export-hide="true"
+											style={{
+												display: 'flex',
+												flexDirection: 'column',
+												alignItems: 'flex-end',
+												gap: 8,
+												maxHeight: 'calc(100% - 30px)',
+											}}
+										>
+											{searchOpen && (
+												<SearchPanel
+													query={searchQuery}
+													onQueryChange={changeSearchQuery}
+													matchCount={matchIds.length}
+													activeIndex={activeMatchIndex}
+													onNext={() => stepMatch(1)}
+													onPrevious={() => stepMatch(-1)}
+													onClose={closeSearch}
+													inputRef={searchInputRef}
+												/>
+											)}
+											{isPickingColumns && (
+												<ColumnLineagePanel
+													trace={columnTrace}
+													nameOf={(table) => tablesByName.get(table)?.presentationName ?? table}
+													isOnCanvas={(table) => isShown(table) && reactFlowInstance.getNode(table) !== undefined}
+													onShow={showLineageTarget}
+													onClose={closeColumnLineage}
+												/>
+											)}
+										</Panel>
+									)}
+								</ReactFlow>
+							</div>
+
+							{sandbox && sandboxSelection && dbConfigName && (
+								<SandboxPanel
+									configName={dbConfigName}
+									allowsRealData={appSettings.sandboxAllowsRealData}
+									maxRows={appSettings.sandboxMaxRows}
+									sandbox={sandbox}
+									selection={sandboxSelection}
+									tables={tablesByName}
+									pickedColumn={columnTrace?.start ?? null}
+									onSelect={selectInSandbox}
+									onReopen={() => onSandboxOpen?.(sandbox.start, sandbox.selected)}
+								/>
+							)}
 						</div>
-
-						{sandbox && sandboxSelection && dbConfigName && (
-							<SandboxPanel
-								configName={dbConfigName}
-								allowsRealData={appSettings.sandboxAllowsRealData}
-								maxRows={appSettings.sandboxMaxRows}
-								sandbox={sandbox}
-								selection={sandboxSelection}
-								tables={tablesByName}
-								onSelect={(table) => {
-									selectOnCanvas(table);
-									onSandboxSelect?.(table);
-								}}
-								onReopen={() => onSandboxOpen?.(sandbox.start, sandbox.selected)}
-							/>
-						)}
-					</div>
+					</ColumnLineageContext.Provider>
 				</FadedTablesContext.Provider>
 			</DiffPanelContext.Provider>
 

@@ -38,6 +38,8 @@ export type JoinEdgeStyle = 'NONE' | 'COMMON' | 'DASHED';
 
 export type DistributedEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
 
+export type InfluenceEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
+
 export type EngineArgumentsStyle = 'SHORTEN_LONG' | 'SHORTEN_ALL' | 'FULL' | 'ROWS';
 
 export type MaterializedViewStyle = 'ROWS' | 'AS_SELECT' | 'CREATE_COMMAND';
@@ -45,6 +47,7 @@ export type MaterializedViewStyle = 'ROWS' | 'AS_SELECT' | 'CREATE_COMMAND';
 export interface StylingConfig {
 	joinEdgeStyle: JoinEdgeStyle;
 	distributedEdgeStyle: DistributedEdgeStyle;
+	influenceEdgeStyle: InfluenceEdgeStyle;
 	engineArgumentsStyle: EngineArgumentsStyle;
 	materializedViewStyle: MaterializedViewStyle;
 }
@@ -83,6 +86,7 @@ const defaultConfig: ConfigFile = {
 	stylingConfig: {
 		joinEdgeStyle: 'DASHED',
 		distributedEdgeStyle: 'DOTTED',
+		influenceEdgeStyle: 'NONE',
 		engineArgumentsStyle: 'SHORTEN_LONG',
 		materializedViewStyle: 'AS_SELECT',
 	},
@@ -337,6 +341,11 @@ function substituteEnv(config: ConfigFile) {
 		ENV.CHF_STYLING_DISTRIBUTED_EDGE_STYLE ??
 		config.stylingConfig.distributedEdgeStyle ??
 		defaultConfig.stylingConfig.distributedEdgeStyle;
+
+	config.stylingConfig.influenceEdgeStyle =
+		ENV.CHF_STYLING_INFLUENCE_EDGE_STYLE ??
+		config.stylingConfig.influenceEdgeStyle ??
+		defaultConfig.stylingConfig.influenceEdgeStyle;
 
 	config.stylingConfig.engineArgumentsStyle =
 		ENV.CHF_STYLING_ENGINE_ARGUMENTS_STYLE ??

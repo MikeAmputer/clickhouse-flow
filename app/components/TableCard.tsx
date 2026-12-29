@@ -1,6 +1,9 @@
 import React, { createContext, memo, useContext, useState } from 'react';
 import { styled } from '@mui/material/styles';
 import ColumnRow, { ColumnProps } from './ColumnRow';
+import { ColumnLineageContext } from './columnLineage/ColumnLineageContext';
+import TracedColumns from './columnLineage/TracedColumns';
+import type { ColumnMark } from './columnLineage/traceView';
 import { SearchContext } from './SearchPanel';
 import EngineRow from './EngineRow';
 import TableHeader from './TableHeader';
@@ -75,13 +78,18 @@ export type TableProps = {
 const TableCard: React.FC<TableProps> = (table) => {
 	const openDiffPanel = useContext(DiffPanelContext);
 	const search = useContext(SearchContext);
+	const { isActive: isPickingColumns, tables: tracedTables } = useContext(ColumnLineageContext);
 	const isFaded: boolean = useContext(FadedTablesContext).has(table.fullName);
 	const isSearching: boolean = search.matches != null;
 	const isTableMatch: boolean = search.matches?.tables.has(table.fullName) ?? false;
 	const isActiveTable: boolean = search.activeTable === table.fullName;
 	const isUnchanged: boolean = table.diff?.status === 'same' || table.diff?.status === 'environment';
-	const isDimmed: boolean = isSearching ? !isTableMatch : isUnchanged;
-	const opacity: number = isDimmed ? (isSearching ? 0.25 : 0.55) : 1;
+	const isDimmed: boolean = tracedTables
+		? !tracedTables.has(table.fullName)
+		: isSearching
+			? !isTableMatch
+			: isUnchanged;
+	const opacity: number = isDimmed ? (tracedTables || isSearching ? 0.25 : 0.55) : 1;
 
 	return (
 		<TableContainer
@@ -100,6 +108,8 @@ const TableCard: React.FC<TableProps> = (table) => {
 				openDiffPanel={openDiffPanel}
 				query={isTableMatch ? search.query : ''}
 				matchedColumns={search.matches?.columns.get(table.fullName) ?? null}
+				isPickingColumns={isPickingColumns}
+				tracedColumns={tracedTables?.get(table.fullName) ?? null}
 			/>
 		</TableContainer>
 	);
@@ -110,6 +120,8 @@ type TableCardContentProps = {
 	openDiffPanel: OpenDiffPanel | null;
 	query: string;
 	matchedColumns: Set<number> | null;
+	isPickingColumns: boolean;
+	tracedColumns: ReadonlyMap<string, ColumnMark> | null;
 };
 
 const TableCardContent = memo(function TableCardContent({
@@ -117,11 +129,13 @@ const TableCardContent = memo(function TableCardContent({
 	openDiffPanel,
 	query,
 	matchedColumns,
+	isPickingColumns,
+	tracedColumns,
 }: TableCardContentProps): React.ReactElement {
 	const isMatView = table.engine === 'MaterializedView';
 	let sqlText: string | null = null;
 
-	if (isMatView) {
+	if (isMatView && !isPickingColumns) {
 		switch (table.materializedViewStyle) {
 			case 'AS_SELECT':
 				sqlText = table.asSelect;
@@ -160,6 +174,8 @@ const TableCardContent = memo(function TableCardContent({
 		openDiffPanel && table.diff?.definitions ? () => openDiffPanel(table.fullName) : null;
 
 	const columnsRendered: boolean = columnsOpen && sqlText == null;
+	const shownTrace: ReadonlyMap<string, ColumnMark> | null =
+		!columnsRendered && tracedColumns && tracedColumns.size > 0 ? tracedColumns : null;
 	const hiddenColumnMatches: number = !columnsRendered && matchedColumns ? matchedColumns.size : 0;
 
 	return (
@@ -228,6 +244,8 @@ const TableCardContent = memo(function TableCardContent({
 					}
 				/>
 
+				{shownTrace && <TracedColumns columns={shownTrace} underlayColor={rowsUnderlayColor} />}
+
 				<TableRow>
 					<TableCell
 						style={{
@@ -245,27 +263,28 @@ const TableCardContent = memo(function TableCardContent({
 									aria-label="table-info"
 									style={{ borderCollapse: 'separate', borderSpacing: 0, background: rowsUnderlayColor }}
 								>
-									<TableBody>
-										{sqlText != null ? (
+									{sqlText != null ? (
+										<TableBody>
 											<SqlTableInfo key={`${table.fullName}_sql`} sqlText={sqlText} highlight={query} />
-										) : (
-											table.columns.map((column) => (
-												<ColumnRow
-													key={`${table.fullName}_${column.position}`}
-													{...column}
-													highlight={matchedColumns?.has(column.position) ? query : null}
-													flat={query !== ''}
-												/>
-											))
-										)}
-									</TableBody>
+										</TableBody>
+									) : (
+										table.columns.map((column) => (
+											<ColumnRow
+												key={`${table.fullName}_${column.position}`}
+												{...column}
+												highlight={matchedColumns?.has(column.position) ? query : null}
+												flat={query !== ''}
+												mark={tracedColumns?.get(column.name)}
+											/>
+										))
+									)}
 								</Table>
 							</Box>
 						</Collapse>
 					</TableCell>
 				</TableRow>
 
-				{!columnsOpen ? (
+				{!columnsOpen && !shownTrace ? (
 					<TableRow>
 						<TableCell style={{ paddingBottom: 0, paddingTop: 0, padding: 0, borderWidth: 0 }} colSpan={2}>
 							<Box sx={{ height: 2, borderRadius: 0, bgcolor: '#fff' }} />

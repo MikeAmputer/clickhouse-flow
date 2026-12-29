@@ -76,7 +76,9 @@ const TableHeader: React.FC<TableHeaderProps> = (props) => {
 	return (
 		<TableHeadRow export-trim="true" hasowndata={props.hasOwnData}>
 			<TableNameCell export-trim="true" hasowndata={props.hasOwnData}>
-				<HighlightedText text={props.name} query={props.highlight ?? null} />
+				<span data-table-name="true">
+					<HighlightedText text={props.name} query={props.highlight ?? null} />
+				</span>
 				{props.note && (
 					<span style={{ marginLeft: 8, fontSize: 11, color: '#ffd54f', whiteSpace: 'nowrap' }}>{props.note}</span>
 				)}
