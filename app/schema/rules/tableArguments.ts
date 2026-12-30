@@ -27,6 +27,8 @@
  *   WITH 'shop.countries' AS d SELECT dictGet(d, ...)        alias, `literal` is the string that it stands for
  *   dictGet(concat('shop', '.countries'), ...)               computed, we cannot read it
  *
+ * merge() and ENGINE = Merge get a regular expression instead of the name of a table. `isPattern` says so.
+ *
  * assignCentroid(vec, 'shop.centroids') also takes an array instead of a name. `mayBeArray` says so.
  *
  * names.ts follows the aliases for all features, and passes what the name stands for to `readNameArgument`.
@@ -45,6 +47,7 @@ export type TableArgumentRule = {
 	form: 'full-name' | 'separate' | 'by-count' | 'by-dot';
 	separateAt?: readonly number[];
 	mayBeArray?: boolean;
+	isPattern?: boolean;
 };
 
 export type TableArgument = SourceRange & {

@@ -10,9 +10,9 @@
  *
  * Outside of a query, for example in a DEFAULT, such a name may only be a column of the table itself.
  */
-import { resolveConditionNames, resolveQueryNames, type Catalog, type ResolvedNames } from './columnLineage';
-import { findQueryDatabases, sourceTextDatabases } from './catalog';
-import type { DictionaryLoading, ObjectDefinition, SourceText } from './definition';
+import { resolveQueryNames, type Catalog, type ResolvedNames } from './columnLineage';
+import { findQueryDatabases, loadingDatabases } from './catalog';
+import type { LoadingQuery, ObjectDefinition } from './definition';
 import { contains, type NameUse } from './names';
 import type { Query, SourceRange } from './parser';
 import type { TableEntry } from './SchemaModel';
@@ -48,30 +48,23 @@ export function listStatementNames({ table, definition, columns }: TableEntry, c
 }
 
 export function resolveSourceNames({ definition: { loading } }: TableEntry, catalog: Catalog): SourceNames {
-	const { sourceText, query, table }: Partial<DictionaryLoading> = loading ?? {};
+	const query: LoadingQuery | null = loading?.query ?? null;
 
-	if (!sourceText) {
+	if (!query?.tree) {
 		return { names: [], tableMentions: [] };
 	}
 
-	const { sets, tableMentions }: ResolvedNames = resolveSourceText(sourceText, query ?? null, table ?? null, catalog);
+	const { text, tree, names }: LoadingQuery = query;
+	const { sets, tableMentions }: ResolvedNames = resolveQueryNames(
+		text,
+		tree,
+		names,
+		catalog,
+		loadingDatabases,
+		maxSteps,
+	);
 
-	return { names: settleSets(sourceText.names, sets), tableMentions };
-}
-
-function resolveSourceText(
-	{ text, names, conditions }: SourceText,
-	query: Query | null,
-	table: string | null,
-	catalog: Catalog,
-): ResolvedNames {
-	if (query) {
-		return resolveQueryNames(text, query, names, catalog, sourceTextDatabases, maxSteps);
-	}
-
-	return table === null
-		? { sets: new Map(), tableMentions: [] }
-		: resolveConditionNames(text, conditions, names, table, catalog, sourceTextDatabases, maxSteps);
+	return { names: settleSets(names, sets), tableMentions };
 }
 
 function settleSets(names: readonly NameUse[], sets: ResolvedNames['sets']): NameUse[] {

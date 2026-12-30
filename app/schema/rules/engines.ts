@@ -3,6 +3,7 @@
  *
  *   table           the name of a table, see tableArguments.ts
  *   link            the engine passes rows on to that table, or reads them from it
+ *   isRemote        that table is on another server
  *   clusterAt       the name of a cluster
  *   pathAt          a path on the disk
  *   urlAt           a URL, whose host depends on the environment, but not the path. Or the name of a named collection
@@ -27,11 +28,17 @@ export type EngineRule = {
 	names: readonly string[];
 	table?: TableArgumentRule;
 	link?: EngineLinkKind;
+	isRemote?: boolean;
 	clusterAt?: number;
 	pathAt?: number;
 	urlAt?: number;
 	environmentAt?: readonly number[];
 	keysAt?: readonly number[];
+};
+
+export type UnlinkedTable = {
+	table: TableArgument | null;
+	isRemote: boolean;
 };
 
 export type EngineLink = {
@@ -59,8 +66,8 @@ export const engineRules: readonly EngineRule[] = [
 	},
 	{ names: ['Buffer'], table: { kind: 'other', position: 0, form: 'separate' }, link: 'buffer' },
 	{ names: ['Dictionary'], table: { kind: 'other', position: 0, form: 'full-name' }, link: 'dictionary' },
-	{ names: ['Merge'], table: { kind: 'other', position: 0, form: 'separate' } },
-	{ names: ['Remote', 'RemoteSecure'], table: { kind: 'other', position: 1, form: 'by-dot' } },
+	{ names: ['Merge'], table: { kind: 'other', position: 0, form: 'separate', isPattern: true } },
+	{ names: ['Remote', 'RemoteSecure'], table: { kind: 'other', position: 1, form: 'by-dot' }, isRemote: true },
 	{ names: ['Alias'], table: { kind: 'other', position: 0, form: 'by-count', separateAt: [2] } },
 	{ names: ['Kafka'], environmentAt: [0, 2] },
 	{ names: ['PostgreSQL', 'MySQL'], environmentAt: [0, 1, 3, 4] },
@@ -79,6 +86,18 @@ export function readEngineLink(engine: FunctionCall): EngineLink | null {
 	const cluster: Expression | undefined = clusterAt === undefined ? undefined : engine.arguments?.[clusterAt];
 
 	return link && table ? { kind: link, table, cluster: readArgumentText(cluster)?.text || null } : null;
+}
+
+export function readUnlinkedTable(engine: FunctionCall): UnlinkedTable | null {
+	const { table: tableRule, link, isRemote = false }: Partial<EngineRule> = findEngineRule(engine.name) ?? {};
+
+	if (!tableRule || link) {
+		return null;
+	}
+
+	const table: TableArgument | null = readTableArgument(engine, tableRule);
+
+	return { table: table?.table ? table : null, isRemote };
 }
 
 export function findPathArgument({ name, arguments: args }: FunctionCall): Expression | null {

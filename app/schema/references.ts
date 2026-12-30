@@ -9,7 +9,8 @@
  *                                   (as ClickHouse 26.3 and newer do), then the database of the object
  *   FROM pv(min = 1)                a view with parameters. The server looks in the current database of the user, which we
  *                                   do not know. We try the database of the object itself
- *   QUERY or WHERE of a dictionary  every name in it is in the database `default`: tables, dictionaries and Join tables
+ *   QUERY or WHERE of a dictionary  every name in it is in the database `default`: tables, dictionaries and Join tables.
+ *                                   The same in EXPRESSION of an attribute
  *
  * `addDefaultDatabase` writes `default` into these last names, for the sandbox.
  *

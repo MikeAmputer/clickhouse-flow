@@ -175,6 +175,27 @@ describe('traceColumn', () => {
 
 		expect(traceColumn(flow, toRef('totals.total')).downstream.gaps).toEqual([gaps[0]]);
 	});
+
+	test('a table without a link counts for the columns that it may read or write', () => {
+		const isTotal = ({ table, column }: ColumnRef): boolean => `${table}.${column}` === 'totals.total';
+		const read: TableGap = {
+			table: 'all',
+			kind: 'external-source',
+			name: 'merge()',
+			mayRead: isTotal,
+		};
+		const written: TableGap = { ...read, name: 'other()', mayWrite: isTotal };
+		const flow = composeFlow(sales, { gaps: [read, written] });
+		const listGaps = (start: string): Record<'upstream' | 'downstream', TableGap[]> => {
+			const { upstream, downstream } = traceColumn(flow, toRef(start));
+
+			return { upstream: upstream.gaps, downstream: downstream.gaps };
+		};
+
+		expect(listGaps('totals.total')).toEqual({ upstream: [written], downstream: [read, written] });
+		expect(listGaps('orders.amount')).toEqual({ upstream: [], downstream: [read, written] });
+		expect(listGaps('orders.status')).toEqual({ upstream: [], downstream: [] });
+	});
 });
 
 describe('tables that are not loaded', () => {

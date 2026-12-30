@@ -3,10 +3,10 @@
  *
  *   Context       everything found so far for the whole query, and the number of expressions resolved for it.
  *                 `argumentUses` are the names of dictionaries and Join tables in arguments, as names.ts read them, by
- *                 the start of the argument
+ *                 the start of the argument. `relations` are found by their start in FROM
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `parent` is the SELECT around it
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
- *                 front of its columns, `qualifiers` are put in front of a column in a result
+ *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
  *                 expressions with an alias that are being resolved. Their aliases are not visible, as in sum(amount) AS amount.
  *                 A subquery keeps them in its scope: in WITH (SELECT day FROM days) AS day the inner `day` is a column
@@ -14,7 +14,15 @@
  *   TableMention  a place where the query writes the name of a Relation: `orders` in orders.id and in id IN orders
  */
 import type { ArgumentUse, NameUse } from '@/app/schema/names';
-import type { CommonTable, Expression, Identifier, Select, SourceRange, WindowDefinition } from '@/app/schema/parser';
+import type {
+	CommonTable,
+	Expression,
+	FunctionCall,
+	Identifier,
+	Select,
+	SourceRange,
+	WindowDefinition,
+} from '@/app/schema/parser';
 import type {
 	Catalog,
 	CatalogColumn,
@@ -33,6 +41,7 @@ export type Relation = {
 	names: string[];
 	qualifiers: string[];
 	table: string | null;
+	call?: FunctionCall;
 	columns: RelationColumn[];
 	hasUnknownColumns: boolean;
 };
@@ -95,6 +104,7 @@ export type Context = {
 	commonTableColumns: Map<CommonTable, OutputColumn[]>;
 	setMeanings: Map<number, SetMeaning>;
 	tableMentions: Map<number, TableMention>;
+	relations: Map<number, Relation>;
 };
 
 const setMeaningOrder: readonly SetMeaning[] = ['local', 'unknown', 'table'];
@@ -119,6 +129,7 @@ export function createContext(
 		commonTableColumns: new Map(),
 		setMeanings: new Map(),
 		tableMentions: new Map(),
+		relations: new Map(),
 	};
 }
 
@@ -160,8 +171,8 @@ export function listScopes(scope: Scope): Scope[] {
 	return scope.parent ? [scope, ...listScopes(scope.parent)] : [scope];
 }
 
-export function addGap(context: Context, kind: GapKind, name: string): void {
-	context.gaps.set(JSON.stringify([kind, name]), { kind, name });
+export function addGap(context: Context, kind: GapKind, name: string, call?: FunctionCall): void {
+	context.gaps.set(JSON.stringify([kind, name, call?.start]), { kind, name, ...(call && { call }) });
 }
 
 export function addSetMeaning({ setMeanings }: Context, { start }: Identifier, meaning: SetMeaning): void {

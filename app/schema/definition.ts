@@ -11,7 +11,8 @@
  *   bufferTarget      table that ENGINE = Buffer('database', 'table', ...) writes to
  *   dictionarySource  the dictionary of ENGINE = Dictionary('database.name'), or the TABLE that a dictionary loads
  *   mayBeInConfig     true if that dictionary has no database, so it may come from the config of the server
- *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...)
+ *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...). `query` is the query that
+ *                     ClickHouse runs for it
  *   projections       projections of a table, as text
  *   parameters        parameters of a view: {since:Date} is a parameter named since of the type Date
  *   computedNames     expressions that give the name of a dictionary or a Join table: concat('shop', '.countries'). The name
@@ -27,14 +28,24 @@
  *   Buffer with an empty table          no target, the rows are dropped
  *   SOURCE(CLICKHOUSE(TABLE 'name'))    the database of the dictionary, unless DB is given
  *   SOURCE(CLICKHOUSE(QUERY '...'))     the default database of the server, even if DB is given. The same in WHERE '...'
+ *                                       and in EXPRESSION of an attribute
+ *
+ * For a dictionary with a TABLE, ClickHouse writes the query itself (src/Dictionaries/ExternalQueryBuilder.cpp):
+ *
+ *   id UInt64, big UInt64 EXPRESSION amount * 2 ... TABLE 'orders' WHERE 'big > 5'
+ *   SELECT `id`, (amount * 2) AS `big` FROM `shop`.`orders` WHERE big > 5
+ *
+ * So `big` in WHERE is the attribute. `query` has the same text, and `expressions` and `condition` are the ranges in it.
+ * EXPRESSION may be a string with SQL in it, and ClickHouse ignores it if there is a QUERY.
  */
 import type { ChTable } from '@/app/db/tables';
 import {
 	parseCreate,
 	parseEngineDefinition,
-	parseExpressions,
 	parseSelectQuery,
+	quoteIdentifier,
 	textOf,
+	type ColumnDefinition,
 	type CreateStatement,
 	type DictionaryDefinition,
 	type Expression,
@@ -48,7 +59,7 @@ import {
 	type Storage,
 	type TableName,
 } from './parser';
-import { findExpressionNames, findQueryNames, findStatementNames, type NameUse } from './names';
+import { findQueryNames, findStatementNames, type NameUse } from './names';
 import { resolveArgument } from './references';
 import { readRefreshStrategy, type RefreshStrategy } from './refresh';
 import { readEngineLink, type EngineLink } from './rules/engines';
@@ -75,19 +86,25 @@ export type DictionaryLifetime = {
 	max: number;
 };
 
-export type SourceText = {
-	parameter: 'QUERY' | 'WHERE';
+export type AttributeExpression = {
+	attribute: string;
+	original: Expression;
+	range: SourceRange;
+};
+
+export type LoadingQuery = {
 	text: string;
+	tree: Query | null;
 	names: NameUse[];
-	conditions: Expression[];
+	expressions: AttributeExpression[];
+	condition: SourceRange | null;
 };
 
 export type DictionaryLoading = {
 	sourceType: string | null;
 	parameters: SourceParameter[];
 	table: string | null;
-	query: Query | null;
-	sourceText: SourceText | null;
+	query: LoadingQuery | null;
 	unreadable: string[];
 	isRemote: boolean;
 	layout: string | null;
@@ -110,6 +127,8 @@ export type ObjectDefinition = {
 	computedNames: string[];
 	unreadable: string[];
 };
+
+type ComposedQuery = Omit<LoadingQuery, 'tree' | 'names'>;
 
 export type DefinitionText = Pick<ChTable, 'database' | 'createCommand'>;
 
@@ -166,7 +185,7 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		computedNames: [
 			...new Set([
 				...listComputedNames(createCommand, names),
-				...listComputedNames(loading?.sourceText?.text ?? '', loading?.sourceText?.names ?? []),
+				...listComputedNames(loading?.query?.text ?? '', loading?.query?.names ?? []),
 			]),
 		],
 		unreadable: findUnreadable(createCommand, parsed),
@@ -214,42 +233,70 @@ function readLoading(
 			: [];
 	const values: Map<string, string> = new Map(parameters.map(({ name, value }) => [name, value]));
 	const table: string | undefined = values.get('TABLE');
-	const queryText: string | null = values.get('QUERY') || null;
-	const parsedQuery: Parsed<Query> | null = queryText ? parseSelectQuery(queryText) : null;
-	const query: Query | null = parsedQuery?.value ?? null;
-	const condition: string | null = values.get('WHERE') || null;
-	const parsedCondition: Parsed<Expression[]> | null = condition ? parseExpressions(condition) : null;
+	const tableDatabase: string = values.get('DB') || database;
+	const written: string | undefined = values.get('QUERY');
+	const composed: ComposedQuery | null = written
+		? { text: written, expressions: [], condition: null }
+		: table
+			? composeTableQuery(statement, createCommand, tableDatabase, table, values.get('WHERE') ?? '')
+			: null;
+	const parsed: Parsed<Query> | null = composed && parseSelectQuery(composed.text);
+	const tree: Query | null = parsed?.value ?? null;
 	const host: string | undefined = values.get('HOST');
 
 	return {
 		sourceType,
 		parameters,
-		table: table ? `${values.get('DB') || database}.${table}` : null,
-		query,
-		sourceText: queryText
-			? {
-					parameter: 'QUERY',
-					text: queryText,
-					names: query ? findQueryNames(query) : [],
-					conditions: [],
-				}
-			: condition
-				? {
-						parameter: 'WHERE',
-						text: condition,
-						names: findExpressionNames(parsedCondition?.value ?? [], table),
-						conditions: parsedCondition?.value ?? [],
-					}
-				: null,
-		unreadable: [
-			...(queryText ? findUnreadable(queryText, parsedQuery) : []),
-			...(condition ? findUnreadable(condition, parsedCondition) : []),
-		],
+		table: table ? `${tableDatabase}.${table}` : null,
+		query: composed && { ...composed, tree, names: tree ? findQueryNames(tree) : [] },
+		unreadable: composed ? findUnreadable(composed.text, parsed) : [],
 		isRemote: host !== undefined && !loopbackHostRegex.test(host),
 		layout: layout?.name.toUpperCase() ?? null,
 		lifetime: lifetime?.maximum
 			? { min: Number(lifetime.minimum ?? lifetime.maximum), max: Number(lifetime.maximum) }
 			: null,
+	};
+}
+
+function composeTableQuery(
+	{ columns }: CreateStatement,
+	createCommand: string,
+	database: string,
+	table: string,
+	condition: string,
+): ComposedQuery {
+	const attributes: ColumnDefinition[] = (columns?.items ?? []).filter((item) => item.kind === 'column');
+	const expressions: AttributeExpression[] = [];
+	let text = 'SELECT ';
+
+	attributes.forEach(({ name, modifiers }, index) => {
+		const original: Expression | undefined = modifiers.find(({ keyword }) => keyword === 'EXPRESSION')?.expressions[0];
+
+		text += index > 0 ? ', ' : '';
+
+		if (original) {
+			const sql: string = original.kind === 'string' ? original.value : textOf(createCommand, original);
+			const start: number = text.length + 1;
+
+			expressions.push({ attribute: name.text, original, range: { start, end: start + sql.length } });
+			text += `(${sql}) AS `;
+		}
+
+		text += quoteIdentifier(name.text);
+	});
+
+	text += ` FROM ${quoteIdentifier(database)}.${quoteIdentifier(table)}`;
+
+	if (!condition) {
+		return { text, expressions, condition: null };
+	}
+
+	text += ' WHERE ';
+
+	return {
+		text: text + condition,
+		expressions,
+		condition: { start: text.length, end: text.length + condition.length },
 	};
 }
 

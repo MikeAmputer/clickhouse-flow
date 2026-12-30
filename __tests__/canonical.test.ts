@@ -132,6 +132,11 @@ describe('database name', () => {
 			"CREATE DICTIONARY prod.d (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'prod' TABLE 'c' WHERE 'id IN (SELECT id FROM prod.a) AND dictHas(\\'prod.b\\', id)'))",
 			"CREATE DICTIONARY dev.d (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'dev' TABLE 'c' WHERE 'id IN (SELECT id FROM dev.a) AND dictHas(\\'dev.b\\', id)'))",
 		],
+		...['x IN prod.a', "'x IN prod.a'"].map((expression) => [
+			`EXPRESSION of a dictionary: ${expression}`,
+			`CREATE DICTIONARY prod.d (id UInt64, y Bool EXPRESSION ${expression}) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'prod' TABLE 'c'))`,
+			`CREATE DICTIONARY dev.d (id UInt64, y Bool EXPRESSION ${expression.replace('prod', 'dev')}) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'dev' TABLE 'c'))`,
+		]),
 		[
 			'replication path',
 			"ENGINE = ReplicatedMergeTree('/tables/{shard}/prod/events', '{replica}')",

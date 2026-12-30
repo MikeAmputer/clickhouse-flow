@@ -41,7 +41,7 @@ import { explainColumn } from './explanations';
 import { findInRelation, findShared, readParts, shortenName, type FoundColumns } from './identifiers';
 import { addCondition, addInfluences } from './influences';
 import { resolveQuery } from './queries';
-import { strengthen } from './sources';
+import { createSource, strengthen } from './sources';
 import type { CatalogColumn, Condition, NameDatabases, OutputColumn } from './types';
 import { listAsteriskColumns, readComputedKind } from './visibleColumns';
 
@@ -167,6 +167,9 @@ function mergeShared(
 function addRelation(context: Context, scope: Scope, element: SourceElement): void {
 	const { joinModifiers, isUsing, conditions }: SourceElement = element;
 	const relation: Relation = createRelation(context, element, scope);
+
+	context.relations.set(element.start, relation);
+
 	const using: SharedName[] = joinModifiers.includes('NATURAL')
 		? relation.columns
 				.filter(({ name }) => scope.relations.some((left) => hasColumn(left, name)))
@@ -303,28 +306,33 @@ function createFunctionRelation(context: Context, call: FunctionCall, alias: str
 		return createTableRelation(context, viewName, alias);
 	}
 
-	const table = `${call.name}()`;
+	const relation: Relation = createUnknownRelation(alias, columns && generatesRows ? null : call);
 
-	if (!columns) {
-		return createUnknownRelation(alias, table);
-	}
-
-	return {
-		...createUnknownRelation(alias, generatesRows ? null : table),
-		columns: columns.map(({ name, defaultKind }) => ({
-			name,
-			isNameExact: true,
-			computedKind: readComputedKind(defaultKind),
-			sources: generatesRows ? [] : [{ table, column: name, transform: 'copy' }],
-			expressions: [],
-			explanations: [],
-		})),
-		hasUnknownColumns: false,
-	};
+	return columns
+		? {
+				...relation,
+				columns: columns.map(({ name, defaultKind }) => ({
+					name,
+					isNameExact: true,
+					computedKind: readComputedKind(defaultKind),
+					sources: [createSource(relation, name)].filter((source) => source !== null),
+					expressions: [],
+					explanations: [],
+				})),
+				hasUnknownColumns: false,
+			}
+		: relation;
 }
 
-function createUnknownRelation(alias: string | null, table: string | null): Relation {
+function createUnknownRelation(alias: string | null, call: FunctionCall | null): Relation {
 	const names: string[] = alias ? [alias] : [];
 
-	return { names, qualifiers: names, table, columns: [], hasUnknownColumns: true };
+	return {
+		names,
+		qualifiers: names,
+		table: call && `${call.name}()`,
+		...(call && { call }),
+		columns: [],
+		hasUnknownColumns: true,
+	};
 }

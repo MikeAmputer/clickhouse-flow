@@ -11,7 +11,14 @@ export type SourceLocation = {
 };
 
 export type DictionarySource =
-	(SourceLocation & { kind: 'copy'; origin: string; outsideUses: string[] }) | { kind: 'stand-in'; reason: string };
+	| (SourceLocation & {
+			kind: 'copy';
+			origin: string;
+			outsideUses: string[];
+			expressions: ReadonlyMap<string, string>;
+			replaced: ReplacedElement[];
+	  })
+	| { kind: 'stand-in'; reason: string };
 
 export type StandInUsage = {
 	isRead: boolean;
@@ -25,9 +32,15 @@ export const notRealBehavior = 'Not the real behavior.';
 export const shardNumberHint = `${shardNumberColumn} is 0 here unless you fill it. In production it is also 0 in materialized views that run on inserts, while other views read the real number of the shard.`;
 
 export function nameElement({ kind, name }: ColumnListElement): string {
-	return kind === 'column' || kind === 'alias'
-		? `The expression of column ${name}`
-		: `The ${kind} ${name} of this table`;
+	switch (kind) {
+		case 'column':
+		case 'alias':
+			return `The expression of column ${name}`;
+		case 'attribute':
+			return `The EXPRESSION of attribute ${name}`;
+		default:
+			return `The ${kind} ${name} of this table`;
+	}
 }
 
 export function describeOutsideUses(uses: readonly string[]): string {
@@ -40,6 +53,7 @@ export function describeReplacedElements(replaced: readonly ReplacedElement[]): 
 	const effects: Record<ColumnListElement['kind'], string> = {
 		column: `Here such a column gets ${emptyValue}, unless you set it.`,
 		alias: `Here such an ALIAS column always has ${emptyValue}.`,
+		attribute: `Here such an attribute always has ${emptyValue}.`,
 		constraint: 'Such a constraint is left out here, so rows that it would reject are accepted.',
 		index: leftOut,
 		projection: leftOut,

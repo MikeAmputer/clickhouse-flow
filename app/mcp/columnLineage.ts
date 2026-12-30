@@ -8,6 +8,8 @@
  *     madeFromIt    its columns that take their value from the column
  *     feedsIt       its columns that are written into the column
  *     affectsRows   what the column does to its rows, such as `filter`
+ *
+ * `findPossibleUsers` returns the objects that may use a column without a link, such as a view with merge()
  */
 import type {
 	ColumnEdge,
@@ -140,6 +142,16 @@ function describeCondition({ clause, expression }: InfluenceCondition): string {
 function listNames(path: Pick<ColumnPath, 'edges' | 'influences'>): NamedText[] {
 	return listExplanations([path]).flatMap(({ table, explanations }) =>
 		explanations.map(({ name, text }): NamedText => ({ usedIn: table, name, standsFor: text })),
+	);
+}
+
+export function findPossibleUsers({ gaps }: ColumnLineage, columns: readonly ColumnRef[]): Set<string> {
+	return new Set(
+		gaps
+			.filter(({ mayRead, mayWrite }) =>
+				columns.some((column) => mayRead?.(column) === true || mayWrite?.(column) === true),
+			)
+			.map(({ table }) => table),
 	);
 }
 

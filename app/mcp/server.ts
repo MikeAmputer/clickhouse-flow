@@ -40,6 +40,7 @@ import {
 import {
 	describeColumnPath,
 	findColumnUses,
+	findPossibleUsers,
 	type ColumnSide,
 	type ColumnSidePage,
 	type ColumnUse,
@@ -677,8 +678,11 @@ function findQualifiedColumns(schema: Schema, name: string): ColumnRef[] {
 
 function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string): UsageSearch {
 	const owners: ReadonlySet<string> = new Set(columns.map((column) => column.table));
-	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(loadColumnFlow(schema).lineage, columns);
-	const mentions: TableEntry[] = findUsages(schema, name);
+	const { lineage }: ColumnFlow = loadColumnFlow(schema);
+	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(lineage, columns);
+	const possible: ReadonlySet<string> = findPossibleUsers(lineage, columns);
+	const mentions: ReadonlySet<TableEntry> = new Set(findUsages(schema, name));
+	const sorted: TableEntry[] = [...schema.entries.values()].sort((a, b) => a.fullName.localeCompare(b.fullName));
 	const written: ReadonlySet<string> = new Set(
 		[...schema.entries.values()]
 			.filter((entry) => owners.has(entry.fullName) && entry.kind === 'table')
@@ -695,17 +699,18 @@ function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string):
 	const isCertain = ({ fullName }: TableEntry): boolean => owners.has(fullName) || uses.has(fullName);
 	const isLinked = ({ fullName, definition }: TableEntry): boolean =>
 		linked.has(fullName) || listUnreadable(definition).length > 0 || definition.computedNames.length > 0;
-	const uncertain: TableEntry[] = mentions.filter((entry) => !isCertain(entry) && isLinked(entry));
-	const others: TableEntry[] = mentions.filter((entry) => !isCertain(entry) && !isLinked(entry));
+	const isUncertain = (entry: TableEntry): boolean =>
+		!isCertain(entry) && (possible.has(entry.fullName) || (mentions.has(entry) && isLinked(entry)));
+	const uncertain: TableEntry[] = sorted.filter(isUncertain);
+	const others: TableEntry[] = sorted.filter(
+		(entry) => mentions.has(entry) && !isCertain(entry) && !isUncertain(entry),
+	);
 
 	return {
 		name,
 		searchedFor: name,
 		note: `Followed the column ${columns.map((column) => `${column.table}.${column.column}`).join(', ')} itself, one step in each direction. For everything further away, use get_lineage with this column. The lines are those that contain "${name}": an object that reads the column with SELECT * can have none.`,
-		matches: [
-			...[...schema.entries.values()].filter(isCertain).sort((a, b) => a.fullName.localeCompare(b.fullName)),
-			...uncertain,
-		],
+		matches: [...sorted.filter(isCertain), ...uncertain],
 		uses,
 		uncertain: new Set(uncertain.map((entry) => entry.fullName)),
 		otherMentions: others.map((entry) => entry.fullName),
@@ -1191,7 +1196,7 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. otherMentions names objects that contain the name, but do not read from or write to the table. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. uncertain also marks an object that may use the column without a link to its table, such as a view with merge() or remote(), a Merge or Alias table, or a dictionary that loads from another server. otherMentions names objects that contain the name, but have no link to the table and no way to use it that ch-flow knows. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
 				identifier: z.string().trim().min(1).describe('Column, table or other name, or an Enum value, to look for'),

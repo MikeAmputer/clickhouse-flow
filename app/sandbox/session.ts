@@ -873,7 +873,7 @@ function orderByLoading(dictionaries: readonly DictionaryRow[], database: string
 		const dictionary: DictionaryRow | undefined = byName.get(name);
 
 		if (dictionary) {
-			[...dictionary.dependencies, ...listTablesOfCondition(dictionary, database)].forEach(visit);
+			[...dictionary.dependencies, ...listLoadedTables(dictionary, database)].forEach(visit);
 			ordered.push(name);
 		}
 	};
@@ -883,8 +883,8 @@ function orderByLoading(dictionaries: readonly DictionaryRow[], database: string
 	return ordered;
 }
 
-function listTablesOfCondition({ createCommand }: DictionaryRow, database: string): string[] {
-	const names: NameUse[] = readDefinition({ database, createCommand }).loading?.sourceText?.names ?? [];
+function listLoadedTables({ createCommand }: DictionaryRow, database: string): string[] {
+	const names: NameUse[] = readDefinition({ database, createCommand }).loading?.query?.names ?? [];
 	const tables: string[] = [
 		...findReads(names, database, database).map(({ name }) => name),
 		...findLookups(names, database, [database]).flatMap(({ candidates }) => candidates),

@@ -47,7 +47,7 @@ import {
 } from './context';
 import { evaluate } from './expressions';
 import { leaveLambdas } from './lambdas';
-import { mergeSources, strengthen } from './sources';
+import { createSource, mergeSources, strengthen } from './sources';
 import type { ColumnSource } from './types';
 
 export type UsedColumn = {
@@ -299,17 +299,22 @@ function uniteFound(left: FoundColumns, right: FoundColumns): FoundColumns {
 }
 
 function createSharedColumn(relation: Relation, name: string): FoundColumns | null {
-	const { table }: Relation = relation;
+	const source: ColumnSource | null = createSource(relation, name);
+
+	if (!source) {
+		return null;
+	}
+
 	const column: RelationColumn = {
 		name,
 		isNameExact: true,
 		computedKind: null,
-		sources: table === null ? [] : [{ table, column: name, transform: 'copy' }],
+		sources: [source],
 		expressions: [],
 		explanations: [],
 	};
 
-	return table === null ? null : { sources: column.sources, columns: [{ name, column }], relation, qualifiers: 0 };
+	return { sources: column.sources, columns: [{ name, column }], relation, qualifiers: 0 };
 }
 
 function guessTable({ relations }: Scope, parts: readonly string[]): ColumnSource | null {
@@ -320,9 +325,10 @@ function guessTable({ relations }: Scope, parts: readonly string[]): ColumnSourc
 	const possible: Relation[] = (owner ? [owner] : tables).filter(
 		({ hasUnknownColumns }) => hasUnknownColumns || isVirtual,
 	);
-	const table: string | null = possible[0]?.table ?? null;
 
-	return table && (possible.length === 1 || isVirtual) ? { table, column: column.join('.'), transform: 'copy' } : null;
+	return possible.length === 1 || (possible.length > 1 && isVirtual)
+		? createSource(possible[0], column.join('.'))
+		: null;
 }
 
 function findExact(columns: readonly RelationColumn[], parts: readonly string[]): RelationColumn | undefined {

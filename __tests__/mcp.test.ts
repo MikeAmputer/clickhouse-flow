@@ -1224,6 +1224,36 @@ describe('find_usages with a qualified name', () => {
 		});
 	});
 
+	test('marks objects that may use the column without a link as uncertain', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('orders', 'MergeTree', 'CREATE TABLE flow.orders (id String, ref String) ENGINE = MergeTree'),
+				makeTable('copy', 'Alias', "CREATE TABLE flow.copy (id String, ref String) ENGINE = Alias('flow', 'orders')"),
+				makeTable('every', 'View', "CREATE VIEW flow.every AS SELECT * FROM merge('flow', '^orders$')"),
+				makeTable('refs', 'View', "CREATE VIEW flow.refs AS SELECT ref AS id FROM merge('flow', '^orders$')"),
+			]);
+		jest
+			.mocked(getColumns)
+			.mockResolvedValue([
+				makeColumn('orders', 'id'),
+				makeColumn('orders', 'ref'),
+				makeColumn('copy', 'id'),
+				makeColumn('copy', 'ref'),
+				makeColumn('every', 'id'),
+				makeColumn('refs', 'id'),
+			]);
+
+		expect(await find('orders.id')).toMatchObject({
+			matches: [
+				{ table: 'flow.orders' },
+				{ table: 'flow.copy', uncertain: true },
+				{ table: 'flow.every', uncertain: true, lines: [] },
+			],
+			otherMentions: { total: 1, tables: ['flow.refs'] },
+		});
+	});
+
 	test('finds a column whose own name has a dot, together with its table', async () => {
 		jest
 			.mocked(getColumns)

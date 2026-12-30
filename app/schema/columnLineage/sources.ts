@@ -1,6 +1,30 @@
-import type { ColumnSource, Transform } from './types';
+import type { FunctionCall } from '@/app/schema/parser';
+import type { ColumnSource, OutsideRead, ReadColumn, Transform } from './types';
 
 const strengths: Record<Transform, number> = { copy: 0, derive: 1, aggregate: 2 };
+
+export function keyOfSource({ table, column, call }: ReadColumn): string {
+	return JSON.stringify([table, column, call?.start]);
+}
+
+export function createSource(
+	{ table, call }: { table: string | null; call?: FunctionCall },
+	column: string,
+): ColumnSource | null {
+	return table === null ? null : { table, column, transform: 'copy', ...(call && { call }) };
+}
+
+export function listOutsideReads(columns: readonly ReadColumn[]): OutsideRead[] {
+	const reads: Map<FunctionCall, Set<string>> = new Map();
+
+	columns.forEach(({ call, column }) => {
+		if (call) {
+			reads.set(call, (reads.get(call) ?? new Set<string>()).add(column));
+		}
+	});
+
+	return [...reads].map(([call, names]) => ({ call, columns: names }));
+}
 
 export function strengthen(sources: readonly ColumnSource[], transform: Transform): ColumnSource[] {
 	return mergeSources(
@@ -12,7 +36,7 @@ export function mergeSources(sources: readonly ColumnSource[]): ColumnSource[] {
 	const merged: Map<string, ColumnSource> = new Map();
 
 	sources.forEach((source) => {
-		const key: string = JSON.stringify([source.table, source.column]);
+		const key: string = keyOfSource(source);
 		const known: ColumnSource | undefined = merged.get(key);
 
 		if (!known || strengths[source.transform] > strengths[known.transform]) {

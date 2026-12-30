@@ -93,8 +93,11 @@ export const functionRules: readonly FunctionRule[] = [
 	{ names: ['joinGet*'], table: { kind: 'join-table', position: 0, form: 'full-name' }, columnsAt: 1 },
 	{ names: ['dictionary'], table: { kind: 'dictionary-table', position: 0, form: 'full-name' } },
 	{
+		names: ['merge'],
+		table: { kind: 'other', position: 0, form: 'separate', isPattern: true },
+	},
+	{
 		names: [
-			'merge',
 			'hasColumnInTable',
 			'mergeTreeIndex',
 			'mergeTreeProjection',

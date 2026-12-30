@@ -704,7 +704,9 @@ describe('dictionaries', () => {
 			'dict',
 		);
 
-		return readDefinition({ database: 'box', createCommand: createCommand ?? '' }).loading?.sourceText?.text;
+		return readDefinition({ database: 'box', createCommand: createCommand ?? '' }).loading?.parameters.find(
+			({ name }) => name === 'WHERE',
+		)?.value;
 	};
 
 	test('with a condition use the copy for the name of the table', () => {
@@ -1094,15 +1096,59 @@ describe('an engine and a dictionary that read other objects', () => {
 		expect(result.steps.some((step) => step.object === 'd.t')).toBe(false);
 	});
 
-	test('a dictionary is not created when a column of it reads outside the sandbox', () => {
-		const createCommand: string = dictionary.createCommand.replace(
-			'(`id` UInt64)',
-			"(`id` UInt64, `n` String EXPRESSION dictGet('other.dict', 'n', id))",
-		);
-		const result = plan([{ ...dictionary, createCommand }, table('feed')], 'feed');
+	const dictionaryWith = (attribute: string, source = "DB 'd' TABLE 'feed'"): ChTable =>
+		makeObject('dict', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.dict (\`id\` UInt64, \`n\` UInt64 ${attribute}) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LAYOUT(FLAT())`,
+		});
+	const planAttribute = (attribute: string, source?: string): SandboxPlan =>
+		plan([dictionaryWith(attribute, source), table('feed'), table('allowed')], 'feed', {}, ['id', 'n']);
+	const copyWith = (attribute: string): string => `(\`id\` UInt64, \`n\` UInt64 ${attribute}) PRIMARY KEY id`;
 
-		expect(result.problems.get('d.dict')).toBe('A column of it reads other.dict, which is not part of the sandbox.');
-		expect(result.steps.some((step) => step.object === 'd.dict')).toBe(false);
+	test.each([
+		["dictGet('other.dict', 'n', id)", 'reads default.other.dict'],
+		["'dictGet(\\'other.dict\\', \\'n\\', id)'", 'reads other.dict'],
+		["'id IN priv.t'", 'reads priv.t'],
+		["'(SELECT max(id) FROM priv.t)'", 'reads priv.t'],
+		['id IN (vip)', 'reads default.vip'],
+		["'length(file(\\'secret.txt\\'))'", 'calls the function file(), which reads files of the server'],
+	])('an attribute is left empty when its expression reads outside the sandbox: %s', (expression, reason) => {
+		const result = planAttribute(`EXPRESSION ${expression}`);
+
+		expect(result.problems.has('d.dict')).toBe(false);
+		expect(result.warnings.get('d.dict')).toContain(
+			`Not the real behavior. The EXPRESSION of attribute n ${reason.replace('default.other', 'other')}`,
+		);
+		expect(result.warnings.get('d.dict')).toMatch(
+			/Here such an attribute always has the empty value of its type, such as 0 or an empty string\.$/,
+		);
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(
+			copyWith("EXPRESSION 'defaultValueOfTypeName(\\'UInt64\\')'"),
+		);
+	});
+
+	test.each([
+		['EXPRESSION id * 2', 'id * 2'],
+		["EXPRESSION 'id * 2'", 'id * 2'],
+		['EXPRESSION feed.id', `${nameOf('table', 'feed')}.id`],
+		[
+			"EXPRESSION 'id IN (SELECT id FROM d.allowed)'",
+			`id IN (SELECT id FROM ${nameOf('table', 'allowed')} AS \`allowed\`)`,
+		],
+	])('an attribute keeps an expression that reads only the sandbox: %s', (attribute, expected) => {
+		const result = planAttribute(attribute);
+
+		expect(result.warnings.has('d.dict')).toBe(false);
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(copyWith(`EXPRESSION ${quoteString(expected)}`));
+	});
+
+	test.each([
+		['the rows are filled by hand', "HOST 'other' DB 'd' TABLE 'feed'"],
+		['a query returns the attributes', "QUERY 'SELECT id, id AS n FROM d.feed'"],
+	])('an expression is removed when %s', (_, source) => {
+		const result = planAttribute("EXPRESSION 'id IN priv.t'", source);
+
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(copyWith(''));
+		expect(result.warnings.get('d.dict') ?? '').not.toContain('EXPRESSION');
 	});
 });
 

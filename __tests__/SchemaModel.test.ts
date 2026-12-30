@@ -803,6 +803,30 @@ describe('SchemaModel dictionary() table function', () => {
 	});
 });
 
+test.each([
+	["'id IN d.users'", 'd.users'],
+	["'(SELECT max(id) FROM d.users)'", 'd.users'],
+	['id IN (users)', 'default.users'],
+	["dictGet('users', 'id', id)", 'default.users'],
+])('EXPRESSION of a dictionary is a link: %s', (expression, source) => {
+	const createCommand = `CREATE DICTIONARY d.dict (id UInt64, x UInt64 EXPRESSION ${expression}) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'events'))`;
+
+	expect(
+		transitionsOf(
+			[
+				makeTable('d', 'events'),
+				makeTable('d', 'users'),
+				makeTable('default', 'users'),
+				makeTable('d', 'dict', { engine: 'Dictionary', createCommand }),
+			],
+			true,
+		),
+	).toEqual([
+		['d.events', 'd.dict'],
+		[source, 'd.dict'],
+	]);
+});
+
 describe('SchemaModel dictionary source queries', () => {
 	const events = makeTable('d', 'events');
 	const users = makeTable('d', 'users');

@@ -7,7 +7,7 @@ import { readComputedKind, type Catalog, type CatalogColumn, type NameDatabases 
 import { findJoinGetDatabases, serverDefaultDatabase } from './references';
 import type { TableEntry } from './SchemaModel';
 
-export const sourceTextDatabases: NameDatabases = {
+export const loadingDatabases: NameDatabases = {
 	table: serverDefaultDatabase,
 	dictionary: serverDefaultDatabase,
 	joinTable: [serverDefaultDatabase],

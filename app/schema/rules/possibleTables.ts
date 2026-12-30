@@ -1,0 +1,74 @@
+/**
+ * Which tables a function or an engine may read when there is no link to them: the exact table is not known, or it may be
+ * on another server. The result is a test for a table, or null if there is no table in the arguments.
+ *
+ *   merge('shop', '^orders'), Merge(REGEXP('^shop'), '^orders')   every table with a matching name
+ *   merge('^orders'), Merge(currentDatabase(), '^orders')         the same in the database of the object itself
+ *   remote('host', shop.orders), loop(shop.orders), Alias('shop', 'orders')   this table, if it is loaded
+ *   remote('host', merge('shop', '^orders'))                      a function in the arguments is read in the same way
+ *
+ * If a name is computed, any table is possible.
+ */
+import type { Expression, FunctionCall } from '@/app/schema/parser';
+import { createRegexTest, type TextTest } from '@/app/schema/patterns';
+import { findEngineRule } from './engines';
+import { findFunctionRule } from './functions';
+import { readArgumentText, readTableArgument, type TableArgument, type TableArgumentRule } from './tableArguments';
+
+export type TableTest = (database: string, table: string) => boolean;
+
+const isAnything: TextTest = () => true;
+
+export function readPossibleTables(call: FunctionCall, ownDatabase: string): TableTest | null {
+	const rule: TableArgumentRule | null = findFunctionRule(call.name)?.table ?? findEngineRule(call.name)?.table ?? null;
+	const own: TableTest | null =
+		rule && (rule.isPattern ? readPattern(call, ownDatabase) : readTable(call, rule, ownDatabase));
+	const tests: TableTest[] = [
+		own,
+		...(call.arguments ?? []).map((argument) =>
+			argument.kind === 'function' ? readPossibleTables(argument, ownDatabase) : null,
+		),
+	].filter((test) => test !== null);
+
+	return tests.length > 0 ? (database, table) => tests.some((test) => test(database, table)) : null;
+}
+
+function readTable(call: FunctionCall, rule: TableArgumentRule, ownDatabase: string): TableTest | null {
+	const argument: TableArgument | null = readTableArgument(call, rule);
+
+	return argument && ((database, table) => database === (argument.database ?? ownDatabase) && table === argument.table);
+}
+
+function readPattern({ arguments: args }: FunctionCall, ownDatabase: string): TableTest {
+	const [first, second]: Expression[] = args ?? [];
+	const isOwn: TextTest = (database) => database === ownDatabase;
+	const isDatabase: TextTest = second ? readDatabase(first, isOwn) : isOwn;
+	const pattern: string | undefined = readArgumentText(second ?? first)?.text;
+	const isTable: TextTest = (pattern === undefined ? null : createRegexTest(pattern)) ?? isAnything;
+
+	return (database, table) => isDatabase(database) && isTable(table);
+}
+
+function readDatabase(argument: Expression, isOwn: TextTest): TextTest {
+	const name: string | undefined = readArgumentText(argument)?.text;
+
+	if (name !== undefined) {
+		return (database) => database === name;
+	}
+
+	if (argument.kind !== 'function') {
+		return isAnything;
+	}
+
+	switch (argument.name.toLowerCase()) {
+		case 'currentdatabase':
+			return isOwn;
+		case 'regexp': {
+			const pattern: string | undefined = readArgumentText(argument.arguments?.[0])?.text;
+
+			return (pattern === undefined ? null : createRegexTest(pattern)) ?? isAnything;
+		}
+		default:
+			return isAnything;
+	}
+}

@@ -16,11 +16,14 @@
  *
  * The name given to joinGet may also be an identifier and may lack its database, as ClickHouse keeps it as written.
  *
- * A name that lacks its database is left as it is, unless it is an argument of a function. The QUERY and WHERE of a
+ * A name that lacks its database is left as it is, unless it is an argument of a function. The names in the query of a
  * dictionary get the database first, from `addDefaultDatabase` in references.ts.
  *
- * `renameCondition` is for the WHERE of a dictionary. ClickHouse writes `SELECT ... FROM <copy> WHERE <condition>` itself, so
- * the copy cannot get an alias there. `orders.id > 1` gets the full name of the copy instead.
+ * `renameInLoadedTable` is for WHERE and EXPRESSION of a dictionary. ClickHouse writes the query around them itself, see
+ * schema/definition.ts, so the copy cannot get an alias there. `orders.id > 1` gets the full name of the copy instead.
+ *
+ * `rewriteDictionary` gets the new EXPRESSION of each attribute, and removes the ones that it does not get. The copy may
+ * load from a table with the columns of the dictionary itself, and then they are already computed.
  *
  * `composeLocalEngine` takes the engine of a table and drops its replication, storage settings and TTL, unless it must
  * stay.
@@ -74,7 +77,7 @@ export type RenamedSql = {
 };
 
 export type ColumnListElement = {
-	kind: 'column' | 'alias' | 'constraint' | 'index' | 'projection';
+	kind: 'column' | 'alias' | 'attribute' | 'constraint' | 'index' | 'projection';
 	name: string;
 };
 
@@ -93,6 +96,7 @@ export type LocalEngine = RenamedSql & {
 export type DictionaryRewrite = {
 	name: string;
 	source: string;
+	expressions: ReadonlyMap<string, string>;
 };
 
 type RenameRange = (range: SourceRange) => RenamedSql;
@@ -124,18 +128,18 @@ export function renameTables(
 	return createRenamer({ sql, names }, options, otherEdits)(range);
 }
 
-export function renameCondition(
-	{ sql, names }: Omit<NamedSql, 'range'>,
+export function renameInLoadedTable(
+	{ sql, names, range }: Required<NamedSql>,
 	options: RenameOptions,
 	tableMentions: readonly SourceRange[],
-	copy: QualifiedName | null,
+	copy: QualifiedName,
 ): RenamedSql {
 	const mentioned: ReadonlySet<number> = new Set(tableMentions.map(({ start }) => start));
 
 	return renameTables(
-		{ sql, names: names.filter(({ node }) => !mentioned.has(node.start)) },
+		{ sql, names: names.filter(({ node }) => contains(range, node) && !mentioned.has(node.start)), range },
 		options,
-		copy ? tableMentions.map((mention) => replaceRange(mention, quoteTable(copy))) : [],
+		tableMentions.map((mention) => replaceRange(mention, quoteTable(copy))),
 	);
 }
 
@@ -268,9 +272,9 @@ export function rewriteDictionary(
 	createCommand: string,
 	{ statement, names }: { statement: CreateStatement; names: readonly NameUse[] },
 	options: RenameOptions,
-	{ name, source }: DictionaryRewrite,
+	{ name, source, expressions }: DictionaryRewrite,
 ): RenamedSql {
-	const { dictionary } = statement;
+	const { dictionary, columns } = statement;
 	const layout: RegExpMatchArray | null = dictionary?.layout?.name.match(ssdCacheRegex) ?? null;
 	const edits: Edit[] = [
 		replaceRange(statement.name, name),
@@ -279,6 +283,17 @@ export function rewriteDictionary(
 		...(dictionary?.layout && layout
 			? [replaceRange(dictionary.layout, `${layout[1] ?? ''}CACHE(SIZE_IN_CELLS ${cacheSize})`)]
 			: []),
+		...(columns?.items ?? [])
+			.filter((item) => item.kind === 'column')
+			.flatMap(({ name: attribute, modifiers }) => {
+				const expression: string | undefined = expressions.get(attribute.text);
+
+				return modifiers
+					.filter(({ keyword }) => keyword === 'EXPRESSION')
+					.map((modifier) =>
+						replaceRange(modifier, expression === undefined ? '' : `EXPRESSION ${quoteString(expression)}`),
+					);
+			}),
 	];
 
 	return renameTables({ sql: createCommand, names }, options, edits);

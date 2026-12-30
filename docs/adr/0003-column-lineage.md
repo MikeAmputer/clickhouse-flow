@@ -102,12 +102,21 @@ We do not put the explanation into the expression: the result would be a query t
 
 | `via` | What | How columns are matched |
 |---|---|---|
-| `query` | A view, or a dictionary with a `QUERY` | By name. A dictionary matches by position if the names differ |
-| `write` | A materialized view and its target, `Buffer`, `Distributed`, a dictionary with a `TABLE` | By name. `MATERIALIZED` and `ALIAS` columns are never written |
+| `query` | A view, a dictionary with a `QUERY`, or `EXPRESSION` of an attribute | By name. A dictionary matches by position if the names differ |
+| `write` | A materialized view and its target, `Buffer`, `Distributed`, the other attributes of a dictionary with a `TABLE` | By name. `MATERIALIZED` and `ALIAS` columns are never written |
 | `default` | `DEFAULT` of a column | From other columns of the same table. Only possible: the insert may have its own value |
 | `computed` | `MATERIALIZED`, `ALIAS`, `EPHEMERAL` | From other columns of the same table |
 
 ClickHouse makes a name for an expression without an alias: `amount + 1` becomes `plus(amount, 1)`. We do not repeat these rules. Such a column of a view is matched by its position.
+
+For a dictionary with a `TABLE`, ClickHouse writes the query itself. We compose the same text in `definition.ts` and resolve it like any other query:
+
+```sql
+-- id UInt64, big UInt64 EXPRESSION amount * 2 ... TABLE 'orders' WHERE 'big > 5'
+SELECT `id`, (amount * 2) AS `big` FROM `shop`.`orders` WHERE big > 5
+```
+
+So `big` in `WHERE` is the attribute, and an attribute may use another one. `EXPRESSION` may also be a string with SQL in it. The links between tables and the sandbox read the same query.
 
 If something writes to a `Distributed` table, it passes the rows to its local table, and its readers still get all rows of the local table. So the edges go in both directions. The canvas draws one edge between the two tables, but the lineage of a column uses both.
 
@@ -123,12 +132,23 @@ An edge between two tables exists only if the schema model has an edge between t
 | `missing-target` | A materialized view, a `Buffer` or a `Distributed` table writes to a table that is not loaded |
 | `missing-local-table` | The local table of a `Distributed` table is not loaded. It may be on another server |
 | `unknown-columns` | `SELECT * FROM s3('https://example.com/a.csv')`, without a list of columns |
-| `external-source` | `SELECT id FROM remote(...)`. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server |
+| `external-source` | `SELECT id FROM remote(...)`, also if it only filters or joins the rows. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server. |
+| `other-server` | A dictionary with `HOST`, `ENGINE = Remote` |
 | `unresolved-name` | A name that is not a known column |
 | `unmatched-column` | A column of a view that its query does not return |
-| `unsupported` | `untuple(...)`, pipes, `dictGet(concat('shop', '.countries'), ...)`, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries` |
+| `unsupported` | `untuple(...)`, pipes, `dictGet(concat('shop', '.countries'), ...)`, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries`, `ENGINE = Merge` and `ENGINE = Alias` |
 | `unreadable` | Text that the parser could not read |
 | `too-complex` | A query that needs more steps than `maxSteps` in `columnLineageConfig` |
+
+### Columns that may be read
+
+Some objects read a loaded table without a link: `merge('shop', '^orders')`, `remote('host', shop.orders)`, `loop(shop.orders)`, `ENGINE = Alias`, a dictionary from another server. A gap at the object itself is not enough. Someone who wants to drop `orders.amount` looks at `orders` and must see it there.
+
+So such a gap has `mayRead`, a test for one column. A column passes if its table is possible and the object reads this name. If a view writes to such a table, the gap has the same test as `mayWrite`. These are not edges, because the table may be another one, or one of many.
+
+It is a test and not a list, because `merge('shop', '')` may read every table. A trace only tests the columns on its path.
+
+The resolver returns `outsideReads`: each table function that the query reads, with the columns that it takes from it. Two calls of the same function are kept apart. In `merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r`, a column of `o` cannot be one of `refunds`.
 
 ## How much work
 
@@ -152,7 +172,7 @@ The default is 100,000 steps for one query or one default expression, which take
 | | To the sources | To the uses |
 |---|---|---|
 | Influences | Of the tables on the path: they choose the rows of the value | Of the columns on the path: they choose rows somewhere else |
-| Gaps | Of the tables on the path, but not their missing targets | Of the tables that read from the path, if the gap may hide a use, and the missing targets of the tables on the path |
+| Gaps | Of the tables on the path, but not their missing targets, and the gaps that may write a column on the path | Of the tables that read from the path, if the gap may hide a use, the missing targets of the tables on the path, and the gaps that may read a column on the path |
 
 ### In MCP
 
@@ -164,6 +184,7 @@ The default is 100,000 steps for one query or one default expression, which take
 |---|---|
 | Uses the column, also with `SELECT *` | A match that says how |
 | Reads from or writes to the table and contains the word, but no use was found | A match with `uncertain` |
+| May use the column without a link, see `mayRead` and `mayWrite` | A match with `uncertain` |
 | Contains the word and is not linked to the table | Only its name, in `otherMentions` |
 
 ## Check against a real server
@@ -203,6 +224,8 @@ The results, and the reasons for the known differences, are in the [README of th
 | What the names in an expression stand for | `app/schema/columnLineage/explanations.ts` |
 | How to read a function: `dictGet`, `IN`, `arrayJoin`, aggregate functions | `app/schema/rules/functions.ts` |
 | Edges for the whole schema | `app/schema/columnEdges.ts` |
+| The query of a dictionary with a `TABLE` | `app/schema/definition.ts` |
+| Which columns an object may read without a link | `app/schema/possibleReads.ts`, `app/schema/rules/possibleTables.ts` |
 | The warning about too many steps | `app/schema/stepLimit.ts` |
 | The path of one column in both directions | `app/schema/columnTrace.ts` |
 | What the panel and MCP share: gaps as sentences, influences and names listed once | `app/schema/columnSummary.ts` |

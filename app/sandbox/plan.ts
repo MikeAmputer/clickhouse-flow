@@ -3,10 +3,10 @@ import type { ChColumn } from '@/app/db/columns';
 import type { SchemaModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/SchemaModel';
 import { createCatalog } from '@/app/schema/catalog';
 import type { Catalog } from '@/app/schema/columnLineage';
-import type { ObjectDefinition, SourceParameter, SourceText } from '@/app/schema/definition';
+import type { LoadingQuery, ObjectDefinition, SourceParameter } from '@/app/schema/definition';
 import { listPossiblePatterns } from '@/app/schema/innerTables';
-import { findCalls, findMentionedNames, findQueryCalls, findStatementCalls } from '@/app/schema/names';
-import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
+import { findMentionedNames, findQueryCalls, findStatementCalls, type NameUse } from '@/app/schema/names';
+import { quoteIdentifier, quoteString, type CreateStatement, type Query, type SourceRange } from '@/app/schema/parser';
 import { findBaseEngine } from '@/app/schema/rules/engines';
 import { addDefaultDatabase, findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
 import { listStatementNames, resolveSourceNames, type SourceNames } from '@/app/schema/setNames';
@@ -14,9 +14,10 @@ import {
 	composeColumnList,
 	composeLocalEngine,
 	quoteTable,
-	renameCondition,
+	renameInLoadedTable,
 	renameTables,
 	rewriteDictionary,
+	type ColumnListElement,
 	type LocalEngine,
 	type QualifiedName,
 	type RenamedColumnList,
@@ -530,7 +531,11 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 			table.createCommand,
 			{ statement: definition.statement as CreateStatement, names: definition.names },
 			options,
-			{ name, source: `CLICKHOUSE(${parameters})` },
+			{
+				name,
+				source: `CLICKHOUSE(${parameters})`,
+				expressions: source.kind === 'copy' ? source.expressions : new Map(),
+			},
 		);
 
 	addStep(context, {
@@ -544,6 +549,10 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 
 	if (source.kind === 'copy') {
 		addNote(context, fullName, describeDictionary(source));
+
+		if (source.replaced.length > 0) {
+			addWarning(context, fullName, describeReplacedElements(source.replaced));
+		}
 	} else {
 		addWarning(context, fullName, describeDictionary(source));
 	}
@@ -581,16 +590,11 @@ function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): Dict
 		.filter((parameter) => !replacedSourceParameters.has(parameter.name))
 		.map((parameter) => parameter.text);
 
-	const sourceText: SourceText | null = loading?.sourceText ?? null;
-	const renamed: RenamedSql | null = sourceText && renameSourceText(entry, sourceText, context);
-	const { problem, outsideUses }: IsolationCheck = renamed
-		? checkIsolation(
-				renamed,
-				'dictionary',
-				context,
-				sourceText?.parameter === 'WHERE' ? 'Its WHERE condition' : 'Its query',
-			)
-		: { problem: null, outsideUses: [] };
+	const query: LoadingQuery | null = loading?.query ?? null;
+
+	if (!query) {
+		return standIn('ch-flow cannot tell which table it loads from.');
+	}
 
 	if (sourceTable !== null) {
 		const copy: QualifiedName | undefined = context.renames.get(sourceTable);
@@ -599,27 +603,15 @@ function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): Dict
 			return standIn(`It loads from ${sourceTable}, which is not part of the sandbox.`);
 		}
 
-		if (problem !== null) {
-			return standIn(problem);
-		}
-
-		return {
-			kind: 'copy',
-			origin: sourceTable,
-			parameters: [
-				`DB ${quoteString(copy.database)}`,
-				`TABLE ${quoteString(copy.table)}`,
-				...(renamed ? [`WHERE ${quoteString(renamed.sql)}`] : []),
-				...kept,
-			],
-			requires: [copy.table, ...(renamed ? findRequirements(renamed, context) : [])],
-			outsideUses,
-		};
+		return composeTableSource(entry, query, { name: sourceTable, copy }, kept, context);
 	}
 
-	if (!renamed) {
-		return standIn('ch-flow cannot tell which table it loads from.');
-	}
+	const { names }: SourceNames = resolveSourceNames(entry, context.catalog);
+	const renamed: RenamedSql = renameTables(
+		{ sql: query.text, names: addDefaultDatabase(names) },
+		composeLoadingOptions(query, context),
+	);
+	const { problem, outsideUses }: IsolationCheck = checkIsolation(renamed, 'dictionary', context, 'Its query');
 
 	if (problem !== null) {
 		return standIn(problem);
@@ -631,27 +623,75 @@ function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): Dict
 		parameters: [`DB ${quoteString(context.target.database)}`, `QUERY ${quoteString(renamed.sql)}`, ...kept],
 		requires: findRequirements(renamed, context),
 		outsideUses,
+		expressions: new Map(),
+		replaced: [],
 	};
 }
 
-function renameSourceText(
+function composeTableSource(
 	entry: TableEntry,
-	{ text, conditions }: SourceText,
-	{ renames, catalog }: PlanContext,
-): RenamedSql {
-	const { names, tableMentions }: SourceNames = resolveSourceNames(entry, catalog);
-	const query: Query | null = entry.definition.loading?.query ?? null;
+	query: LoadingQuery,
+	{ name: origin, copy }: { name: string; copy: QualifiedName },
+	keptParameters: readonly string[],
+	context: PlanContext,
+): DictionarySource {
+	const { names, tableMentions }: SourceNames = resolveSourceNames(entry, context.catalog);
+	const options: RenameOptions = composeLoadingOptions(query, context);
+	const fullNames: NameUse[] = addDefaultDatabase(names);
+	const rename = (range: SourceRange): RenamedSql =>
+		renameInLoadedTable({ sql: query.text, names: fullNames, range }, options, tableMentions, copy);
+	const condition: RenamedSql | null = query.condition && rename(query.condition);
+	const { problem, outsideUses }: IsolationCheck = condition
+		? checkIsolation(condition, 'dictionary', context, 'Its WHERE condition')
+		: { problem: null, outsideUses: [] };
 
-	return renameCondition(
-		{ sql: text, names: addDefaultDatabase(names) },
-		{
-			renames,
-			defaultDatabase: serverDefaultDatabase,
-			calls: query ? findQueryCalls(query) : findCalls(conditions),
-		},
-		tableMentions,
-		renames.get(entry.definition.dictionarySource ?? '') ?? null,
-	);
+	if (problem !== null) {
+		return { kind: 'stand-in', reason: problem };
+	}
+
+	const expressions = query.expressions.map(({ attribute: name, range }) => {
+		const element: ColumnListElement = { kind: 'attribute', name };
+		const renamed: RenamedSql = rename(range);
+
+		return { element, renamed, check: checkIsolation(renamed, 'dictionary', context, nameElement(element)) };
+	});
+	const used = expressions.filter(({ check }) => check.problem === null);
+
+	return {
+		kind: 'copy',
+		origin,
+		parameters: [
+			`DB ${quoteString(copy.database)}`,
+			`TABLE ${quoteString(copy.table)}`,
+			...(condition ? [`WHERE ${quoteString(condition.sql)}`] : []),
+			...keptParameters,
+		],
+		requires: [
+			copy.table,
+			...(condition ? findRequirements(condition, context) : []),
+			...used.flatMap(({ renamed }) => findRequirements(renamed, context)),
+		],
+		outsideUses: [...outsideUses, ...used.flatMap(({ check }) => check.outsideUses)],
+		expressions: new Map(
+			expressions.map(({ element: { name }, renamed, check }) => [
+				name,
+				check.problem === null ? renamed.sql : composeEmptyValue(entry, name),
+			]),
+		),
+		replaced: expressions.flatMap(({ element, check: { problem } }) =>
+			problem === null ? [] : [{ ...element, problem }],
+		),
+	};
+}
+
+function composeEmptyValue({ columns }: TableEntry, name: string): string {
+	const type: string = columns.find((column) => column.name === name)?.type ?? 'String';
+
+	return `defaultValueOfTypeName(${quoteString(type)})`;
+}
+
+function composeLoadingOptions({ tree }: LoadingQuery, { renames }: PlanContext): RenameOptions {
+	return { renames, defaultDatabase: serverDefaultDatabase, calls: tree ? findQueryCalls(tree) : [] };
 }
 
 function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocation {

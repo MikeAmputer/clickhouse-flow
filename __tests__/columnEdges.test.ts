@@ -1,5 +1,5 @@
 import { SchemaModel } from '@/app/schema/SchemaModel';
-import { resolveColumnLineage, type ColumnLineage } from '@/app/schema/columnEdges';
+import { resolveColumnLineage, type ColumnLineage, type TableGap } from '@/app/schema/columnEdges';
 import type { ChColumn } from '@/app/db/columns';
 import type { ChTable } from '@/app/db/tables';
 
@@ -57,7 +57,24 @@ const defineDictionary = (name: string, columns: string, source: string): TestOb
 		'Dictionary',
 		name,
 		columns,
-		`CREATE DICTIONARY shop.${name} (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LAYOUT(FLAT()) LIFETIME(0)`,
+		`CREATE DICTIONARY shop.${name} (${columns.replaceAll('; ', ' String, ')} String) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LAYOUT(FLAT()) LIFETIME(0)`,
+	);
+
+const defineComputedDictionary = (attributes: Record<string, string>, source: string): TestObject =>
+	define(
+		'Dictionary',
+		'd',
+		Object.keys(attributes).join('; '),
+		`CREATE DICTIONARY shop.d (${Object.entries(attributes)
+			.map(([name, expression]) => `${name} String ${expression && `EXPRESSION ${expression}`}`)
+			.join(', ')}) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LAYOUT(FLAT()) LIFETIME(0)`,
+	);
+
+const listPassed = (test: TableGap['mayRead'], objects: readonly TestObject[]): string[] =>
+	objects.flatMap(({ table: { name }, columns }) =>
+		columns
+			.filter((column) => test?.({ table: `shop.${name}`, column: column.name }))
+			.map((column) => `${name}.${column.name}`),
 	);
 
 const resolveUpTo = (maxSteps: number, ...objects: TestObject[]): ColumnLineage =>
@@ -268,10 +285,55 @@ test('a Distributed table reads an ALIAS of its local table, but does not write 
 
 describe('dictionaries', () => {
 	test('TABLE is matched by name', () => {
-		expect(describeEdges(resolve(orders, defineDictionary('d', 'id; status; other', "TABLE 'orders'")))).toEqual([
+		const lineage: ColumnLineage = resolve(orders, defineDictionary('d', 'id; status; other', "TABLE 'orders'"));
+
+		expect(describeEdges(lineage)).toEqual(['orders.id > d.id copy write', 'orders.status > d.status copy write']);
+		expect(describeGaps(lineage)).toEqual(['d: unresolved-name other']);
+	});
+
+	test('EXPRESSION computes an attribute, also in quotes, from an attribute, or in place of a column with its name', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			defineTable('vip', 'id; name'),
+			defineComputedDictionary(
+				{
+					id: '',
+					status: 'amount + 1',
+					more: "'status * 2'",
+					name: "'(SELECT max(name) FROM shop.vip)'",
+				},
+				"TABLE 'orders' WHERE 'status = 11'",
+			),
+		);
+
+		expect(describeEdges(lineage)).toEqual([
 			'orders.id > d.id copy write',
-			'orders.status > d.status copy write',
+			'orders.amount > d.status derive query',
+			'orders.amount > d.more derive query',
+			'vip.name > d.name aggregate query',
 		]);
+		expect(lineage.edges.flatMap(({ expressions }) => expressions.map(({ text }) => text))).toEqual([
+			'amount + 1',
+			'status * 2',
+			'((SELECT max(name) FROM shop.vip))',
+		]);
+		expect(lineage.influences).toMatchObject([
+			{
+				source: { table: 'shop.orders', column: 'amount' },
+				kind: 'filter',
+				conditions: [{ expression: 'status = 11' }],
+			},
+		]);
+		expect(describeGaps(lineage)).toEqual([]);
+	});
+
+	test('EXPRESSION is ignored if there is a QUERY', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			defineComputedDictionary({ id: '', status: 'amount' }, "QUERY 'SELECT id, status FROM shop.orders'"),
+		);
+
+		expect(describeEdges(lineage)).toEqual(['orders.id > d.id copy query', 'orders.status > d.status copy query']);
 	});
 
 	it.each([
@@ -323,19 +385,31 @@ describe('dictionaries', () => {
 		expect(describeGaps(lineage)).toEqual(['d: unresolved-name lost']);
 	});
 
-	test('the WHERE of a dictionary is not followed if its table is on another server or not loaded', () => {
-		const table: TestObject = defineTable('visits', 'id');
+	test('the WHERE of a dictionary is not followed if its table is not loaded', () => {
+		const lineage: ColumnLineage = resolve(defineDictionary('d', 'id', "TABLE 'lost' WHERE 'id > 1'"));
 
-		expect(
-			resolve(table, defineDictionary('d', 'id', "HOST 'other.example.com' TABLE 'visits' WHERE 'id > 1'")),
-		).toEqual({ edges: [], influences: [], gaps: [] });
-		expect(resolve(table, defineDictionary('d', 'id', "TABLE 'lost' WHERE 'id > 1'")).influences).toEqual([]);
+		expect(lineage.influences).toEqual([]);
+		expect(describeGaps(lineage)).toEqual(['d: missing-table shop.lost']);
 	});
 
-	test('a dictionary from another server has no edges and no gaps', () => {
-		expect(
-			resolve(orders, defineDictionary('d', 'id', "HOST 'other.example.com' QUERY 'SELECT id FROM shop.orders'")),
-		).toEqual({ edges: [], influences: [], gaps: [] });
+	test.each([
+		["TABLE 'orders' WHERE 'status > 1'", 'shop.orders', ['orders.id', 'orders.status']],
+		["QUERY 'SELECT id FROM shop.orders'", '', ['orders.id']],
+		["QUERY 'SELECT id FROM merge(\\'shop\\', \\'^ord\\')'", '', ['orders.id']],
+		["TABLE 'other'", 'shop.other', []],
+	])('a dictionary from another server only may read a table with this name: %s', (source, name, columns) => {
+		const objects: TestObject[] = [orders, defineDictionary('d', 'id', `HOST 'other.example.com' ${source}`)];
+		const { gaps, ...followed }: ColumnLineage = resolve(...objects);
+
+		expect(followed).toEqual({ edges: [], influences: [] });
+		expect(gaps).toMatchObject([{ table: 'shop.d', kind: 'other-server', name }]);
+		expect(listPassed(gaps[0].mayRead, objects)).toEqual(columns);
+	});
+
+	test('a pattern without a database in the QUERY of a dictionary is about the default database', () => {
+		const objects: TestObject[] = [orders, defineDictionary('d', 'id', "QUERY 'SELECT id FROM merge(\\'^ord\\')'")];
+
+		expect(listPassed(resolve(...objects).gaps[0].mayRead, objects)).toEqual([]);
 	});
 });
 
@@ -441,6 +515,88 @@ describe('gaps', () => {
 		expect(lineage.edges).toEqual([]);
 		expect(lineage.influences).toEqual([]);
 		expect(describeGaps(lineage)).toEqual(['v: external-source remote()']);
+	});
+
+	test('a table function that only filters or joins the rows', () => {
+		const query =
+			"SELECT id FROM shop.orders JOIN s3('x', 'CSV', 'key String') AS s ON id = s.key WHERE id IN (SELECT number FROM numbers(3))";
+		const lineage: ColumnLineage = resolve(orders, defineView('v', 'id', query));
+
+		expect(describeEdges(lineage)).toEqual(['orders.id > v.id copy query']);
+		expect(describeGaps(lineage)).toEqual(['v: external-source s3()']);
+	});
+
+	test.each([
+		["merge('shop', '^orders')", 'id', ['orders.id', 'orders_old.id']],
+		["merge('^orders$')", 'id', ['orders.id']],
+		["merge(REGEXP('^sh'), 'old$')", 'id', ['orders_old.id']],
+		["merge('other', '^orders')", 'id', []],
+		['loop(shop.orders)', 'amount', ['orders.amount']],
+		["remote('h', shop.orders)", 'id', ['orders.id']],
+		["cluster('main', 'shop', 'orders')", 'id', ['orders.id']],
+		["mergeTreeIndex('shop', 'orders')", 'id', ['orders.id']],
+		["remote('h', merge('shop', 'old$'))", 'id', ['orders_old.id']],
+		["merge('shop', 'old$')", '*', ['orders_old.id', 'orders_old.price']],
+		["s3('orders')", 'id', []],
+	])('the columns that %s may read: %s', (call, item, expected) => {
+		const objects: TestObject[] = [
+			orders,
+			defineTable('orders_old', 'id; price'),
+			defineView('v', item === '*' ? 'id' : item, `SELECT ${item} FROM ${call}`),
+		];
+
+		expect(listPassed(resolve(...objects).gaps[0].mayRead, objects)).toEqual(expected);
+	});
+
+	test('two calls of the same function read different tables', () => {
+		const objects: TestObject[] = [
+			orders,
+			defineTable('refunds', 'id; amount; reason'),
+			defineView(
+				'v',
+				'id; amount',
+				"SELECT o.id AS id, r.amount AS amount FROM merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r ON o.id = r.id",
+			),
+		];
+		const { gaps }: ColumnLineage = resolve(...objects);
+
+		expect(gaps.map(({ kind, name }) => `${kind} ${name}`)).toEqual([
+			'external-source merge()',
+			'external-source merge()',
+		]);
+		expect(gaps.map(({ mayRead }) => listPassed(mayRead, objects))).toEqual([
+			['orders.id'],
+			['refunds.id', 'refunds.amount'],
+		]);
+	});
+
+	test.each([
+		["Merge('shop', '^ord')", "all: unsupported Merge('shop', '^ord')", ['orders.id']],
+		["Merge(REGEXP('^shop$'), '^ord')", "all: unsupported Merge(REGEXP('^shop$'), '^ord')", ['orders.id']],
+		["Alias('shop', 'orders')", "all: unsupported Alias('shop', 'orders')", ['orders.id']],
+		["Alias('orders')", "all: unsupported Alias('orders')", ['orders.id']],
+		["Remote('h', 'shop', 'orders', 'user', 'secret')", 'all: other-server shop.orders', ['orders.id']],
+		["Remote('h', merge('shop', '^ord'))", 'all: other-server ', ['orders.id']],
+		["Dictionary('lost')", 'all: missing-table lost', []],
+	])('an engine without a link: %s', (engine, gap, reads) => {
+		const objects: TestObject[] = [orders, defineTable('all', 'id; other', engine)];
+		const lineage: ColumnLineage = resolve(...objects);
+
+		expect(lineage.edges).toEqual([]);
+		expect(describeGaps(lineage)).toEqual([gap]);
+		expect(listPassed(lineage.gaps[0].mayRead, objects)).toEqual(reads);
+		expect(lineage.gaps[0].mayWrite).toBeUndefined();
+	});
+
+	test('an engine without a link may also write, if a view writes to it', () => {
+		const objects: TestObject[] = [
+			orders,
+			defineTable('all', 'id', "Alias('shop', 'orders')"),
+			defineTable('raw', 'id'),
+			defineMaterializedView('mv', 'id', 'TO shop.all', 'SELECT id FROM shop.raw'),
+		];
+
+		expect(resolve(...objects).gaps.map(({ mayWrite }) => listPassed(mayWrite, objects))).toEqual([['orders.id']]);
 	});
 
 	test('the inner tables of a TimeSeries table', () => {

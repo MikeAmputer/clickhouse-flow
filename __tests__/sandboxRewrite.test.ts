@@ -1,13 +1,13 @@
 import {
 	composeColumnList,
 	composeLocalEngine as composeEngine,
-	renameCondition,
+	renameInLoadedTable,
 	renameTables,
 	rewriteDictionary,
 	type RenamedSql,
 	type RenameOptions,
 } from '../app/sandbox/rewrite';
-import { readDefinition, type ObjectDefinition } from '../app/schema/definition';
+import { readDefinition, type LoadingQuery, type ObjectDefinition } from '../app/schema/definition';
 import type { TableEntry } from '../app/schema/SchemaModel';
 import { findMentionedNames, findQueryNames } from '../app/schema/names';
 import { parseSelectQuery, quoteIdentifier, quoteString, type CreateStatement } from '../app/schema/parser';
@@ -406,18 +406,19 @@ describe('composeLocalEngine', () => {
 
 describe('rewriteDictionary', () => {
 	const rewrite = (layout: string): string => {
-		const createCommand = `CREATE DICTIONARY shop.d (\`id\` UInt64, \`source\` String) PRIMARY KEY id SOURCE(POSTGRESQL(HOST 'pg' PASSWORD '[HIDDEN]')) LIFETIME(MIN 1 MAX 5) LAYOUT(${layout}) COMMENT 'SOURCE(x)'`;
+		const createCommand = `CREATE DICTIONARY shop.d (\`id\` UInt64 EXPRESSION id + 1, \`source\` String, \`both\` UInt64 DEFAULT 1 EXPRESSION 'id' HIERARCHICAL) PRIMARY KEY id SOURCE(POSTGRESQL(HOST 'pg' PASSWORD '[HIDDEN]')) LIFETIME(MIN 1 MAX 5) LAYOUT(${layout}) COMMENT 'SOURCE(x)'`;
 		const { statement, names } = define(createCommand);
 
 		return rewriteDictionary(createCommand, { statement: statement as CreateStatement, names }, optionsFor([]), {
 			name: '`box`.`d`',
 			source: 'NEW()',
+			expressions: new Map([['both', 'id + 2']]),
 		}).sql;
 	};
 
-	test('replaces the name, the source and the lifetime', () => {
+	test('replaces the name, the source, the lifetime and the expressions', () => {
 		expect(rewrite('HASHED()')).toBe(
-			"CREATE DICTIONARY `box`.`d` (`id` UInt64, `source` String) PRIMARY KEY id SOURCE(NEW()) LIFETIME(0) LAYOUT(HASHED()) COMMENT 'SOURCE(x)'",
+			"CREATE DICTIONARY `box`.`d` (`id` UInt64 , `source` String, `both` UInt64 DEFAULT 1 EXPRESSION 'id + 2' HIERARCHICAL) PRIMARY KEY id SOURCE(NEW()) LIFETIME(0) LAYOUT(HASHED()) COMMENT 'SOURCE(x)'",
 		);
 	});
 
@@ -459,12 +460,16 @@ describe('the source of a dictionary', () => {
 			(name) => columns[name]?.map((column) => ({ name: column, computedKind: null })) ?? null,
 		);
 
-		return renameCondition(
-			{ sql: text, names: addDefaultDatabase(names) },
-			{ ...optionsFor(['default.feed', 'shop.a']), defaultDatabase: 'default' },
-			tableMentions,
-			{ database: 'box', table: 'copy_shop:a' },
-		);
+		const { text: sql, condition } = definition.loading?.query as LoadingQuery;
+		const named = { sql, names: addDefaultDatabase(names) };
+		const options: RenameOptions = { ...optionsFor(['default.feed', 'shop.a']), defaultDatabase: 'default' };
+
+		return condition
+			? renameInLoadedTable({ ...named, range: condition }, options, tableMentions, {
+					database: 'box',
+					table: 'copy_shop:a',
+				})
+			: renameTables(named, options);
 	};
 
 	test.each([

@@ -487,8 +487,8 @@ describe('nested queries', () => {
 	test('a name with a table in front belongs to that table, even if the columns of both tables are not known', () => {
 		const sql = 'SELECT a.x AS x FROM url(1) AS a JOIN (SELECT x FROM s3(1)) AS b ON 1';
 
-		expect(resolve(sql).columns[0].sources).toEqual([{ table: 'url()', column: 'x', transform: 'copy' }]);
-		expect(resolve('SELECT (SELECT max(o.x) FROM s3(1)) AS m FROM url(1) AS o').columns[0].sources).toEqual([
+		expect(resolve(sql).columns[0].sources).toMatchObject([{ table: 'url()', column: 'x', transform: 'copy' }]);
+		expect(resolve('SELECT (SELECT max(o.x) FROM s3(1)) AS m FROM url(1) AS o').columns[0].sources).toMatchObject([
 			{ table: 'url()', column: 'x', transform: 'aggregate' },
 		]);
 	});
@@ -694,10 +694,21 @@ describe('gaps', () => {
 		const { columns, gaps }: QueryLineage = resolve("SELECT a, _file FROM url('https://example.com')");
 
 		expect(gaps).toEqual([]);
-		expect(columns.map(({ sources }) => sources)).toEqual([
+		expect(columns.map(({ sources }) => sources)).toMatchObject([
 			[{ table: 'url()', column: 'a', transform: 'copy' }],
 			[{ table: 'url()', column: '_file', transform: 'copy' }],
 		]);
+	});
+
+	test('the columns of table functions are returned for each call', () => {
+		const sql =
+			"SELECT a.id, b.x + b.y AS s FROM url(1) AS a JOIN url(2) AS b ON a.id = b.id WHERE a.z IN (SELECT k FROM s3(3, 'CSV', 'k String, unused String'))";
+
+		expect(
+			resolve(sql).outsideReads.map(
+				({ call, columns }) => `${textOf(sql, call).slice(0, 6)}: ${[...columns].join(', ')}`,
+			),
+		).toEqual(['url(1): id, z', 'url(2): x, y, id', 's3(3, : k']);
 	});
 
 	test('what is known is returned too', () => {

@@ -16,6 +16,7 @@ import { splitAnd } from '@/app/schema/rules/expressions';
 import type { Context, Environment } from './context';
 import { explainNames } from './explanations';
 import { evaluate } from './expressions';
+import { keyOfSource } from './sources';
 import type { ColumnSource, Condition, InfluenceClause, InfluenceKind } from './types';
 
 export function addCondition(
@@ -44,18 +45,18 @@ export function addInfluences(
 	kind: InfluenceKind,
 	condition: Condition,
 ): void {
-	sources.forEach(({ table, column }) => {
-		const key: string = JSON.stringify([table, column, kind]);
+	sources.forEach(({ transform, ...source }) => {
+		const key: string = JSON.stringify([keyOfSource(source), kind]);
 		const known: readonly Condition[] = context.influences.get(key)?.conditions ?? [];
 
 		const same: Condition | undefined = known.find((other) => isSame(other, condition));
 
 		if (!same) {
-			context.influences.set(key, { table, column, kind, conditions: [...known, condition] });
+			context.influences.set(key, { ...source, kind, conditions: [...known, condition] });
 		} else if (same.explanations.length < condition.explanations.length) {
 			const conditions: Condition[] = known.map((other) => (other === same ? condition : other));
 
-			context.influences.set(key, { table, column, kind, conditions });
+			context.influences.set(key, { ...source, kind, conditions });
 		}
 	});
 }

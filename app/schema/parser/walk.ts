@@ -13,6 +13,8 @@
  *   (WITH 10 AS rate SELECT ... UNION ALL SELECT ...) UNION ALL SELECT ...         not copied into the last one
  *
  * `findSharedSelect` returns that first SELECT. See src/Interpreters/ApplyWithGlobalVisitor.cpp.
+ *
+ * EXPRESSION of a dictionary attribute is not visited: it belongs to the query that loads the dictionary, see definition.ts.
  */
 import type {
 	CommonTable,
@@ -213,7 +215,10 @@ function walkTables(
 
 function listItemExpressions(item: ListItem): (Expression | null)[] {
 	return item.kind === 'column'
-		? [item.default?.expression ?? null, ...item.modifiers.flatMap(({ expressions }) => expressions)]
+		? [
+				item.default?.expression ?? null,
+				...item.modifiers.flatMap(({ keyword, expressions }) => (keyword === 'EXPRESSION' ? [] : expressions)),
+			]
 		: item.expressions;
 }
 

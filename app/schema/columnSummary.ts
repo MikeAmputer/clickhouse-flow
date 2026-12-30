@@ -93,6 +93,8 @@ function describeGap({ kind, name }: TableGap): string {
 			return `reads all columns of ${name}, which are not known`;
 		case 'external-source':
 			return `reads ${name}, which is outside of the loaded schema`;
+		case 'other-server':
+			return `reads ${name ? `${name} on another server` : 'another server'}, which is outside of the loaded schema`;
 		case 'unresolved-name':
 			return `uses ${name}, which is not a known column`;
 		case 'unmatched-column':

@@ -19,7 +19,7 @@
  * name.
  */
 import type { ChTable } from '@/app/db/tables';
-import type { ObjectDefinition, DictionaryLoading } from './definition';
+import type { DictionaryLoading, LoadingQuery, ObjectDefinition } from './definition';
 import { findExpressionNames, type NameUse } from './names';
 import { applyEdits, findFirstFrom, replaceRange, type Edit } from './edits';
 import { nameInnerTablesByOwner } from './innerTables';
@@ -35,6 +35,7 @@ import {
 	parseExpressions,
 	quoteIdentifier,
 	quoteString,
+	textOf,
 	tokenize,
 	unquote,
 	type CreateStatement,
@@ -232,7 +233,7 @@ function findNameEdits({ names, loading }: ObjectDefinition, statement: CreateSt
 		...editNames(names, context),
 		...findEngines(statement).flatMap((engine) => editEnginePath(engine, context)),
 		...(loading?.sourceType === 'CLICKHOUSE' && dictionary?.source?.arguments
-			? editSource(dictionary.source.arguments, loading, context)
+			? editLoading(dictionary.source.arguments, loading, context)
 			: []),
 	];
 }
@@ -352,29 +353,39 @@ function editPathSegment(segment: string, { options, placeholders }: Context): s
 	return isFullName ? `${placeholders.database}${segment.slice(dot)}` : segment;
 }
 
-function editSource(
+const noQuery: LoadingQuery = { text: '', tree: null, names: [], expressions: [], condition: null };
+
+function editLoading(
 	{ pairs }: KeyValueList,
-	{ sourceText }: DictionaryLoading,
+	{ query }: DictionaryLoading,
 	{ options, placeholders }: Context,
 ): Edit[] {
-	return pairs.flatMap(({ key, value, valueText }): Edit[] => {
-		if (key === 'db') {
-			return options.databases.has(valueText) ? [replaceRange(value, quoteString(placeholders.database))] : [];
-		}
-
-		if (key.toUpperCase() !== sourceText?.parameter) {
-			return [];
-		}
-
-		const text: string = applyEdits(sourceText.text, [
-			...editNames(sourceText.names, {
-				options,
-				placeholders: { ...placeholders, qualifier: `${placeholders.database}.` },
-			}),
-		]);
-
-		return text === sourceText.text ? [] : [replaceRange(value, quoteString(text))];
+	const { text, names, expressions, condition }: LoadingQuery = query ?? noQuery;
+	const edits: Edit[] = editNames(names, {
+		options,
+		placeholders: { ...placeholders, qualifier: `${placeholders.database}.` },
 	});
+	const editPart = (original: SourceRange, part: SourceRange, isQuoted: boolean): Edit[] => {
+		const edited: string = applyEdits(text, edits, part);
+
+		return edited === textOf(text, part) ? [] : [replaceRange(original, isQuoted ? quoteString(edited) : edited)];
+	};
+
+	return [
+		...expressions.flatMap(({ original, range }) => editPart(original, range, original.kind === 'string')),
+		...pairs.flatMap(({ key, value, valueText }): Edit[] => {
+			switch (key.toUpperCase()) {
+				case 'DB':
+					return options.databases.has(valueText) ? [replaceRange(value, quoteString(placeholders.database))] : [];
+				case 'QUERY':
+					return editPart(value, { start: 0, end: text.length }, true);
+				case 'WHERE':
+					return condition ? editPart(value, condition, true) : [];
+				default:
+					return [];
+			}
+		}),
+	];
 }
 
 function findMasks({ kind, security, storage, dictionary }: CreateStatement): Edit[] {
