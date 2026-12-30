@@ -49,6 +49,7 @@ type Responses = {
 	expiry?: { now: number; expiresAt: number };
 	viewCommand?: string;
 	customFunctions?: CustomFunction[];
+	unknownSettings?: string[];
 };
 
 const command: jest.Mock = jest.fn();
@@ -77,11 +78,16 @@ const respond = ({
 	expiry,
 	viewCommand = '',
 	customFunctions = [],
+	unknownSettings = [],
 }: Responses): void => {
 	jest.mocked(executeQuery).mockImplementation(async (_, query, params): Promise<never[]> => {
 		const find = (): unknown[] => {
 			if (query.includes('rowIdSettings')) {
 				return [{ now: 1797781524, databases: 1, rowIdSettings: 2 }];
+			}
+
+			if (query.includes('from system.settings\nwhere name in ({names')) {
+				return (params?.names as string[]).filter((name) => !unknownSettings.includes(name)).map((name) => ({ name }));
 			}
 
 			if (query.includes('system.functions')) {
@@ -632,6 +638,26 @@ describe('copying to the clipboard', () => {
 		const [{ query, clickhouse_settings }] = queryText.mock.calls[0];
 
 		expect(Number(clickhouse_settings.max_query_size)).toBeGreaterThan(query.length);
+	});
+
+	test.each([
+		['every setting that the server knows', [], { output_format_json_map_as_array_of_tuples: 0 }],
+		['no setting that an older server would refuse', ['output_format_json_map_as_array_of_tuples'], {}],
+	])('sends %s', async (_, unknownSettings, expected) => {
+		respond({
+			objects: [marker, table],
+			columns: [{ name: 'id', type: 'UInt64', defaultKind: '' }],
+			unknownSettings,
+		});
+		await session().copyText(id, 'd.a', null);
+
+		expect(queryText.mock.calls[0][0].clickhouse_settings).toEqual({
+			date_time_output_format: 'simple',
+			output_format_json_named_tuples_as_objects: 1,
+			output_format_json_quote_64bit_integers: 0,
+			output_format_json_quote_denormals: 1,
+			...expected,
+		});
 	});
 
 	test('refuses a row id that is not one', async () => {

@@ -346,7 +346,7 @@ export class SandboxSession {
 			query_params: source.params,
 			format: transferFormat,
 			clickhouse_settings: this.withConfigured({
-				...copyTextSettings,
+				...(await this.findKnownSettings(copyTextSettings)),
 				...(rowIds && { max_query_size: String(Buffer.byteLength(query) + 10000) }),
 			}),
 		});
@@ -776,6 +776,13 @@ export class SandboxSession {
 		return executeQuery<T>(this.client, query, params);
 	}
 
+	private async findKnownSettings(settings: ClickHouseSettings): Promise<ClickHouseSettings> {
+		const known: { name: string }[] = await this.query(knownSettingsSql, { names: Object.keys(settings) });
+		const names: ReadonlySet<string> = new Set(known.map(({ name }) => name));
+
+		return Object.fromEntries(Object.entries(settings).filter(([name]) => names.has(name)));
+	}
+
 	private async run(
 		id: string,
 		table: string,
@@ -1043,6 +1050,12 @@ select
         from system.settings
         where name in ('enable_time_series_table', 'allow_experimental_time_series_table') and value = '1'
     ) as timeSeriesSettings
+`;
+
+const knownSettingsSql = `
+select name
+from system.settings
+where name in ({names: Array(String)})
 `;
 
 const customFunctionsSql = `
