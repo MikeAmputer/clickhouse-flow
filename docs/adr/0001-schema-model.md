@@ -124,6 +124,8 @@ The source of a dictionary may read other tables and dictionaries, in its `QUERY
 
 A view with parameters is read like a function: `SELECT * FROM shop.recent(days = 7)`. `readViewCall` in `functions.ts` tells them apart: all arguments of such a view have names, and no function of this name is in the list. Newer versions of ClickHouse hide the values in a saved view, `shop.recent(days = '[HIDDEN]')`, so the sandbox cannot create a view that reads it. The query of a dictionary keeps them.
 
+The parameters themselves, as in `{days:UInt32}`, are in `parameters` of the definition, with their types. The parser searches the whole statement for them, because they may stand anywhere in the query, also as the name of a column: `{column:Identifier}`.
+
 A name after `IN` may be a table, a column or an alias. `setNames.ts` asks column lineage which one it is, so links and the sandbox follow the same order as ClickHouse.
 
 The name of a dictionary or a `Join` table may also be computed: `dictGet(concat('shop', '.countries'), ...)`. It is known only when the query runs, so there is no link. `computedNames` of the definition lists such expressions: the canvas and MCP warn about them, and the sandbox does not create such a view, unless `allowComputedNames` allows it.

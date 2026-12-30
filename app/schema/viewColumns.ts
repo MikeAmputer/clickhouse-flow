@@ -11,7 +11,7 @@
 import type { ChColumn } from '@/app/db/columns';
 import { createCatalog, findQueryDatabases } from './catalog';
 import { resolveQueryColumns, type OutputColumn } from './columnLineage';
-import { textOf, type CreateStatement } from './parser';
+import { textOf, type CreateStatement, type ItemList } from './parser';
 import { findReads } from './references';
 import type { TableEntry } from './SchemaModel';
 
@@ -25,11 +25,17 @@ export function addViewColumns(entries: ReadonlyMap<string, TableEntry>): void {
 
 		const { query, columns: columnList }: Partial<CreateStatement> = definition.statement ?? {};
 
-		if (kind !== 'view' || columns.length > 0 || columnList || !query || visited.has(entry)) {
+		if (kind !== 'view' || columns.length > 0 || !query || visited.has(entry)) {
 			return;
 		}
 
 		visited.add(entry);
+
+		if (columnList) {
+			columns.push(...(definition.parameters.length > 0 ? listDeclaredColumns(entry, columnList) : []));
+			return;
+		}
+
 		findReads(definition.names, table.database, null).forEach(({ name }) => {
 			const read: TableEntry | undefined = entries.get(name);
 
@@ -45,19 +51,35 @@ export function addViewColumns(entries: ReadonlyMap<string, TableEntry>): void {
 				createCatalog(entries),
 				findQueryDatabases(table),
 				maxSteps,
-			).columns.map((column, index): ChColumn => ({
-				database: table.database,
-				table: table.name,
-				name: readColumnName(table.createCommand, column),
-				type: '',
-				position: index + 1,
-				defaultKind: '',
-				defaultExpression: '',
-			})),
+			).columns.map((column, index) =>
+				composeColumn(entry, readColumnName(table.createCommand, column), '', index + 1),
+			),
 		);
 	};
 
 	entries.forEach(visit);
+}
+
+function listDeclaredColumns(entry: TableEntry, { items }: ItemList): ChColumn[] {
+	const { createCommand }: TableEntry['table'] = entry.table;
+
+	return items
+		.flatMap((item) => (item.kind === 'column' ? [item] : []))
+		.map(({ name, type }, index) =>
+			composeColumn(entry, name.text, type ? textOf(createCommand, type) : '', index + 1),
+		);
+}
+
+function composeColumn({ table }: TableEntry, name: string, type: string, position: number): ChColumn {
+	return {
+		database: table.database,
+		table: table.name,
+		name,
+		type,
+		position,
+		defaultKind: '',
+		defaultExpression: '',
+	};
 }
 
 function readColumnName(sql: string, { name, isNameExact, expressions: [first] }: OutputColumn): string {

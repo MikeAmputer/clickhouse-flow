@@ -11,7 +11,15 @@ import { isTransferText } from '../../sandbox/transfer';
 import { rowColors } from '../columnLineage/colors';
 import SandboxResizeHandle from './SandboxResizeHandle';
 import SandboxTextBox from './SandboxTextBox';
-import { EnumSelect, FieldWidthsContext, TextInput, ValueItems, mutedStyle, type FieldWidths } from './SandboxValues';
+import {
+	EnumSelect,
+	FieldWidthsContext,
+	TextInput,
+	ValueItems,
+	useFieldWidths,
+	mutedStyle,
+	type FieldWidths,
+} from './SandboxValues';
 
 export type SandboxDraft = {
 	key: number;
@@ -198,14 +206,7 @@ const SandboxGrid: React.FC<SandboxGridProps> = (props) => {
 	const [detailHeights, setDetailHeights] = useState<Record<string, number>>({});
 	const [resized, setResized] = useState<Record<string, number>>({});
 	const [detailWidths, setDetailWidths] = useState<ReadonlyMap<number, DetailWidth>>(new Map());
-	const [resizedFields, setResizedFields] = useState<FieldWidths['widths']>({});
-	const fieldWidths = useMemo<FieldWidths>(
-		() => ({
-			widths: resizedFields,
-			onResize: (path, width) => setResizedFields((current) => ({ ...current, [path]: width })),
-		}),
-		[resizedFields],
-	);
+	const fieldWidths: FieldWidths = useFieldWidths();
 
 	const measured = useMemo<ColumnWidths>(() => measureColumns(columns, rows, drafts), [columns, rows, drafts]);
 	const widths = useMemo<number[]>(

@@ -1,4 +1,4 @@
-import { SchemaModel, type EdgeType } from '../app/schema/SchemaModel';
+import { SchemaModel, type EdgeType, type TableEntry } from '../app/schema/SchemaModel';
 import type { ChTable } from '../app/db/tables';
 import type { ChColumn } from '../app/db/columns';
 
@@ -1000,6 +1000,48 @@ describe('SchemaModel views with parameters', () => {
 
 		expect(describe('d.pv')).toEqual(['1 id', '2 name', "3 concat(name, 'x')"]);
 		expect(describe('d.a_outer')).toEqual(describe('d.pv'));
+	});
+
+	test('a list of columns gives the names and the types', () => {
+		const listed: ChTable = makePlainView(
+			'pv',
+			'CREATE VIEW d.pv (`id` UInt64, `big total` Decimal(18, 2)) AS SELECT * FROM d.users WHERE id > {min:UInt32}',
+		);
+
+		expect(new SchemaModel([users, listed], [], true).getEntries().get('d.pv')?.columns).toMatchObject([
+			{ name: 'id', type: 'UInt64', position: 1 },
+			{ name: 'big total', type: 'Decimal(18, 2)', position: 2 },
+		]);
+	});
+
+	test.each([
+		[
+			"SELECT {a:UInt32} AS x, {b : Array(Enum8('it''s' = 1))} FROM (SELECT 1 LIMIT {n:UInt8}) WHERE x < {a:UInt32}",
+			['a UInt32', "b Array(Enum8('it''s' = 1))", 'n UInt8'],
+		],
+		[
+			'SELECT 1 AS {name:Identifier}, u.{column:Identifier} FROM d.users AS u',
+			['name Identifier', 'column Identifier'],
+		],
+		["SELECT '{a:UInt32}', {'k': 1}, {} /* {b:String} */ FROM d.users", []],
+		['WITH {a:Date} AS x SELECT x UNION ALL SELECT {b:Nullable(Date)}', ['a Date', 'b Nullable(Date)']],
+	])('the parameters of %s', (query, expected) => {
+		const entry = new SchemaModel([users, makePlainView('v', `CREATE VIEW d.v AS ${query}`)], [], true)
+			.getEntries()
+			.get('d.v');
+
+		expect(entry?.definition.parameters.map(({ name, type }) => `${name} ${type}`)).toEqual(expected);
+		expect(entry?.definition.unreadable).toEqual([]);
+	});
+
+	test('a parameter is found next to text that the parser cannot read', () => {
+		const command = 'CREATE VIEW d.v AS SELECT * FROM d.box:listed(ids = {list:Array(UInt32)})';
+		const { definition }: TableEntry = new SchemaModel([makePlainView('v', command)], [], true)
+			.getEntries()
+			.get('d.v') as TableEntry;
+
+		expect(definition.unreadable).not.toEqual([]);
+		expect(definition.parameters).toEqual([{ name: 'list', type: 'Array(UInt32)' }]);
 	});
 
 	test('a view with a list of columns gets no other ones', () => {

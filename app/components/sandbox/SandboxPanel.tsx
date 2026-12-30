@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Alert, Button, CircularProgress, Dialog } from '@mui/material';
 import type { ColumnRef } from '../../schema/columnLineage';
+import type { ViewParameter } from '../../schema/definition';
 import { insertSandboxRows, type SandboxFailure } from '../../sandbox/actions';
 import {
 	findSandboxObject,
@@ -15,7 +16,13 @@ import type { ActiveSandbox } from '../../sandbox/useSandbox';
 import { formatDefinition } from '../DiffPanel';
 import type { SandboxDraft } from './SandboxGrid';
 import SandboxMaterializedView from './SandboxMaterializedView';
-import SandboxTable, { composeOutcome, countRows, type RunInSandbox, type SandboxMessage } from './SandboxTable';
+import SandboxTable, {
+	composeOutcome,
+	countRows,
+	type ParameterValues,
+	type RunInSandbox,
+	type SandboxMessage,
+} from './SandboxTable';
 import { PanelSeparator, dialogButtonStyle } from './SandboxToolbar';
 import type { TableProps } from '../TableCard';
 
@@ -43,6 +50,7 @@ type ShownMessages = {
 	messages: SandboxMessage[];
 };
 
+const noParameters: readonly ViewParameter[] = [];
 const panelTabs: readonly PanelTab[] = ['Data', 'Definition'];
 const initialHeight = 320;
 const minHeight = 140;
@@ -157,6 +165,8 @@ type SandboxTablesProps = SandboxPanelProps & {
 const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 	const { id, sandbox, selection, tables, pickedColumn, height, allowsRealData, maxRows, onSelect, onReopen } = props;
 	const [drafts, setDrafts] = useState<TableDrafts>({ table: sandbox.selected, rows: [] });
+	const [parameterValues, setParameterValues] = useState<ReadonlyMap<string, ParameterValues>>(new Map());
+	const [closedParameters, setClosedParameters] = useState<ReadonlySet<string>>(new Set());
 	const [shownMessages, setShownMessages] = useState<ShownMessages | null>(null);
 	const [cutOffTable, setCutOffTable] = useState<string | null>(null);
 	const [isBusy, setBusy] = useState<boolean>(false);
@@ -379,6 +389,9 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					engine={tables.get(stored)?.engine ?? ''}
 					copyEngine={shown?.engine ?? tables.get(stored)?.engine ?? ''}
 					hasProjections={Boolean(tables.get(stored)?.projections?.length)}
+					parameters={tables.get(stored)?.parameters ?? noParameters}
+					parameterValues={parameterValues.get(stored)}
+					areParametersOpen={!closedParameters.has(stored)}
 					allowsRealData={allowsRealData}
 					maxRows={props.maxRows}
 					role={role}
@@ -390,6 +403,14 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					isBusy={isBusy}
 					run={run}
 					onDraftsChange={(rows) => setDrafts({ table: current, rows })}
+					onParametersChange={(values) => setParameterValues((all) => new Map(all).set(stored, values))}
+					onParametersToggle={() =>
+						setClosedParameters((closed) =>
+							closed.has(stored)
+								? new Set([...closed].filter((view) => view !== stored))
+								: new Set([...closed, stored]),
+						)
+					}
 					onSave={save}
 					onMessage={onMessage}
 					onReadError={onReadError}

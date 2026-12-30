@@ -13,6 +13,7 @@
  *   mayBeInConfig     true if that dictionary has no database, so it may come from the config of the server
  *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...)
  *   projections       projections of a table, as text
+ *   parameters        parameters of a view: {since:Date} is a parameter named since of the type Date
  *   computedNames     expressions that give the name of a dictionary or a Join table: concat('shop', '.countries'). The name
  *                     is known only when the query runs, so there is no link to that table
  *   unreadable        parts of the statement that the parser could not read, usually none
@@ -58,6 +59,11 @@ export type Projection = {
 	options: string;
 };
 
+export type ViewParameter = {
+	name: string;
+	type: string;
+};
+
 export type SourceParameter = {
 	name: string;
 	value: string;
@@ -100,6 +106,7 @@ export type ObjectDefinition = {
 	dictionarySource: string | null;
 	mayBeInConfig: boolean;
 	projections: Projection[];
+	parameters: ViewParameter[];
 	computedNames: string[];
 	unreadable: string[];
 };
@@ -152,6 +159,10 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		dictionarySource: link?.kind === 'dictionary' ? linkedTable : (loading?.table ?? null),
 		mayBeInConfig: link?.kind === 'dictionary' && link.table.database === null,
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
+		parameters: (statement?.parameters ?? []).map(({ name, type }) => ({
+			name: name.text,
+			type: textOf(createCommand, type),
+		})),
 		computedNames: [
 			...new Set([
 				...listComputedNames(createCommand, names),

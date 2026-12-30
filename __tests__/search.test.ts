@@ -24,6 +24,7 @@ function makeTable(fullName: string, presentationName: string, columnNames: stri
 		primaryKey: '',
 		samplingKey: '',
 		computedNames: [],
+		parameters: [],
 		refreshable: null,
 		asSelect: null,
 		createCommand: '',

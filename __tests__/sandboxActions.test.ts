@@ -234,13 +234,13 @@ test('rows and row ids are sent as text in an object, because server actions ref
 	await insertSandboxRows(id, 'd.a', { rows: '[{"id":"1"},{"id":null}]' });
 	await deleteSandboxRows(id, 'd.a', { rowIds: 'all/1/0,all/1/1' });
 	await copySandboxText(id, 'd.a', { rowIds: 'all/1/0,all/1/1' });
-	await copySandboxText(id, 'd.a', null);
+	await copySandboxText(id, 'd.a', null, { values: '{"min":"1","max":null}' });
 
 	expect(session.insert).toHaveBeenCalledWith(id, 'd.a', [{ id: '1' }, { id: null }]);
 	expect(session.deleteRows).toHaveBeenCalledWith(id, 'd.a', ['all/1/0', 'all/1/1']);
 	expect(session.copyText.mock.calls).toEqual([
-		[id, 'd.a', ['all/1/0', 'all/1/1']],
-		[id, 'd.a', null],
+		[id, 'd.a', ['all/1/0', 'all/1/1'], {}],
+		[id, 'd.a', null, { min: '1', max: null }],
 	]);
 });
 

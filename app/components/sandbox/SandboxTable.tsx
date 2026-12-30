@@ -11,6 +11,7 @@ import ContentPasteIcon from '@mui/icons-material/ContentPaste';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
 import DownloadIcon from '@mui/icons-material/FileDownloadOutlined';
 import LayersClearIcon from '@mui/icons-material/LayersClear';
+import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SaveIcon from '@mui/icons-material/SaveOutlined';
 import {
@@ -23,6 +24,7 @@ import {
 	type CopyTextResult,
 	type ReadSandboxResult,
 	type SandboxFailure,
+	type SerializedValues,
 } from '../../sandbox/actions';
 import {
 	canCopyRows,
@@ -31,7 +33,9 @@ import {
 	type SandboxRole,
 	type SandboxSelection,
 } from '../../sandbox/selection';
+import type { ViewParameter } from '../../schema/definition';
 import type { SandboxCell, SandboxInputRow, SandboxTableData } from '../../sandbox/session';
+import { composeStartValues, listMissingValues } from '../../sandbox/viewParameters';
 import { composeFakeRows } from '../../sandbox/fakeRows';
 import { writeClipboard } from '../../sandbox/clipboard';
 import {
@@ -43,6 +47,7 @@ import {
 } from '../../sandbox/transfer';
 import { GenerateDialog, PasteDialog, RowCountDialog } from './SandboxDialogs';
 import SandboxGrid, { type SandboxDraft, type SandboxDraftChanges } from './SandboxGrid';
+import SandboxParameters from './SandboxParameters';
 import { ReadOnlyContext } from './SandboxValues';
 import { PanelButton, PanelMenu, PanelSeparator, type PanelChoice } from './SandboxToolbar';
 
@@ -59,6 +64,11 @@ export function composeOutcome(done: string, failures: string[]): SandboxMessage
 
 export type RunInSandbox = <T extends { ok: true }>(action: () => Promise<T | SandboxFailure>) => Promise<T | null>;
 
+export type ParameterValues = {
+	typed: SandboxInputRow;
+	applied: SandboxInputRow | null;
+};
+
 export type SandboxTableProps = {
 	configName: string;
 	id: string;
@@ -66,6 +76,9 @@ export type SandboxTableProps = {
 	engine: string;
 	copyEngine: string;
 	hasProjections: boolean;
+	parameters: readonly ViewParameter[];
+	parameterValues: ParameterValues | undefined;
+	areParametersOpen: boolean;
 	allowsRealData: boolean;
 	maxRows: number;
 	role: SandboxRole;
@@ -77,6 +90,8 @@ export type SandboxTableProps = {
 	isBusy: boolean;
 	run: RunInSandbox;
 	onDraftsChange: (drafts: SandboxDraft[]) => void;
+	onParametersChange: (values: ParameterValues) => void;
+	onParametersToggle: () => void;
 	onSave: () => void;
 	onMessage: (...messages: SandboxMessage[]) => void;
 	onReadError: (error: string) => void;
@@ -88,6 +103,7 @@ type LoadedTable = {
 	data: SandboxTableData | null;
 	isMerged: boolean;
 	version: number;
+	values: SandboxInputRow | null;
 };
 
 type OpenDialog = 'paste' | 'generate' | 'copy';
@@ -105,6 +121,8 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 		engine,
 		copyEngine,
 		hasProjections,
+		parameters,
+		parameterValues,
 		allowsRealData,
 		maxRows,
 		role,
@@ -114,6 +132,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 		isBusy,
 		run,
 		onDraftsChange,
+		onParametersChange,
 		onMessage,
 		onReadError,
 		onRead,
@@ -128,12 +147,22 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 	const [notice, setNotice] = useState<string | null>(null);
 
 	const requested: number = version + reloads;
-	const isLoading: boolean = loaded?.version !== requested || loaded.isMerged !== isMerged;
+	const { typed, applied }: ParameterValues = parameterValues ?? {
+		typed: composeStartValues(parameters),
+		applied: null,
+	};
+	const needsValues: boolean = parameters.length > 0 && applied === null;
+	const isLoading: boolean =
+		!needsValues && (loaded?.version !== requested || loaded.isMerged !== isMerged || loaded.values !== applied);
 
 	useEffect(() => {
+		if (needsValues) {
+			return;
+		}
+
 		let isOutdated = false;
 
-		readSandboxTable(id, table, isMerged)
+		readSandboxTable(id, table, isMerged, serializeValues(applied))
 			.catch((error: unknown): ReadSandboxResult => {
 				console.error(`Failed to read "${table}" in the sandbox:`, error);
 
@@ -155,14 +184,14 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 
 				onRead(result.ok && result.data.hasMore);
 
-				setLoaded({ data: result.ok ? result.data : null, isMerged, version: requested });
+				setLoaded({ data: result.ok ? result.data : null, isMerged, version: requested, values: applied });
 				setSelected(new Set());
 			});
 
 		return () => {
 			isOutdated = true;
 		};
-	}, [id, table, isMerged, requested, onGone, onReadError, onRead]);
+	}, [id, table, isMerged, requested, needsValues, applied, onGone, onReadError, onRead]);
 
 	const data: SandboxTableData | null = loaded?.data ?? null;
 	const rows: readonly SandboxCell[][] = data?.rows ?? [];
@@ -170,6 +199,18 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 	const isView: boolean = isViewRole(role);
 	const isReadOnly: boolean = !isView && data !== null && !data.canInsert;
 	const isLocked: boolean = isBusy || isLoading;
+	const missingValues: string[] = listMissingValues(parameters, typed);
+
+	const applyValues = (): void => {
+		if (isLocked || missingValues.length > 0) {
+			return;
+		}
+
+		const values: SandboxInputRow = { ...typed };
+
+		onMessage();
+		onParametersChange({ typed: values, applied: values });
+	};
 
 	const selectedRows: number[] = Array.from(selected)
 		.filter((index) => index < rows.length)
@@ -323,6 +364,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 				id,
 				table,
 				hasSelection ? { rowIds: selectedIds.join(',') } : null,
+				serializeValues(applied),
 			);
 
 			if (!result.ok) {
@@ -461,6 +503,24 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 					</>
 				)}
 
+				{parameters.length > 0 && (
+					<>
+						<PanelButton
+							label="Show rows"
+							icon={PlayArrowIcon}
+							disabled={isLocked || missingValues.length > 0}
+							isHighlighted={typed !== applied}
+							hint={
+								missingValues.length > 0
+									? `Enter a value first: ${missingValues.join(', ')}`
+									: 'Read the view with the values below (Enter)'
+							}
+							onClick={applyValues}
+						/>
+						<PanelSeparator />
+					</>
+				)}
+
 				<PanelButton
 					label="Copy"
 					icon={CopyAllIcon}
@@ -510,7 +570,7 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 				<PanelButton
 					label="Reload"
 					icon={RefreshIcon}
-					disabled={isLocked}
+					disabled={isLocked || needsValues}
 					onClick={() => {
 						onMessage();
 						setReloads(reloads + 1);
@@ -518,6 +578,19 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 				/>
 				<PanelMenu label="Clear" icon={LayersClearIcon} disabled={isBusy} choices={clearChoices} />
 			</div>
+
+			{parameters.length > 0 && (
+				<ReadOnlyContext.Provider value={isLocked}>
+					<SandboxParameters
+						parameters={parameters}
+						values={typed}
+						isOpen={props.areParametersOpen}
+						onChange={(values) => onParametersChange({ typed: values, applied })}
+						onEnter={applyValues}
+						onToggle={props.onParametersToggle}
+					/>
+				</ReadOnlyContext.Provider>
+			)}
 
 			{data?.hint && <div style={{ padding: '4px 16px', fontSize: 13, color: '#555' }}>{data.hint}</div>}
 
@@ -538,8 +611,20 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 					/>
 				</ReadOnlyContext.Provider>
 			) : (
-				<div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+				<div
+					style={{
+						flex: 1,
+						display: 'flex',
+						alignItems: 'center',
+						justifyContent: 'center',
+						minHeight: 0,
+						overflow: 'hidden',
+					}}
+				>
 					{isLoading && <CircularProgress size={24} aria-label="Loading rows" style={{ color: '#000' }} />}
+					{needsValues && (
+						<span style={{ fontSize: 13, color: '#555' }}>Enter the parameters and press Show rows.</span>
+					)}
 				</div>
 			)}
 
@@ -608,6 +693,10 @@ const SandboxTable: React.FC<SandboxTableProps> = (props) => {
 		</div>
 	);
 };
+
+function serializeValues(values: SandboxInputRow | null): SerializedValues | null {
+	return values && { values: JSON.stringify(values) };
+}
 
 function describeDelete(
 	cannotIdentify: boolean,

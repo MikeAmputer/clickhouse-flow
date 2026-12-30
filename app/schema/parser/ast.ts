@@ -357,7 +357,13 @@ export type CreateStatement = SourceRange & {
 	asTable: TableName | null;
 	asFunction: FunctionCall | null;
 	query: Query | null;
+	parameters: QueryParameter[];
 	comment: StringLiteral | null;
+};
+
+export type QueryParameter = SourceRange & {
+	name: Name;
+	type: DataType;
 };
 
 export type Parsed<T> = {

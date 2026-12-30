@@ -7,6 +7,7 @@ import { rowColors } from './columnLineage/colors';
 import type { ColumnMark } from './columnLineage/traceView';
 import TransformExpression from './columnLineage/TransformExpression';
 import { diffColors } from '../ui/diffColors';
+import { definitionStyle, definitionTooltipProps } from '../ui/definitionTooltip';
 import { columnMatches, enumValueMatches, normalizeQuery } from '../canvas/search';
 
 export type ColumnDiffProps = {
@@ -46,14 +47,6 @@ const guideStyle: React.CSSProperties = {
 	bottom: 0,
 	width: 1,
 	backgroundColor: '#999',
-};
-const definitionStyle: React.CSSProperties = {
-	fontFamily: 'monospace',
-	whiteSpace: 'pre-wrap',
-	overflowWrap: 'anywhere',
-};
-const tooltipSlotProps = {
-	tooltip: { sx: { backgroundColor: '#424242', maxWidth: 480, maxHeight: '60vh', overflowY: 'auto' } },
 };
 const expandButtonStyle = {
 	height: 20,
@@ -148,7 +141,7 @@ const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, mark,
 			>
 				{tooltip || column.definition ? (
 					<Tooltip
-						slotProps={column.definition ? tooltipSlotProps : undefined}
+						slotProps={column.definition ? definitionTooltipProps : undefined}
 						title={
 							<>
 								{tooltip && <div style={{ whiteSpace: 'pre-line' }}>{tooltip}</div>}

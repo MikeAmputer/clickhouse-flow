@@ -47,6 +47,7 @@ type Responses = {
 	triggers?: { database: string; name: string; views: string[] }[];
 	dictionaries?: { name: string; dependencies: string[]; createCommand?: string }[];
 	expiry?: { now: number; expiresAt: number };
+	viewCommand?: string;
 	customFunctions?: CustomFunction[];
 };
 
@@ -74,6 +75,7 @@ const respond = ({
 	triggers = [],
 	dictionaries = [],
 	expiry,
+	viewCommand = '',
 	customFunctions = [],
 }: Responses): void => {
 	jest.mocked(executeQuery).mockImplementation(async (_, query, params): Promise<never[]> => {
@@ -96,6 +98,10 @@ const respond = ({
 
 			if (query.includes('dependencies_table')) {
 				return triggers;
+			}
+
+			if (query.includes('create_table_query as createCommand\nfrom system.tables')) {
+				return [{ createCommand: viewCommand }];
 			}
 
 			if (query.includes('system.columns')) {
@@ -143,8 +149,8 @@ beforeEach(() => {
 		command,
 		insert,
 		exec,
-		query: async (request: { query: string }) => ({
-			json: () => queryCells(request.query),
+		query: async (request: { query: string; query_params?: Record<string, unknown> }) => ({
+			json: () => queryCells(request.query, request.query_params),
 			text: () => queryText(request),
 		}),
 	} as unknown as ClickHouseClient);
@@ -491,6 +497,54 @@ describe('read', () => {
 		expect(queryCells.mock.calls[0][0]).toContain(view.table);
 		expect(data).toMatchObject({ rows: [['1']], rowIds: null, canInsert: false });
 		expect(data.columns[0].editable).toBe(false);
+	});
+
+	describe('a view with parameters', () => {
+		const view = stored('view', 'd.v', 'View', '');
+		const call = `\`box\`.\`${view.table}\`(\`min\` = {min:UInt32})`;
+
+		beforeEach(() => {
+			respond({
+				objects: [marker, view],
+				viewCommand: 'CREATE VIEW box.v AS SELECT id, total FROM box.t WHERE id > {min:UInt32}',
+			});
+			queryText.mockResolvedValue('["id", "total"]\n["UInt32", "AggregateFunction(sum, UInt8)"]\n');
+		});
+
+		test('is read with the values, and ClickHouse names its columns', async () => {
+			queryCells.mockResolvedValue([['7', '3']]);
+
+			const data = await session().read(id, 'd.v', false, { min: '5' });
+
+			expect(queryText.mock.calls[0][0]).toMatchObject({
+				query: `SELECT * FROM ${call} LIMIT 0`,
+				query_params: { min: '5' },
+			});
+			expect(queryCells).toHaveBeenCalledWith(`SELECT \`id\`, finalizeAggregation(\`total\`) FROM ${call} LIMIT 1001`, {
+				min: '5',
+			});
+			expect(data).toMatchObject({ rows: [['7', '3']], canInsert: false, hint: null });
+			expect(data.columns.map(({ name, type }) => [name, type])).toEqual([
+				['id', 'UInt32'],
+				['total', 'AggregateFunction(sum, UInt8)'],
+			]);
+		});
+
+		test('is copied with the values', async () => {
+			await session().copyText(id, 'd.v', null, { min: '5' });
+
+			expect(queryText.mock.calls[1][0]).toMatchObject({
+				query: `SELECT \`id\` FROM ${call} LIMIT 1000`,
+				query_params: { min: '5' },
+			});
+		});
+
+		test('is not read until every parameter has a value', async () => {
+			expect((await session().read(id, 'd.v', false, { max: '5' })).hint).toMatch(/Enter a value/);
+			await expect(session().copyText(id, 'd.v', null)).rejects.toThrow('Enter a value');
+			expect(queryText).not.toHaveBeenCalled();
+			expect(queryCells).not.toHaveBeenCalled();
+		});
 	});
 
 	test('a dictionary shows the rows it holds, read-only', async () => {

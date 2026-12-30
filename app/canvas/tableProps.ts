@@ -29,6 +29,7 @@ export function toTableProps(entry: TableEntry, options: TablePropsOptions): Tab
 		samplingKey: stripOuterParentheses(table.samplingKey),
 		projections: table.projections ?? [],
 		computedNames: entry.definition.computedNames,
+		parameters: entry.definition.parameters,
 		refreshable:
 			entry.kind === 'refreshable-materialized-view'
 				? {

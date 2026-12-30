@@ -10,7 +10,7 @@ import TableHeader from './TableHeader';
 import EngineHeader, { RefreshableProps } from './EngineHeader';
 import SqlTableInfo from './SqlTableInfo';
 import Projections from './Projections';
-import type { Projection } from '../schema/definition';
+import type { Projection, ViewParameter } from '../schema/definition';
 import { DiffPanelContext, type OpenDiffPanel } from './DiffPanel';
 import type { MaterializedViewStyle } from '../config';
 import { diffColors } from '../ui/diffColors';
@@ -70,6 +70,7 @@ export type TableProps = {
 	samplingKey: string;
 	projections?: Projection[];
 	computedNames: string[];
+	parameters: ViewParameter[];
 	refreshable: RefreshableProps | null;
 	asSelect: string | null;
 	createCommand: string;
@@ -303,6 +304,7 @@ const TableCardContent = memo(function TableCardContent({
 					hasEngineKeys={engineRows.length > 0 || projections.length > 0}
 					openState={[engineOpen, setEngineOpen]}
 					refreshable={table.refreshable}
+					parameters={table.parameters}
 				/>
 
 				<TableRow>

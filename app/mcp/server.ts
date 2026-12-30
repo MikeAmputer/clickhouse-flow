@@ -394,6 +394,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 		engine: info.engineFull || info.engine,
 		...describeCreation(entry),
 		...(entry.kind === 'refreshable-materialized-view' && { refresh: entry.refresh }),
+		...(entry.definition.parameters.length > 0 && { parameters: entry.definition.parameters }),
 		columns: entry.columns.map(({ name, type, defaultKind, defaultExpression }) => ({
 			name,
 			...(type && { type }),
@@ -1217,7 +1218,7 @@ export function createChFlowMcpServer(): McpServer {
 	server.registerTool(
 		'get_table',
 		{
-			description: `Get the definition of a table, view or dictionary: engine, columns, CREATE statement, and the objects it directly reads from and feeds. A refreshable materialized view also has its schedule and DEPENDS ON list in refresh. ${edgeTypes} ${unresolvedReferences}`,
+			description: `Get the definition of a table, view or dictionary: engine, columns, CREATE statement, and the objects it directly reads from and feeds. A refreshable materialized view also has its schedule and DEPENDS ON list in refresh. A view that needs values, such as {since:Date}, lists them in parameters: read it with SELECT ... FROM view(since = '2024-01-01'). ${edgeTypes} ${unresolvedReferences}`,
 			inputSchema: z.object({ connection, table }),
 			annotations,
 		},

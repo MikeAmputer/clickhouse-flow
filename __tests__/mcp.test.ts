@@ -398,6 +398,17 @@ describe('tools', () => {
 		});
 	});
 
+	test('the parameters of a view are reported by get_table', async () => {
+		const statement = 'CREATE VIEW flow.since AS SELECT * FROM flow.daily WHERE day >= {since:Date}';
+
+		jest.mocked(getTables).mockResolvedValue([...tables, makeTable('since', 'View', statement)]);
+
+		expect(await callJson('get_table', { connection: 'flow', table: 'since' })).toMatchObject({
+			parameters: [{ name: 'since', type: 'Date' }],
+		});
+		expect(await callJson('get_table', { connection: 'flow', table: 'report' })).not.toHaveProperty('parameters');
+	});
+
 	describe('get_lineage paging', () => {
 		const lineage = (args: object): Promise<unknown> =>
 			callJson('get_lineage', { connection: 'flow', table: 'events', direction: 'downstream', ...args });
