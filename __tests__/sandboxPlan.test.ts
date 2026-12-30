@@ -1206,6 +1206,30 @@ describe('a function that reaches outside the sandbox', () => {
 		expect(statementOf(result, 'dictionary', 'loaded')).not.toMatch(/leakDict|file\(/);
 	});
 
+	test.each([
+		['argSet(id, priv.t)', 'priv.t'],
+		['argSet(id, d.t)', 'd.t'],
+		['argSet(id, `priv`.`t`)', 'priv.t'],
+		['argSet(id, [1]) AND argSet(id, priv.t)', 'priv.t'],
+		['argSet(id, [2, 3])', null],
+		['argSet(id, (SELECT max(id) FROM d.t))', null],
+		['arrayExists(y -> argSet(1, y), [[id]])', null],
+	])('a dictionary may pass a table to a SQL function: %s', (condition, name) => {
+		const customFunctions = [
+			{ name: 'argSet', origin: 'SQLUserDefined', createCommand: 'CREATE FUNCTION argSet AS (x, s) -> (x IN (s))' },
+		];
+
+		[`QUERY 'SELECT id FROM d.t WHERE ${condition}'`, `DB 'd' TABLE 't' WHERE '${condition}'`].forEach((source) => {
+			const result = plan([table('t'), loaded(source), view('v', 'SELECT id FROM d.t')], 't', { customFunctions });
+			const isRefused = result.steps.some((step) => step.kind === 'source');
+
+			expect(isRefused).toBe(name !== null);
+			expect(result.warnings.get('d.loaded') ?? '').toContain(
+				name === null ? '' : `calls the function argSet(), which looks for values in ${name}, so it may read`,
+			);
+		});
+	});
+
 	test('a default gets the empty value, and a constraint is left out', () => {
 		const columns = "`id` UInt64, `x` String DEFAULT file('secret.txt'), CONSTRAINT c CHECK leakScript(id) > 0";
 		const objects = [table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')];
@@ -1275,6 +1299,16 @@ describe('what a setting allows to reach outside', () => {
 		);
 		expect(result.notes.get('d.loaded')).toMatch(/^ClickHouse cannot insert into a dictionary: .+ reloads right after/);
 		expect(result.steps.some((step) => step.kind === 'source')).toBe(false);
+	});
+
+	test('the same reason is given only once', () => {
+		const objects = [table('t'), table('o'), matView('mv', 'd.o', "SELECT file('a') AS v, file(id) AS w FROM d.t")];
+
+		expect(
+			plan(objects, 't', allow('allowFileFunctions'))
+				.warnings.get('d.mv')
+				?.match(/file\(\)/g),
+		).toHaveLength(1);
 	});
 
 	test('a dictionary that loads from an empty table does not run its query, so only its columns count', () => {

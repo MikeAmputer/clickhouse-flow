@@ -816,7 +816,7 @@ function checkIsolation(
 		return refuse('It reads no table that rows can be inserted into.');
 	}
 
-	return { problem: null, outsideUses: uses.map(({ text }) => `${subject} ${text}`) };
+	return { problem: null, outsideUses: [...new Set(uses.map(({ text }) => `${subject} ${text}`))] };
 }
 
 function composeRenameOptions({ table, definition }: TableEntry, { renames }: PlanContext): RenameOptions {

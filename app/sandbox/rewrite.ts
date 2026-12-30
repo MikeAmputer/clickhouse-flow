@@ -27,7 +27,7 @@
  */
 import type { ChTable } from '@/app/db/tables';
 import type { ObjectDefinition } from '@/app/schema/definition';
-import { contains, type FunctionUse, type NameUse } from '@/app/schema/names';
+import { contains, listDistinctCalls, type CalledFunction, type FunctionUse, type NameUse } from '@/app/schema/names';
 import { resolveArgument } from '@/app/schema/references';
 import { findBaseEngine, removeReplicaArguments } from '@/app/schema/rules/engines';
 import { applyEdits, findFirstFrom, replaceRange, type Edit } from '@/app/schema/edits';
@@ -70,7 +70,7 @@ export type RenamedSql = {
 	hiddenCalls: string[];
 	tableFunctions: string[];
 	computedNames: string[];
-	functions: string[];
+	functions: CalledFunction[];
 };
 
 export type ColumnListElement = {
@@ -167,7 +167,7 @@ function createRenamer(
 			hiddenCalls: collect(({ hiddenCall }) => hiddenCall),
 			tableFunctions: collect(({ tableFunction }) => tableFunction),
 			computedNames: collect(({ computedName }) => computedName && textOf(sql, computedName)),
-			functions: [...new Set(options.calls.filter((call) => contains(range, call)).map(({ name }) => name))],
+			functions: listDistinctCalls(options.calls.filter((call) => contains(range, call))),
 		};
 	};
 }
@@ -439,7 +439,7 @@ export function joinParts(parts: readonly RenamedSql[], separator: string): Rena
 		hiddenCalls: unite(({ hiddenCalls }) => hiddenCalls),
 		tableFunctions: unite(({ tableFunctions }) => tableFunctions),
 		computedNames: unite(({ computedNames }) => computedNames),
-		functions: unite(({ functions }) => functions),
+		functions: listDistinctCalls(parts.flatMap(({ functions }) => functions)),
 	};
 }
 

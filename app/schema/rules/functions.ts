@@ -322,5 +322,9 @@ function matches({ ignoresCase }: FunctionRule, pattern: string, name: string): 
 function findSet(args: readonly Expression[], rule: FunctionRule | null): Identifier | null {
 	const set: Expression | undefined = rule?.setAt !== undefined && args.length === 2 ? args[rule.setAt] : undefined;
 
-	return set?.kind === 'identifier' && set.parts.length <= 2 ? set : null;
+	return isSetName(set) ? set : null;
+}
+
+export function isSetName(expression: Expression | undefined): expression is Identifier {
+	return expression?.kind === 'identifier' && expression.parts.length <= 2;
 }

@@ -28,7 +28,8 @@ const findUses = (
 	name: string,
 	custom: CustomFunction[] = [],
 	allowed: Partial<SandboxPermissions> = {},
-): OutsideUse[] => createFunctionCheck(custom, { ...refused, ...allowed })(name);
+	passedNames: (string | null)[] = [],
+): OutsideUse[] => createFunctionCheck(custom, { ...refused, ...allowed })({ name, passedNames });
 
 const check = (...args: Parameters<typeof findUses>): string | null =>
 	findUses(...args).find(({ isAllowed }) => !isAllowed)?.text ?? null;
@@ -84,6 +85,7 @@ describe('the text of a SQL function', () => {
 		['x -> (SELECT any(v) FROM priv.secret)', 'priv.secret'],
 		['x -> (SELECT any(v) FROM secret)', 'secret'],
 		['x -> x IN priv.secret', 'priv.secret'],
+		['(x, priv) -> x IN priv.secret', 'priv.secret'],
 		['x -> arrayExists(ids -> ids > 1, x) AND 1 IN ids', 'ids'],
 		["x -> joinGet('priv.prices', 'v', x)", "'priv.prices'"],
 		["(d, x) -> dictGet(d, 'v', x)", 'd'],
@@ -92,6 +94,46 @@ describe('the text of a SQL function', () => {
 		["x -> (SELECT any(v) FROM url('http://host/', 'CSV', 'v String'))", 'url()'],
 	])('reads real data: %s', (text, name) => {
 		expect(checkSql(text)).toContain(`, which always reads the real data of ${name}, even if the sandbox has a copy. `);
+	});
+
+	test.each<[string, (string | null)[], string | null]>([
+		['(x, s) -> x IN s', ['id', 'priv.t'], 'priv.t'],
+		['(x, s) -> x IN s', ['id', 'ids'], 'ids'],
+		['(x, s) -> x IN s', ['priv.t', null], null],
+		['(x, s) -> x IN s', ['id', 'system.one'], null],
+		['(x, s) -> (x IN (s))', ['id', 'priv.t'], 'priv.t'],
+		['(x, s) -> x GLOBAL NOT IN s', ['id', 'priv.t'], 'priv.t'],
+		['(x, s) -> notIn(x, s)', ['id', 'priv.t'], 'priv.t'],
+		['(x, s) -> arrayExists(y -> y IN s, [x])', ['id', 'priv.t'], 'priv.t'],
+		['(x, s) -> arrayExists(s -> 1 IN s, x)', ['id', 'priv.t'], null],
+		['(x, s) -> (WITH s AS (SELECT 1) SELECT x IN s)', ['id', 'priv.t'], 'priv.t'],
+		['(x, s) -> (WITH s AS (SELECT 1) SELECT x IN s)', ['id', null], null],
+	])('%s called with %j looks for values in %s', (text, passedNames, name) => {
+		expect(findUses('f', [sql('f', text)], {}, passedNames).map((use) => use.text)).toEqual(
+			name === null
+				? []
+				: [
+						`calls the function f(), which looks for values in ${name}, so it may read the real data of a table with this name, even if the sandbox has a copy. To allow it, turn on allowUnsafeSqlFunctions in sandboxConfig.`,
+					],
+		);
+	});
+
+	test.each<[string, (string | null)[], string | null]>([
+		['(a, b) -> inner(b, a)', ['priv.t', 'id'], 'priv.t'],
+		['(a, b) -> inner(b, a)', [null, 'id'], null],
+		['a -> inner(a, priv.fixed)', ['id'], 'priv.fixed'],
+		['a -> inner(a, [1, 2])', ['priv.t'], null],
+		['a -> arrayExists(y -> inner(1, y), a)', ['priv.t'], null],
+	])('%s passes the names on to another function', (text, passedNames, name) => {
+		const inner: CustomFunction = sql('inner', '(x, s) -> x IN s');
+		const uses: OutsideUse[] = findUses('f', [sql('f', text), inner], {}, passedNames);
+
+		expect(
+			uses.map(
+				(use) =>
+					/^calls the function f\(\), which calls inner\(\), which looks for values in (\S+),/.exec(use.text)?.[1],
+			),
+		).toEqual(name === null ? [] : [name]);
 	});
 
 	test('is refused if ch-flow cannot read it', () => {
@@ -109,7 +151,7 @@ describe('the text of a SQL function', () => {
 	});
 
 	test('is reported once for each way it reaches outside', () => {
-		const text = "x -> concat(dictGet('priv.d', 'v', x), file('a'), file('b'))";
+		const text = "x -> concat(dictGet('priv.d', 'v', x), file('a'), file(name))";
 
 		expect(
 			findUses('f', [sql('f', text)], { allowUnsafeSqlFunctions: true }).map(({ isAllowed }) => isAllowed),

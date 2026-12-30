@@ -23,6 +23,11 @@
  *
  * `findCalls` finds the functions that are called, also when only their name is written: * APPLY(lower), arrayMap(lower, a).
  *
+ * `passedNames` has an element for each argument of such a call: the name if the argument is only a name, or null. The
+ * argument of a lambda around the call is a value, so it is null too:
+ *
+ *   f(id, shop.orders, [1])        id, shop.orders, null
+ *
  * After IN, a name may also be a column: `x IN o.ids`. `mayBeColumn` is true if the query itself declares `o`.
  */
 import {
@@ -46,8 +51,8 @@ import {
 	type Visitor,
 } from './parser';
 import { findEngineRule } from './rules/engines';
-import { isArray, isLambda } from './rules/expressions';
-import { findFunctionRule, readCall, readViewCall, type CallReading } from './rules/functions';
+import { isArray, isLambda, listLambdaArguments, type LambdaCall } from './rules/expressions';
+import { findFunctionRule, isSetName, readCall, readViewCall, type CallReading } from './rules/functions';
 import {
 	findNameArgument,
 	readNameArgument,
@@ -68,9 +73,12 @@ export type NameUse =
 	| { kind: 'computed-name'; node: Expression }
 	| { kind: 'column'; node: Identifier };
 
-export type FunctionUse = SourceRange & {
+export type CalledFunction = {
 	name: string;
+	passedNames: readonly (string | null)[];
 };
+
+export type FunctionUse = SourceRange & CalledFunction;
 
 export type ArgumentUse = Extract<
 	NameUse,
@@ -208,10 +216,16 @@ export function findCalls(expressions: readonly Expression[]): FunctionUse[] {
 
 function collectCalls(walk: (visitor: Visitor) => void): FunctionUse[] {
 	const calls: FunctionUse[] = [];
+	const lambdas: LambdaCall[] = [];
+
+	const readPassedName = (argument: Expression): string | null =>
+		isSetName(argument) && !(argument.parts.length === 1 && isLambdaArgument(argument, lambdas))
+			? readName(argument)
+			: null;
 
 	const addName = (expression: Expression | undefined): void => {
 		if (expression?.kind === 'identifier' && expression.parts.length === 1) {
-			calls.push({ name: readName(expression), start: expression.start, end: expression.end });
+			calls.push({ name: readName(expression), passedNames: [], start: expression.start, end: expression.end });
 		}
 	};
 
@@ -223,13 +237,17 @@ function collectCalls(walk: (visitor: Visitor) => void): FunctionUse[] {
 					.forEach(({ expressions }) => expressions.forEach(addName));
 			}
 
+			if (isLambda(expression)) {
+				lambdas.push(expression);
+			}
+
 			if (expression.kind !== 'function' || expression.isOperator) {
 				return;
 			}
 
 			const { name, nameRange, arguments: args }: FunctionCall = expression;
 
-			calls.push({ name, ...nameRange });
+			calls.push({ name, passedNames: (args ?? []).map(readPassedName), ...nameRange });
 
 			if (args && args.length > 1 && findFunctionRule(name)?.takesLambda) {
 				addName(args[0]);
@@ -238,6 +256,18 @@ function collectCalls(walk: (visitor: Visitor) => void): FunctionUse[] {
 	});
 
 	return calls;
+}
+
+export function listDistinctCalls(calls: readonly CalledFunction[]): CalledFunction[] {
+	return [
+		...new Map(
+			calls.map(({ name, passedNames }) => [JSON.stringify([name, ...passedNames]), { name, passedNames }]),
+		).values(),
+	];
+}
+
+export function isLambdaArgument(name: Identifier, lambdas: readonly LambdaCall[]): boolean {
+	return lambdas.some((lambda) => contains(lambda, name) && listLambdaArguments(lambda).includes(name.parts[0].text));
 }
 
 export function findMentionedNames(query: Query): Set<string> {

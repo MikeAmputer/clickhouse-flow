@@ -13,11 +13,27 @@
  * argument may also give it the name of a dictionary: (d, x) -> dictGet(d, 'v', x). So any table makes it unsafe, except
  * the system tables.
  *
+ * An argument after IN is often a list, so there it depends on the call. For CREATE FUNCTION argSet AS (x, s) -> x IN s:
+ *
+ *   argSet(id, [1, 2])         safe
+ *   argSet(id, priv.t)         the old analyzer of ClickHouse puts the name into the text and reads the table
+ *   argSet(id, ids)            the same, even if ids is a column. The new analyzer never takes a name for a table here
+ *
+ * Only a whole name is an argument: in (x, priv) -> x IN priv.t, the old analyzer reads the table priv.t. An argument is
+ * also stronger than a common table of the function with the same name. See UserDefinedSQLFunctionVisitor.cpp.
+ *
  * Each kind has its own setting in `sandboxConfig`. All of them are off by default. What a setting allows is still
  * reported, with `isAllowed`, so that the panel can warn about it.
  */
 import type { SandboxConfig } from '@/app/config';
-import { contains, findCalls, findExpressionNames, type NameUse } from '@/app/schema/names';
+import {
+	findCalls,
+	findExpressionNames,
+	isLambdaArgument,
+	listDistinctCalls,
+	type CalledFunction,
+	type NameUse,
+} from '@/app/schema/names';
 import {
 	parseCreateFunction,
 	readName,
@@ -51,11 +67,20 @@ export type OutsideUse = {
 	isAllowed: boolean;
 };
 
-export type FindOutsideUses = (name: string) => OutsideUse[];
+export type FindOutsideUses = (call: CalledFunction) => OutsideUse[];
 
 type Reach = {
 	reason: string;
 	setting: keyof SandboxPermissions;
+};
+
+type SetUse = Extract<NameUse, { kind: 'set' }>;
+
+type PassedNames = ReadonlyMap<string, string | null>;
+
+type OutsideNames = {
+	read: string[];
+	passed: string[];
 };
 
 const readingTableFunctions: ReadonlySet<string> = new Set(['dictionary', 'view']);
@@ -97,11 +122,12 @@ export function createFunctionCheck(
 ): FindOutsideUses {
 	const custom: Map<string, CustomFunction> = new Map(customFunctions.map((found) => [found.name, found]));
 
-	const findReaches = (name: string, callers: readonly string[]): Reach[] => {
+	const findReaches = (call: CalledFunction, callers: readonly string[]): Reach[] => {
+		const { name }: CalledFunction = call;
 		const found: CustomFunction | undefined = custom.get(name);
 
 		if (found?.origin === 'SQLUserDefined') {
-			return callers.includes(name) ? [] : findSqlReaches(found, [...callers, name]);
+			return callers.includes(name) ? [] : findSqlReaches(found, call, [...callers, name]);
 		}
 
 		if (found) {
@@ -113,7 +139,11 @@ export function createFunctionCheck(
 		return reach ? [functionReaches[reach]] : [];
 	};
 
-	const findSqlReaches = ({ createCommand }: CustomFunction, callers: readonly string[]): Reach[] => {
+	const findSqlReaches = (
+		{ createCommand }: CustomFunction,
+		{ passedNames }: CalledFunction,
+		callers: readonly string[],
+	): Reach[] => {
 		const parsed: Parsed<Expression> | null = parseCreateFunction(createCommand);
 		const setting = 'allowUnsafeSqlFunctions';
 
@@ -121,32 +151,57 @@ export function createFunctionCheck(
 			return [{ reason: 'has a text that ch-flow cannot read', setting }];
 		}
 
-		const outside: string[] = listOutsideNames(createCommand, parsed.value);
-		const called: Set<string> = new Set(findCalls([parsed.value]).map(({ name }) => name));
+		const { value }: Parsed<Expression> = parsed;
+		const parameters: string[] = isLambda(value) ? listLambdaArguments(value) : [];
+		const body: Expression = isLambda(value) ? value.arguments[1] : value;
+		const passed: PassedNames = new Map(parameters.map((name, index) => [name, passedNames[index] ?? null]));
+		const outside: OutsideNames = listOutsideNames(createCommand, body, passed);
+		const called: CalledFunction[] = findCalls([body]).map((call) => ({
+			name: call.name,
+			passedNames: call.passedNames.map((name) =>
+				name !== null && passed.has(name) ? (passed.get(name) ?? null) : name,
+			),
+		}));
 
 		const reads: Reach[] =
-			outside.length > 0
-				? [{ reason: `always reads the real data of ${outside.join(', ')}, even if the sandbox has a copy`, setting }]
+			outside.read.length > 0
+				? [
+						{
+							reason: `always reads the real data of ${outside.read.join(', ')}, even if the sandbox has a copy`,
+							setting,
+						},
+					]
 				: [];
+		const mayRead: Reach[] = outside.passed.map((name) => ({
+			reason: `looks for values in ${name}, so it may read the real data of a table with this name, even if the sandbox has a copy`,
+			setting,
+		}));
 
 		return [
 			...reads,
-			...Array.from(called).flatMap((name) =>
-				findReaches(name, callers).map((reach) => ({ ...reach, reason: `calls ${name}(), which ${reach.reason}` })),
+			...mayRead,
+			...listDistinctCalls(called).flatMap((call) =>
+				findReaches(call, callers).map((reach) => ({
+					...reach,
+					reason: `calls ${call.name}(), which ${reach.reason}`,
+				})),
 			),
 		];
 	};
 
-	return (name) =>
-		findReaches(name, []).map((reach) =>
-			describeOutsideUse({ ...reach, reason: `calls the function ${name}(), which ${reach.reason}` }, permissions),
+	return (call) => {
+		const uses: OutsideUse[] = findReaches(call, []).map((reach) =>
+			describeOutsideUse({ ...reach, reason: `calls the function ${call.name}(), which ${reach.reason}` }, permissions),
 		);
+
+		return uses.filter(({ text }, index) => uses.findIndex((use) => use.text === text) === index);
+	};
 }
 
-function listOutsideNames(sql: string, expression: Expression): string[] {
+function listOutsideNames(sql: string, body: Expression, passed: PassedNames): OutsideNames {
 	const lambdas: LambdaCall[] = [];
 
-	walkExpressions([expression], {
+	walkExpressions([body], {
 		visitExpression: (part) => {
 			if (isLambda(part)) {
 				lambdas.push(part);
@@ -154,31 +209,48 @@ function listOutsideNames(sql: string, expression: Expression): string[] {
 		},
 	});
 
-	const isArgument = (use: NameUse & { kind: 'set' }): boolean =>
-		lambdas.some(
-			(lambda) => contains(lambda, use.node) && listLambdaArguments(lambda).includes(use.node.parts[0].text),
-		);
+	const isSystemTable = (name: string): boolean => systemDatabaseRegex.test(`${name}.`);
 
-	const isOutside = (use: NameUse): boolean => {
+	const isPassed = ({ node }: SetUse): boolean => !isLambdaArgument(node, lambdas) && passed.has(readName(node));
+
+	const isRead = (use: NameUse): boolean => {
 		switch (use.kind) {
 			case 'column':
 				return false;
 			case 'table':
-				return !use.isCommonTable && !systemDatabaseRegex.test(`${use.node.database?.text}.`);
+				return !use.isCommonTable && !isSystemTable(`${use.node.database?.text}`);
 			case 'table-function':
 				return !isLocalTableFunction(use.node.name);
 			case 'set':
-				return !use.isCommonTable && !isArgument(use) && !systemDatabaseRegex.test(`${readName(use.node)}.`);
+				return (
+					!use.isCommonTable &&
+					!isPassed(use) &&
+					!isLambdaArgument(use.node, lambdas) &&
+					!isSystemTable(readName(use.node))
+				);
 			default:
 				return true;
 		}
 	};
 
-	return [
-		...new Set(
-			findExpressionNames([expression])
-				.filter(isOutside)
-				.map((use) => (use.kind === 'table-function' ? `${use.node.name}()` : textOf(sql, use.node))),
-		),
-	];
+	const names: NameUse[] = findExpressionNames([body]);
+
+	return {
+		read: [
+			...new Set(
+				names
+					.filter(isRead)
+					.map((use) => (use.kind === 'table-function' ? `${use.node.name}()` : textOf(sql, use.node))),
+			),
+		],
+		passed: [
+			...new Set(
+				names
+					.filter((use) => use.kind === 'set')
+					.filter(isPassed)
+					.flatMap(({ node }) => passed.get(readName(node)) ?? [])
+					.filter((name) => !isSystemTable(name)),
+			),
+		],
+	};
 }
