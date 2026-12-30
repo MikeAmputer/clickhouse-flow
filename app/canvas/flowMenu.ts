@@ -182,6 +182,14 @@ export const flowMenuActions: MenuAction[] = [
 		],
 	},
 	{
+		id: 'show-column-lineage',
+		group: 'column-lineage',
+		icon: AccountTreeOutlinedIcon,
+		label: () => 'Show column lineage',
+		visibleWhen: (context) => context.column != null && context.hasColumnLineage,
+		run: (context, handlers) => handlers.openColumnLineage(context.column),
+	},
+	{
 		id: 'open-sandbox',
 		group: 'sandbox',
 		icon: ScienceOutlinedIcon,
@@ -193,14 +201,6 @@ export const flowMenuActions: MenuAction[] = [
 				handlers.openSandbox(context.tableId);
 			}
 		},
-	},
-	{
-		id: 'show-column-lineage',
-		group: 'column-lineage',
-		icon: AccountTreeOutlinedIcon,
-		label: () => 'Show column lineage',
-		visibleWhen: (context) => context.column != null && context.hasColumnLineage,
-		run: (context, handlers) => handlers.openColumnLineage(context.column),
 	},
 	{
 		id: 'tools',
