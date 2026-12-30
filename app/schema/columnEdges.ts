@@ -11,6 +11,8 @@
  *     external-source       a column of a table function
  *     other-server          a table on another server. `name` is empty if we do not know the table
  *
+ *   `columns` of a gap are the only columns that it may hide, if they are known. Without them it may hide any column of the
+ *   tables that the object reads
  *   `mayRead` and `mayWrite` of a gap say if the table may use a loaded column without a link, see possibleReads.ts
  *
  * `expressions` of an edge compute the target column. A UNION has one for each of its SELECTs, but the same one only
@@ -43,6 +45,7 @@ import {
 	type Influence,
 	type InfluenceClause,
 	type InfluenceKind,
+	type LineageGap,
 	type NameDatabases,
 	type NameUse,
 	type OutputColumn,
@@ -104,6 +107,7 @@ export type TableGap = {
 	table: string;
 	kind: TableGapKind;
 	name: string;
+	columns?: ColumnRef[];
 	mayRead?: ColumnTest;
 	mayWrite?: ColumnTest;
 };
@@ -251,11 +255,28 @@ function resolveQuery(
 		influences: composeInfluences(influences, sql, fullName, entries),
 		gaps: [
 			...composeGaps(unfollowed, entry, databases, entries),
-			...matched
-				.filter(({ output }) => !output)
-				.map(({ name }): TableGap => ({ table: fullName, kind: 'unmatched-column', name })),
+			...listUnmatchedColumns(
+				fullName,
+				matched.filter(({ output }) => !output).map(({ name }) => name),
+				columns.filter((column) => !matched.some(({ output }) => output === column)),
+				unfollowed.gaps,
+			),
 		],
 	};
+}
+
+function listUnmatchedColumns(
+	table: string,
+	names: readonly string[],
+	unused: readonly OutputColumn[],
+	gaps: readonly LineageGap[],
+): TableGap[] {
+	const areAmongUnused: boolean = unused.length >= names.length || gaps.some((gap) => gap.columns !== undefined);
+	const columns: ColumnRef[] = unused.flatMap(({ sources }) =>
+		sources.map((source): ColumnRef => ({ table: source.table, column: source.column })),
+	);
+
+	return names.map((name) => ({ table, kind: 'unmatched-column', name, ...(areAmongUnused && { columns }) }));
 }
 
 function composeGaps(
@@ -266,13 +287,13 @@ function composeGaps(
 ): TableGap[] {
 	const place = { reader: fullName, database: databases.table ?? table.database };
 	const compose = (
-		{ kind, name }: Pick<TableGap, 'kind' | 'name'>,
+		gap: Pick<TableGap, 'kind' | 'name' | 'columns'>,
 		call: FunctionCall | undefined,
 		columns: ReadonlySet<string> | null,
 	): TableGap => {
 		const mayRead: ColumnTest | null = call ? createReadTest(call, columns, place, entries) : null;
 
-		return { table: fullName, kind, name, ...(mayRead && { mayRead }) };
+		return { table: fullName, ...gap, ...(mayRead && { mayRead }) };
 	};
 
 	return [

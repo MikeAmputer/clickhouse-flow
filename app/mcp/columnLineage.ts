@@ -9,18 +9,29 @@
  *     feedsIt       its columns that are written into the column
  *     affectsRows   what the column does to its rows, such as `filter`
  *
- * `findPossibleUsers` returns the objects that may use a column without a link, such as a view with merge()
+ * `findPossibleUses` returns the objects that may use a column directly in a way that could not be followed, and why. These
+ * are the gaps of its trace without any steps, so `get_lineage` and `find_usages` agree about them
  */
 import type {
 	ColumnEdge,
 	ColumnEdgeVia,
 	ColumnLineage,
 	InfluenceCondition,
+	TableGap,
 	TableInfluence,
 } from '@/app/schema/columnEdges';
 import type { ColumnRef, InfluenceKind, Transform } from '@/app/schema/columnLineage';
 import { listExplanations, summarizeGaps, summarizeInfluences, type GapSummary } from '@/app/schema/columnSummary';
-import { farEnds, keyOfColumn, type ColumnPath, type EdgeEnd, type TraceDirection } from '@/app/schema/columnTrace';
+import {
+	farEnds,
+	keyOfColumn,
+	traceColumn,
+	type ColumnFlow,
+	type ColumnPath,
+	type ColumnTrace,
+	type EdgeEnd,
+	type TraceDirection,
+} from '@/app/schema/columnTrace';
 
 export type Page = {
 	limit: number;
@@ -145,14 +156,22 @@ function listNames(path: Pick<ColumnPath, 'edges' | 'influences'>): NamedText[] 
 	);
 }
 
-export function findPossibleUsers({ gaps }: ColumnLineage, columns: readonly ColumnRef[]): Set<string> {
-	return new Set(
-		gaps
-			.filter(({ mayRead, mayWrite }) =>
-				columns.some((column) => mayRead?.(column) === true || mayWrite?.(column) === true),
-			)
-			.map(({ table }) => table),
+export function findPossibleUses(flow: ColumnFlow, columns: readonly ColumnRef[]): Map<string, string[]> {
+	const gaps: TableGap[] = columns.flatMap((column) => {
+		const { upstream, downstream }: ColumnTrace = traceColumn(flow, column, 0);
+
+		return [...upstream.gaps.filter(({ table }) => table !== column.table), ...downstream.gaps];
+	});
+	const explained: ReadonlySet<string> = new Set(
+		gaps.filter(({ kind }) => kind !== 'unmatched-column').map(({ table }) => table),
 	);
+	const reasons: Map<string, string[]> = new Map();
+
+	summarizeGaps(gaps.filter(({ table, kind }) => kind !== 'unmatched-column' || !explained.has(table))).forEach(
+		({ table, reason }) => reasons.set(table, [...(reasons.get(table) ?? []), reason]),
+	);
+
+	return reasons;
 }
 
 export function findColumnUses(lineage: ColumnLineage, columns: readonly ColumnRef[]): Map<string, ColumnUse> {

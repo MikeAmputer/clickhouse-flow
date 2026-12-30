@@ -140,6 +140,10 @@ An edge between two tables exists only if the schema model has an edge between t
 | `unreadable` | Text that the parser could not read |
 | `too-complex` | A query that needs more steps than `maxSteps` in `columnLineageConfig` |
 
+### Columns that a gap may hide
+
+A gap may hide the use of any column of the tables that the object reads. Sometimes we know more. In `untuple(tuple(id, status)) AS t` we do not know which column became `t.1`, but only `id` and `status` go in. Such a gap has `columns`, and does not count for `amount`. The same goes for `unmatched-column`: the missing column must be one that the query returns and the view does not have. If there are too few of those, the gap may hide any column.
+
 ### Columns that may be read
 
 Some objects read a loaded table without a link: `merge('shop', '^orders')`, `remote('host', shop.orders)`, `loop(shop.orders)`, `ENGINE = Alias`, a dictionary from another server. A gap at the object itself is not enough. Someone who wants to drop `orders.amount` looks at `orders` and must see it there.
@@ -184,8 +188,12 @@ The default is 100,000 steps for one query or one default expression, which take
 |---|---|
 | Uses the column, also with `SELECT *` | A match that says how |
 | Reads from or writes to the table and contains the word, but no use was found | A match with `uncertain` |
-| May use the column without a link, see `mayRead` and `mayWrite` | A match with `uncertain` |
+| Has a gap that may hide a use of the column | A match with `uncertain` |
 | Contains the word and is not linked to the table | Only its name, in `otherMentions` |
+
+The gaps are those of `traceColumn` with a depth of 0, so there is one rule for `find_usages`, `get_lineage` and the panel. A match gives the reasons in `mayBeIncomplete`, also if it certainly uses the column.
+
+One case has neither the word nor a gap: `SELECT id FROM (SELECT * FROM orders UNION ALL SELECT * FROM old_orders)`. Without `amount` in one of the tables, the `SELECT`s have different numbers of columns and the query fails. The resolver drops `amount`, because it does not get into the result.
 
 ## Check against a real server
 

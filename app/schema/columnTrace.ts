@@ -11,7 +11,8 @@
  *
  * Gaps of a path say why it may be incomplete. Downstream, a gap counts only if it may hide a use of the column. This
  * may also be in a table that is not on the path, but reads from one that is. A target that is not loaded counts only
- * downstream, for the table that writes to it.
+ * downstream, for the table that writes to it. A gap that knows its `columns` counts only for them: untuple(tuple(id, status))
+ * may not hide `amount`.
  *
  * `mayRead` and `mayWrite` of a gap say if an object may use a column without a link, as in merge('shop', '^orders'). Such a
  * gap counts if a column of the path passes: downstream if it may be read, and upstream if it may be written.
@@ -101,9 +102,12 @@ export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRe
 			edges: down.edges,
 			influences: lineage.influences.filter(({ source }) => down.columns.has(keyOfColumn(source))),
 			gaps: lineage.gaps.filter(
-				({ table, kind, mayRead }) =>
-					(kind === 'missing-target' ? down.tables.has(table) : readers.has(table) && !gapsOfOtherSources.has(kind)) ||
-					mayUse(mayRead, down),
+				({ table, kind, columns, mayRead }) =>
+					(kind === 'missing-target'
+						? down.tables.has(table)
+						: readers.has(table) &&
+							!gapsOfOtherSources.has(kind) &&
+							(columns?.some((column) => down.columns.has(keyOfColumn(column))) ?? true)) || mayUse(mayRead, down),
 			),
 			isTruncated: down.isTruncated,
 		},

@@ -26,6 +26,7 @@ import type {
 import type {
 	Catalog,
 	CatalogColumn,
+	ColumnRef,
 	ColumnSource,
 	GapKind,
 	Influence,
@@ -171,8 +172,23 @@ export function listScopes(scope: Scope): Scope[] {
 	return scope.parent ? [scope, ...listScopes(scope.parent)] : [scope];
 }
 
-export function addGap(context: Context, kind: GapKind, name: string, call?: FunctionCall): void {
-	context.gaps.set(JSON.stringify([kind, name, call?.start]), { kind, name, ...(call && { call }) });
+export function addGap(
+	{ gaps }: Context,
+	kind: GapKind,
+	name: string,
+	{ call, columns }: Pick<LineageGap, 'call' | 'columns'> = {},
+): void {
+	const key: string = JSON.stringify([kind, name, call?.start]);
+	const known: LineageGap | undefined = gaps.get(key);
+	const all: ColumnRef[] | undefined = known ? columns && known.columns && [...known.columns, ...columns] : columns;
+
+	gaps.set(key, { kind, name, ...(call && { call }), ...(all && { columns: listUniqueColumns(all) }) });
+}
+
+function listUniqueColumns(columns: readonly ColumnRef[]): ColumnRef[] {
+	return [
+		...new Map(columns.map(({ table, column }) => [JSON.stringify([table, column]), { table, column }])).values(),
+	];
 }
 
 export function addSetMeaning({ setMeanings }: Context, { start }: Identifier, meaning: SetMeaning): void {

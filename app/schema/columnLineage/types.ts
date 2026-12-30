@@ -15,6 +15,9 @@
  *
  *   ColumnExpression   how a SELECT computes the column. A UNION has one for each SELECT, a column of `*` has none
  *
+ * `columns` of a gap are the only columns that it may hide, if they are known. In untuple(tuple(id, status)) we do not know
+ * which output column is `status`, but no other column of the table goes in.
+ *
  * Kinds of gaps, and what `name` is:
  *
  *   missing-table     a table that is not loaded
@@ -75,6 +78,7 @@ export type LineageGap = {
 	kind: GapKind;
 	name: string;
 	call?: FunctionCall;
+	columns?: ColumnRef[];
 };
 
 export type ExplainedName = {

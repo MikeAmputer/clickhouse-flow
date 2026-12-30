@@ -40,7 +40,7 @@ import {
 import {
 	describeColumnPath,
 	findColumnUses,
-	findPossibleUsers,
+	findPossibleUses,
 	type ColumnSide,
 	type ColumnSidePage,
 	type ColumnUse,
@@ -119,6 +119,7 @@ type UsageMatch = Creation &
 		table: string;
 		engine: string;
 		uncertain?: boolean;
+		mayBeIncomplete?: string[];
 		lines: UsageLine[];
 	};
 
@@ -134,6 +135,7 @@ type UsageSearch = {
 	matches: TableEntry[];
 	uses?: ReadonlyMap<string, ColumnUse>;
 	uncertain?: ReadonlySet<string>;
+	possible?: ReadonlyMap<string, string[]>;
 	otherMentions?: string[];
 };
 
@@ -629,13 +631,16 @@ function findUsages(schema: Schema, name: string): TableEntry[] {
 		.sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
-function describeUsage(entry: TableEntry, { name, uses, uncertain }: UsageSearch): UsageMatch {
+function describeUsage(entry: TableEntry, { name, uses, uncertain, possible }: UsageSearch): UsageMatch {
+	const reasons: string[] | undefined = possible?.get(entry.fullName);
+
 	return {
 		table: entry.fullName,
 		engine: entry.table.engine,
 		...describeCreation(entry),
 		...uses?.get(entry.fullName),
 		...(uncertain?.has(entry.fullName) && { uncertain: true }),
+		...(reasons && { mayBeIncomplete: reasons }),
 		lines: describeUsageLines(entry, composeUsageRegex(name)),
 	};
 }
@@ -678,9 +683,9 @@ function findQualifiedColumns(schema: Schema, name: string): ColumnRef[] {
 
 function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string): UsageSearch {
 	const owners: ReadonlySet<string> = new Set(columns.map((column) => column.table));
-	const { lineage }: ColumnFlow = loadColumnFlow(schema);
-	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(lineage, columns);
-	const possible: ReadonlySet<string> = findPossibleUsers(lineage, columns);
+	const flow: ColumnFlow = loadColumnFlow(schema);
+	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(flow.lineage, columns);
+	const possible: ReadonlyMap<string, string[]> = findPossibleUses(flow, columns);
 	const mentions: ReadonlySet<TableEntry> = new Set(findUsages(schema, name));
 	const sorted: TableEntry[] = [...schema.entries.values()].sort((a, b) => a.fullName.localeCompare(b.fullName));
 	const written: ReadonlySet<string> = new Set(
@@ -713,6 +718,7 @@ function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string):
 		matches: [...sorted.filter(isCertain), ...uncertain],
 		uses,
 		uncertain: new Set(uncertain.map((entry) => entry.fullName)),
+		possible,
 		otherMentions: others.map((entry) => entry.fullName),
 	};
 }
@@ -1196,7 +1202,7 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. uncertain also marks an object that may use the column without a link to its table, such as a view with merge() or remote(), a Merge or Alias table, or a dictionary that loads from another server. otherMentions names objects that contain the name, but have no link to the table and no way to use it that ch-flow knows. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. uncertain also marks an object that may use the column in a way that ch-flow cannot follow, such as a view with untuple() or merge(), a Merge or Alias table, or a dictionary that loads from another server. mayBeIncomplete of a match then says why, and its lines can be empty. A match without uncertain can have it too: it uses the column, and may use it in more places. Not found and not reported: a column that only SELECT * inside a UNION in a subquery reads, as in SELECT id FROM (SELECT * FROM a UNION ALL SELECT * FROM b), although dropping it from one of the tables breaks that query. otherMentions names objects that contain the name, but have no link to the table and no way to use it that ch-flow knows. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
 				identifier: z.string().trim().min(1).describe('Column, table or other name, or an Enum value, to look for'),

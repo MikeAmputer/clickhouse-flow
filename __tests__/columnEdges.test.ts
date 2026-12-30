@@ -464,6 +464,20 @@ describe('gaps', () => {
 		expect(describeEdges(lineage)).toContain('orders.id > short.id copy query');
 	});
 
+	it.each([
+		['untuple(tuple(id, status)) AS t FROM shop.orders', 't.1; t.2', 'id status'],
+		['amount, untuple(tuple(id)) AS t FROM shop.orders', 'amount; t.1', 'id'],
+		['id AS a, status AS b FROM shop.orders', 'a; other', 'status'],
+		['id AS a FROM shop.orders', 'a; other', null],
+		['id AS a, status AS b FROM shop.orders', 'a; other; another', null],
+	])('a column that is not found is made from one of those that are left: %s', (query, names, expected) => {
+		const { gaps }: ColumnLineage = resolve(orders, defineView('v', names, `SELECT ${query}`));
+		const unmatched: TableGap[] = gaps.filter(({ kind }) => kind === 'unmatched-column');
+
+		expect(unmatched).not.toHaveLength(0);
+		unmatched.forEach(({ columns }) => expect(columns?.map(({ column }) => column).join(' ') ?? null).toBe(expected));
+	});
+
 	test('a table that is not loaded', () => {
 		const lineage: ColumnLineage = resolve(defineView('v', 'id', 'SELECT id FROM shop.lost'));
 

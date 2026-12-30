@@ -664,6 +664,36 @@ describe('gaps', () => {
 	});
 
 	it.each([
+		['SELECT untuple(tuple(id, status)) FROM orders', ['orders.id', 'orders.status']],
+		['SELECT untuple(tuple(*)) AS t FROM blocked', ['blocked.id']],
+		['SELECT * REPLACE(untuple(name) AS name) FROM customers', ['customers.name']],
+		['SELECT * APPLY(x -> untuple(x)) FROM customers', ['customers.id', 'customers.name', 'customers.city']],
+		[
+			'SELECT untuple(tuple(id)) FROM orders UNION ALL SELECT untuple(tuple(id)) FROM blocked',
+			['orders.id', 'blocked.id'],
+		],
+		['SELECT a FROM (SELECT untuple(tuple(status)) AS t, id AS a FROM orders)', ['orders.status']],
+	])('untuple knows the columns that go in: %s', (sql, expected) => {
+		const { gaps }: QueryLineage = resolve(sql);
+
+		expect(gaps).toHaveLength(1);
+		expect(gaps[0].columns?.map(({ table, column }) => `${shorten(table)}.${column}`)).toEqual(expected);
+	});
+
+	test('columns of a UNION that have no place in its first SELECT are a gap', () => {
+		expect(
+			resolve('SELECT untuple(tuple(id, status)) AS t FROM orders UNION ALL SELECT id, amount FROM orders').gaps,
+		).toEqual([
+			expect.objectContaining({ kind: 'unsupported', name: 'untuple(tuple(id, status))' }),
+			{
+				kind: 'unsupported',
+				name: 'SELECT id, amount FROM orders',
+				columns: [{ table: 'shop.orders', column: 'amount' }],
+			},
+		]);
+	});
+
+	it.each([
 		'WITH (SELECT moment FROM lost) AS moment SELECT amount + moment AS total FROM orders',
 		'WITH (SELECT moment FROM (SELECT moment FROM lost)) AS moment SELECT amount + moment AS total FROM orders',
 		'WITH moments AS (SELECT moment FROM lost), (SELECT moment FROM moments) AS moment SELECT amount + moment AS total FROM orders',

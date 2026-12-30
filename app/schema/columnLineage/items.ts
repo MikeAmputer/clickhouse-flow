@@ -31,7 +31,7 @@ import { nameColumn, readParts, squeeze } from './identifiers';
 import { findNamedLambda } from './lambdas';
 import { expandAsterisk, expandRelation, type ListColumns, type MatchedColumn } from './relations';
 import { mergeSources, strengthen } from './sources';
-import type { ColumnSource, OutputColumn } from './types';
+import type { ColumnRef, ColumnSource, OutputColumn } from './types';
 import { listAsteriskColumns, listPatternColumns } from './visibleColumns';
 
 type ColumnText = Pick<OutputColumn, 'expressions' | 'explanations'>;
@@ -80,9 +80,10 @@ function projectItem(context: Context, item: Expression, environment: Environmen
 		return expandMatcher(context, item, environment);
 	}
 
-	addManyColumnsGap(context, item);
-
 	const sources: ColumnSource[] = evaluate(context, item, environment);
+
+	addManyColumnsGap(context, item, sources);
+
 	const text: ColumnText = describeItem(item, environment);
 
 	if (item.alias) {
@@ -105,9 +106,9 @@ function projectItem(context: Context, item: Expression, environment: Environmen
 	];
 }
 
-function addManyColumnsGap(context: Context, expression: Expression): void {
+function addManyColumnsGap(context: Context, expression: Expression, columns: ColumnRef[]): void {
 	if (expression.kind === 'function' && readCall(expression).hasManyColumns) {
-		addGap(context, 'unsupported', textOf(context.sql, expression));
+		addGap(context, 'unsupported', textOf(context.sql, expression), { columns });
 	}
 }
 
@@ -153,7 +154,7 @@ function chooseColumns(
 
 	relations
 		.filter(({ hasUnknownColumns }) => hasUnknownColumns)
-		.forEach(({ table, names, call }) => addGap(context, 'unknown-columns', table ?? names[0] ?? '*', call));
+		.forEach(({ table, names, call }) => addGap(context, 'unknown-columns', table ?? names[0] ?? '*', { call }));
 
 	const listColumns: ListColumns = regex !== null || like ? listPatternColumns : listAsteriskColumns;
 	const matched: MatchedColumn[] = source
@@ -221,22 +222,26 @@ function transformColumns(
 				resolving: new Set([...environment.resolving, ...expressions]),
 			};
 
-			expressions.forEach((expression) => addManyColumnsGap(context, expression));
-
 			return columns.map((column) => {
 				const replacement: Expression | undefined = expressions.find(
 					({ alias }) => alias?.text === column.originalName,
 				);
 
-				return replacement
-					? {
-							...column,
-							name: column.originalName,
-							argument: { name: column.originalName, isNameExact: false },
-							sources: evaluate(context, replacement, inner),
-							...describeItem(replacement, inner),
-						}
-					: column;
+				if (!replacement) {
+					return column;
+				}
+
+				const sources: ColumnSource[] = evaluate(context, replacement, inner);
+
+				addManyColumnsGap(context, replacement, sources);
+
+				return {
+					...column,
+					name: column.originalName,
+					argument: { name: column.originalName, isNameExact: false },
+					sources,
+					...describeItem(replacement, inner),
+				};
 			});
 		}
 		case 'APPLY':
@@ -262,8 +267,15 @@ function applyFunction(
 		findFunctionRule(body?.kind === 'function' ? body.name : name)?.hasManyColumns ?? false;
 	const isNamedLambda: boolean = lambda === null && findNamedLambda(name, environment) !== null;
 
+	const sources: ColumnSource[] = mergeSources(
+		strengthen(
+			[...column.sources, ...(lambda ? evaluate(context, lambda, environment) : [])],
+			isAggregate ? 'aggregate' : 'derive',
+		),
+	);
+
 	if (hasManyColumns) {
-		addGap(context, 'unsupported', textOf(context.sql, applied));
+		addGap(context, 'unsupported', textOf(context.sql, applied), { columns: sources });
 	}
 
 	const ownName: ColumnName = body?.alias
@@ -285,11 +297,6 @@ function applyFunction(
 		argument: isUnchanged
 			? { name: shownName, isNameExact }
 			: { ...ownName, isNameExact: ownName.isNameExact && !isNamedLambda },
-		sources: mergeSources(
-			strengthen(
-				[...column.sources, ...(lambda ? evaluate(context, lambda, environment) : [])],
-				isAggregate ? 'aggregate' : 'derive',
-			),
-		),
+		sources,
 	};
 }

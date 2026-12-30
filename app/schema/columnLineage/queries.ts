@@ -2,7 +2,8 @@
  * Resolves a whole query: its output columns, and the influences on its rows.
  *
  * UNION matches columns by position and takes the names of the first SELECT. The other SELECTs of EXCEPT and INTERSECT
- * only filter its rows. WITH of the first SELECT is copied into the others, see parser/walk.ts. So `id` in WITH id + 1 AS
+ * only filter its rows. If another SELECT of a UNION has more columns than the first one, because we do not know how many
+ * untuple() or `*` returns, the rest of them cannot be matched and is a gap. WITH of the first SELECT is copied into the others, see parser/walk.ts. So `id` in WITH id + 1 AS
  * next is the `id` of the SELECT that uses it.
  *
  *   filter   WHERE, PREWHERE, HAVING, QUALIFY, LIMIT 1 BY name, DISTINCT ON
@@ -47,7 +48,7 @@ import { addCondition, addInfluences } from './influences';
 import { projectItems } from './items';
 import { addRelations, expandAsterisk } from './relations';
 import { mergeSources } from './sources';
-import type { ColumnExpression, InfluenceClause, InfluenceKind, OutputColumn } from './types';
+import type { ColumnExpression, ColumnSource, InfluenceClause, InfluenceKind, OutputColumn } from './types';
 
 type Aliases = ReadonlyMap<string, Expression>;
 
@@ -104,6 +105,12 @@ export function resolveQuery(
 			const operator: SetOperator = query.operators[index];
 
 			if (operator === 'UNION') {
+				const unmatched: ColumnSource[] = right.slice(columns.length).flatMap(({ sources }) => sources);
+
+				if (unmatched.length > 0) {
+					addGap(context, 'unsupported', textOf(context.sql, select), { columns: unmatched });
+				}
+
 				return columns.map((column, position) => (right[position] ? uniteColumns(column, right[position]) : column));
 			}
 

@@ -176,6 +176,20 @@ describe('traceColumn', () => {
 		expect(traceColumn(flow, toRef('totals.total')).downstream.gaps).toEqual([gaps[0]]);
 	});
 
+	test('downstream, a gap that knows its columns counts only for them', () => {
+		const known: TableGap = {
+			table: 'pivot',
+			kind: 'unsupported',
+			name: 'untuple(tuple(id))',
+			columns: [toRef('orders.id')],
+		};
+		const flow = composeFlow([], { gaps: [known], tables: [['orders', 'pivot']] });
+
+		expect(traceColumn(flow, toRef('orders.id')).downstream.gaps).toEqual([known]);
+		expect(traceColumn(flow, toRef('orders.amount')).downstream.gaps).toEqual([]);
+		expect(traceColumn(flow, toRef('pivot.a')).upstream.gaps).toEqual([known]);
+	});
+
 	test('a table without a link counts for the columns that it may read or write', () => {
 		const isTotal = ({ table, column }: ColumnRef): boolean => `${table}.${column}` === 'totals.total';
 		const read: TableGap = {

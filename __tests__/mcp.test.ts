@@ -1132,7 +1132,12 @@ describe('find_usages with a qualified name', () => {
 		'CREATE MATERIALIZED VIEW flow.agents_mv TO flow.daily AS\nSELECT\n  lower(e.user_agent) AS id\nFROM flow.events AS e',
 	);
 
-	const agentColumns: ChColumn[] = [...columns, makeColumn('agents_mv', 'id'), makeColumn('daily', 'id')];
+	const agentColumns: ChColumn[] = [
+		...columns,
+		makeColumn('events', 'id'),
+		makeColumn('agents_mv', 'id'),
+		makeColumn('daily', 'id'),
+	];
 
 	beforeEach(() => {
 		jest.mocked(getTables).mockResolvedValue([...tables, agents]);
@@ -1254,10 +1259,93 @@ describe('find_usages with a qualified name', () => {
 		});
 	});
 
+	describe('when a use may be hidden', () => {
+		const ordersOnly: ChTable = makeTable(
+			'orders',
+			'MergeTree',
+			'CREATE TABLE flow.orders (id String, ref String) ENGINE = MergeTree',
+		);
+		const useView = (query: string, names: string[]): void => {
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([ordersOnly, makeTable('v', 'View', `CREATE VIEW flow.v AS SELECT ${query}`)]);
+			jest
+				.mocked(getColumns)
+				.mockResolvedValue([
+					makeColumn('orders', 'id'),
+					makeColumn('orders', 'ref'),
+					...names.map((name, index) => ({ ...makeColumn('v', name), position: index + 1 })),
+				]);
+		};
+
+		test('says why, once for all columns of an untuple', async () => {
+			useView('untuple(tuple(*)) AS t FROM flow.orders', ['t.1', 't.2']);
+
+			expect(await find('orders.ref')).toMatchObject({
+				total: 2,
+				matches: [
+					{ table: 'flow.orders' },
+					{
+						table: 'flow.v',
+						uncertain: true,
+						mayBeIncomplete: ['depends on untuple(tuple(*)), which ch-flow cannot follow'],
+						lines: [],
+					},
+				],
+			});
+		});
+
+		test('says it for a certain use too', async () => {
+			useView('ref, untuple(tuple(*)) AS t FROM flow.orders', ['ref', 't.1', 't.2']);
+
+			const { matches } = (await find('orders.ref')) as { matches: object[] };
+
+			expect(matches[1]).toMatchObject({
+				table: 'flow.v',
+				madeFromIt: ['ref'],
+				mayBeIncomplete: ['depends on untuple(tuple(*)), which ch-flow cannot follow'],
+			});
+			expect(matches[1]).not.toHaveProperty('uncertain');
+		});
+
+		test('leaves out a view whose untuple gets only other columns', async () => {
+			useView('untuple(tuple(id)) AS t FROM flow.orders', ['t.1']);
+
+			expect(await find('orders.ref')).toMatchObject({ total: 1, matches: [{ table: 'flow.orders' }] });
+			expect(await find('orders.id')).toMatchObject({ total: 2, matches: [{}, { table: 'flow.v', uncertain: true }] });
+		});
+
+		test('names every column that was not found if nothing else explains it', async () => {
+			useView('* FROM flow.orders', ['id', 'ref', 'total']);
+
+			expect(await find('orders.ref')).toMatchObject({
+				matches: [
+					{},
+					{ madeFromIt: ['ref'], mayBeIncomplete: ['has the column total, which was not found in its query'] },
+				],
+			});
+		});
+
+		test('counts any column for a query that needs too many steps', async () => {
+			jest.spyOn(console, 'warn').mockImplementation();
+			useConfig({ enabled: true }, { maxSteps: 2 });
+			useView('concat(*, *) AS a, concat(a, a) AS b FROM flow.orders', ['a', 'b']);
+
+			expect(await find('orders.ref')).toMatchObject({
+				matches: [{}, { mayBeIncomplete: ['needs more than 2 steps to follow, so ch-flow stopped'] }],
+			});
+		});
+	});
+
 	test('finds a column whose own name has a dot, together with its table', async () => {
 		jest
 			.mocked(getColumns)
-			.mockResolvedValue([...columns, makeColumn('events', 'tags.key'), makeColumn('tagged', 'k')]);
+			.mockResolvedValue([
+				...columns,
+				makeColumn('events', 'id'),
+				makeColumn('events', 'tags.key'),
+				makeColumn('tagged', 'k'),
+			]);
 		jest
 			.mocked(getTables)
 			.mockResolvedValue([
