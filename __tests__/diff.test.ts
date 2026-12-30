@@ -560,7 +560,7 @@ describe('the database name in unusual places', () => {
 			engineFull: '',
 			sortingKey: '',
 			primaryKey: '',
-			createCommand: `CREATE VIEW ${database}.${name} AS ${query}`,
+			createCommand: `CREATE VIEW ${database}.${name} (\`id\` UInt64) AS ${query}`,
 			asSelect: query,
 		});
 	const schema = (database: string, query: (database: string) => string): SchemaSide =>
@@ -577,6 +577,16 @@ describe('the database name in unusual places', () => {
 			['shop', 'same'],
 			['v', 'same'],
 		]);
+	});
+
+	test.each<[string, string, string]>([
+		['two parts', 'shop.pv', 'shop_dev.pv'],
+		['one pair of quotes', '`shop.pv`', '`shop_dev.pv`'],
+	])('a call of a view with parameters is not a change, with its name in %s', (_, base, target) => {
+		const query = (database: string): string => `SELECT * FROM ${database === 'shop' ? base : target}(min = 1)`;
+		const diff = compare(schema('shop', query), schema('shop_dev', query));
+
+		expect(diff.objects.map(({ status }) => status)).toEqual(['same', 'same']);
 	});
 
 	test('the query of a dictionary source is not a change', () => {
@@ -1268,7 +1278,7 @@ describe('aliases named like the database', () => {
 				makeTable(database, 'v', {
 					engine: 'View',
 					engineFull: '',
-					createCommand: `CREATE VIEW ${database}.v AS ${asSelect}`,
+					createCommand: `CREATE VIEW ${database}.v (\`id\` UInt64) AS ${asSelect}`,
 					asSelect,
 					hasOwnData: false,
 					sortingKey: '',

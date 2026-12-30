@@ -396,7 +396,7 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 		...(entry.kind === 'refreshable-materialized-view' && { refresh: entry.refresh }),
 		columns: entry.columns.map(({ name, type, defaultKind, defaultExpression }) => ({
 			name,
-			type,
+			...(type && { type }),
 			...(defaultKind && { default: `${defaultKind} ${defaultExpression}`.trim() }),
 		})),
 		createQuery: formatSql(info.createCommand),

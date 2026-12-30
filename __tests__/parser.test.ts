@@ -12,6 +12,7 @@ import {
 	type Query,
 	type Select,
 	type SourceRange,
+	type SubqueryExpression,
 	type TableElement,
 	type TableName,
 } from '@/app/schema/parser';
@@ -293,6 +294,30 @@ describe('queries', () => {
 			'INTERPOLATE b, plus(c, 1)',
 			'LIMIT 1',
 		]);
+	});
+
+	it('reads VALUES in brackets as ClickHouse saves it', () => {
+		const { tables, clauses } = readSelect('SELECT 1 FROM (VALUES (1, 2), (3, 4)) AS t');
+		const [{ source }] = tables as Extract<TableElement, { kind: 'source' }>[];
+		const [inner] = (source as SubqueryExpression).query.selects as Select[];
+
+		expect(clauses).toHaveLength(1);
+		expect(inner).toMatchObject({ clauses: [], tables: [{ source: { name: 'SQLStandardValues' } }] });
+	});
+
+	it('reads the keys of GROUPING SETS without their brackets', () => {
+		const { clauses } = readSelect('SELECT a FROM t GROUP BY GROUPING SETS ((a), (a, (b, c)), d, ())');
+
+		expect(clauses[1].expressions.map(print)).toEqual(['a', 'a', 'tuple(b, c)', 'd', 'tuple()']);
+	});
+
+	it.each([
+		['count(DISTINCT a)', true],
+		['quantile(0.5)(DISTINCT a)', true],
+		['count(ALL a)', false],
+		['count(distinct)', false],
+	])('knows that %s is distinct: %s', (sql, expected) => {
+		expect(parseExpressions(sql)?.value[0]).toMatchObject({ kind: 'function', isDistinct: expected });
 	});
 
 	it.each([

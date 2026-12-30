@@ -30,7 +30,7 @@ const makeView = (database: string, name: string, query: string): ChTable =>
 	makeTable(database, name, {
 		engine: 'View',
 		engineFull: '',
-		createCommand: `CREATE VIEW ${database}.${name} AS ${query}`,
+		createCommand: `CREATE VIEW ${database}.${name} (\`id\` UInt64) AS ${query}`,
 		asSelect: query,
 		hasOwnData: false,
 		hasStats: false,

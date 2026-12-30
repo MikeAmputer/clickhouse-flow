@@ -51,7 +51,7 @@ import {
 import {
 	createFunctionCheck,
 	describeOutsideUse,
-	localTableFunctions,
+	isLocalTableFunction,
 	systemDatabaseRegex,
 	type CustomFunction,
 	type FindOutsideUses,
@@ -490,7 +490,7 @@ function composeDictionaryEngine({ database, table }: QualifiedName): LocalEngin
 }
 
 function withoutNames(sql: string): RenamedSql {
-	return { sql, references: [], tableFunctions: [], computedNames: [], functions: [] };
+	return { sql, references: [], hiddenCalls: [], tableFunctions: [], computedNames: [], functions: [] };
 }
 
 function planDictionary(entry: TableEntry, context: PlanContext): void {
@@ -764,7 +764,7 @@ function warnAboutOutsideUses(object: string, uses: readonly string[], context: 
 }
 
 function checkIsolation(
-	{ references, tableFunctions, computedNames, functions }: RenamedSql,
+	{ references, hiddenCalls, tableFunctions, computedNames, functions }: RenamedSql,
 	role: SandboxRole,
 	{ renames, target, findOutsideUses }: PlanContext,
 	subject = 'It',
@@ -774,7 +774,13 @@ function checkIsolation(
 		role === 'materialized-view' ? constantSystemTables.has(name) : systemDatabaseRegex.test(name);
 	const outside: string[] = references.filter((name) => !renames.has(name));
 	const forbidden: string[] = outside.filter((name) => !isAllowedSystemTable(name));
-	const externalFunction: string | undefined = tableFunctions.find((name) => !localTableFunctions.has(name));
+	const externalFunction: string | undefined = tableFunctions.find((name) => !isLocalTableFunction(name));
+
+	if (hiddenCalls.length > 0) {
+		return refuse(
+			`${subject} reads ${hiddenCalls.join(', ')} with parameters. ClickHouse hides their values in the definition, so it cannot be created here.`,
+		);
+	}
 
 	if (forbidden.length > 0) {
 		return refuse(`${subject} reads ${forbidden.join(', ')}, which is not part of the sandbox.`);

@@ -48,6 +48,11 @@ export type AliasMode = 'none' | 'explicit' | 'any';
 
 type Boundary = () => boolean;
 
+type CallArguments = {
+	items: Expression[];
+	isDistinct: boolean;
+};
+
 const literalKeywords: ReadonlySet<string> = new Set(['NULL', 'TRUE', 'FALSE', 'INF', 'INFINITY', 'NAN']);
 const escapedOperators: ReadonlySet<string> = new Set([
 	'like',
@@ -787,9 +792,9 @@ function parseCall(cursor: Cursor, identifier: Identifier, start: number): Expre
 
 	cursor.expectSymbol('(');
 
-	const first: Expression[] = parseArguments(cursor, name);
+	const first: CallArguments = parseArguments(cursor, name);
 	const hasParameters: boolean = cursor.takeSymbol('(');
-	const args: Expression[] = hasParameters ? parseArguments(cursor, name) : first;
+	const { items, isDistinct }: CallArguments = hasParameters ? parseArguments(cursor, name) : first;
 	const filter: Expression | null = cursor.isKeyword('FILTER') && cursor.isSymbol('(', 1) ? parseFilter(cursor) : null;
 
 	if (!cursor.takeKeyword('RESPECT NULLS')) {
@@ -803,10 +808,12 @@ function parseCall(cursor: Cursor, identifier: Identifier, start: number): Expre
 	return {
 		kind: 'function',
 		name,
+		nameParts: identifier.parts,
 		nameRange,
 		isOperator: false,
-		parameters: hasParameters ? first : null,
-		arguments: args,
+		isDistinct,
+		parameters: hasParameters ? first.items : null,
+		arguments: items,
 		filter,
 		window,
 		...cursor.rangeFrom(start),
@@ -861,7 +868,7 @@ function parseCast(cursor: Cursor, name: string, nameRange: SourceRange, start: 
 	return { kind: 'cast', value, type, ...cursor.rangeFrom(start) };
 }
 
-function parseArguments(cursor: Cursor, name: string): Expression[] {
+function parseArguments(cursor: Cursor, name: string): CallArguments {
 	const canBeQuery: boolean =
 		cursor.isAnyKeyword(queryStarts) || (cursor.isSymbol('(') && queryFunctions.has(name.toLowerCase()));
 	const query: Expression | null = canBeQuery ? cursor.attempt(() => parseQueryArgument(cursor)) : null;
@@ -871,7 +878,7 @@ function parseArguments(cursor: Cursor, name: string): Expression[] {
 
 		cursor.expectSymbol(')');
 
-		return [query, ...alternative];
+		return { items: [query, ...alternative], isDistinct: false };
 	}
 
 	const lowerName: string = name.toLowerCase();
@@ -879,7 +886,7 @@ function parseArguments(cursor: Cursor, name: string): Expression[] {
 		lowerName === 'position' ? cursor.attempt(() => parsePositionArguments(cursor)) : null;
 
 	if (needleAndHaystack) {
-		return needleAndHaystack;
+		return { items: needleAndHaystack, isDistinct: false };
 	}
 
 	const unit: Expression | null = takeDateUnit(cursor, lowerName);
@@ -894,6 +901,7 @@ function parseArguments(cursor: Cursor, name: string): Expression[] {
 
 	const isQualified: boolean =
 		cursor.isAnyKeyword(['DISTINCT', 'ALL']) && !cursor.isSymbol(',', 1) && !cursor.isSymbol(')', 1);
+	const isDistinct: boolean = isQualified && cursor.isKeyword('DISTINCT');
 
 	if (isQualified) {
 		cursor.advance();
@@ -909,7 +917,7 @@ function parseArguments(cursor: Cursor, name: string): Expression[] {
 
 	cursor.expectSymbol(')');
 
-	return items;
+	return { items, isDistinct };
 }
 
 function takeDateUnit(cursor: Cursor, functionName: string): Expression | null {

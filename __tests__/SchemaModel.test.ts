@@ -946,6 +946,69 @@ describe('SchemaModel dictionary source queries', () => {
 	});
 });
 
+describe('SchemaModel views with parameters', () => {
+	const makePlainView = (name: string, createCommand: string): ChTable =>
+		makeTable('d', name, { engine: 'View', engineFull: '', createCommand });
+
+	const users: ChTable = makeTable('d', 'users');
+	const pv: ChTable = makePlainView(
+		'pv',
+		"CREATE VIEW d.pv AS SELECT id, u.name, concat(name, 'x') FROM d.users AS u WHERE id > {min:UInt32}",
+	);
+	const reader = (query: string): ChTable => makePlainView('v', `CREATE VIEW d.v (\`id\` UInt64) AS ${query}`);
+
+	test.each([
+		['SELECT * FROM d.pv(min = 1)', 'data'],
+		["SELECT * FROM `d`.pv(min = '[HIDDEN]')", 'data'],
+		['SELECT * FROM `d.pv`(min = 1)', 'data'],
+		['SELECT * FROM pv(min = 1) AS p', 'data'],
+		['SELECT n.number FROM numbers(3) AS n JOIN d.pv(min = 1) AS p ON p.id = n.number', 'join'],
+	])('a link from the view that %s reads', (query, type) => {
+		const model = new SchemaModel([users, pv, reader(query)], [], true);
+
+		expect(model.getEdges()).toEqual([
+			{ source: 'd.users', target: 'd.pv', type: 'data' },
+			{ source: 'd.pv', target: 'd.v', type },
+		]);
+		expect(model.getUnresolvedReferences()).toEqual([]);
+	});
+
+	test('a missing view is reported only if the database is known', () => {
+		const model = new SchemaModel([reader('SELECT * FROM d.lost(a = 1), lost(a = 1), url(structure = 1)')], [], true);
+
+		expect(model.getUnresolvedReferences().map(({ reference }) => reference)).toEqual(['d.lost']);
+	});
+
+	test('the QUERY of a dictionary reads such a view from the default database', () => {
+		const dictionary: ChTable = makeTable('d', 'dict', {
+			engine: 'Dictionary',
+			engineFull: '',
+			createCommand:
+				"CREATE DICTIONARY d.dict (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id FROM pv(min = 1)')) LAYOUT(FLAT()) LIFETIME(0)",
+		});
+		const views: ChTable[] = ['default', 'd'].map((database) => ({ ...pv, database }));
+
+		expect(pairsOf(new SchemaModel([...views, dictionary], [], true))).toContainEqual(['default.pv', 'd.dict']);
+	});
+
+	test('the names of the columns come from the query', () => {
+		const outer: ChTable = makePlainView('a_outer', "CREATE VIEW d.a_outer AS SELECT * FROM d.pv(min = '[HIDDEN]')");
+		const columns: ChColumn[] = [makeColumn('d', 'users', 'id', 1), makeColumn('d', 'users', 'name', 2)];
+		const entries = new SchemaModel([users, outer, pv], columns, true).getEntries();
+		const describe = (name: string): string[] | undefined =>
+			entries.get(name)?.columns.map((column) => `${column.position} ${column.name} ${column.type}`.trim());
+
+		expect(describe('d.pv')).toEqual(['1 id', '2 name', "3 concat(name, 'x')"]);
+		expect(describe('d.a_outer')).toEqual(describe('d.pv'));
+	});
+
+	test('a view with a list of columns gets no other ones', () => {
+		expect(
+			new SchemaModel([users, reader('SELECT id FROM d.users')], [], true).getEntries().get('d.v')?.columns,
+		).toEqual([]);
+	});
+});
+
 describe('SchemaModel references by joinGet and in()', () => {
 	const own = makeTable('d', 'j');
 	const inDefault = makeTable('default', 'j');

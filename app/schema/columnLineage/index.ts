@@ -9,6 +9,8 @@
  *   influences    shop.orders.status, filter
  *                 shop.orders.id, group
  *
+ * `resolveConditionColumns` finds the influences of the WHERE of a dictionary, which has no query around it.
+ *
  * `resolveQueryNames` and `resolveConditionNames` return only what the names mean. `tableMentions` are the places where a
  * condition writes the name of its table: `orders` in orders.id > 1. A name is left out if the table also has a column
  * `orders`: if that is a Tuple with an element `id`, ClickHouse takes the element, and we do not know the types.
@@ -20,6 +22,7 @@ import { findExpressionNames, findQueryNames, type NameUse } from '@/app/schema/
 import type { Expression, Query } from '@/app/schema/parser';
 import { createContext, createEnvironment, createScope, type Context, type Relation, type Scope } from './context';
 import { collectAliases, evaluate, evaluateAll } from './expressions';
+import { addCondition } from './influences';
 import { resolveQuery } from './queries';
 import { createTableRelation } from './relations';
 import type {
@@ -32,7 +35,13 @@ import type {
 	ResolvedNames,
 } from './types';
 
+export { readComputedKind } from './visibleColumns';
 export type * from './types';
+
+type ConditionScope = {
+	scope: Scope;
+	relation: Relation;
+};
 
 export function resolveQueryColumns(
 	sql: string,
@@ -65,6 +74,32 @@ export function resolveExpressionColumns(
 	return { sources, gaps: [...context.gaps.values()] };
 }
 
+export function resolveConditionColumns(
+	sql: string,
+	conditions: readonly Expression[],
+	table: string,
+	catalog: Catalog,
+	databases: NameDatabases,
+	maxSteps = Infinity,
+): Pick<QueryLineage, 'influences' | 'gaps'> {
+	const context: Context = createContext(sql, findExpressionNames(conditions, table), catalog, databases, maxSteps);
+	const { scope }: ConditionScope = createConditionScope(context, conditions, table);
+
+	conditions.forEach((condition) => addCondition(context, condition, 'filter', 'WHERE', createEnvironment(scope)));
+
+	return { influences: [...context.influences.values()], gaps: [...context.gaps.values()] };
+}
+
+function createConditionScope(context: Context, conditions: readonly Expression[], table: string): ConditionScope {
+	const scope: Scope = createScope(null);
+	const relation: Relation = createTableRelation(context, table, null);
+
+	scope.relations.push({ relation, side: 'left', using: [] });
+	conditions.forEach((condition) => collectAliases(condition, scope.aliases));
+
+	return { scope, relation };
+}
+
 export function resolveQueryNames(
 	sql: string,
 	query: Query,
@@ -90,11 +125,8 @@ export function resolveConditionNames(
 	maxSteps: number,
 ): ResolvedNames {
 	const context: Context = createContext(sql, names, catalog, databases, maxSteps);
-	const scope: Scope = createScope(null);
-	const relation: Relation = createTableRelation(context, table, null);
+	const { scope, relation }: ConditionScope = createConditionScope(context, conditions, table);
 
-	scope.relations.push({ relation, side: 'left', using: [] });
-	conditions.forEach((condition) => collectAliases(condition, scope.aliases));
 	evaluateAll(context, conditions, createEnvironment(scope));
 
 	return {

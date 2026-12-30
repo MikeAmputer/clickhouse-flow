@@ -7,6 +7,8 @@
  *   dictGet('countries', ...)       is in the database of the object itself
  *   joinGet('prices', ...)          in a View, is in the database of the view. In other objects, we try `default` first
  *                                   (as ClickHouse 26.3 and newer do), then the database of the object
+ *   FROM pv(min = 1)                a view with parameters. The server looks in the current database of the user, which we
+ *                                   do not know. We try the database of the object itself
  *   QUERY or WHERE of a dictionary  every name in it is in the database `default`: tables, dictionaries and Join tables
  *
  * `addDefaultDatabase` writes `default` into these last names, for the sandbox.
@@ -18,7 +20,7 @@
  */
 import type { ChTable } from '@/app/db/tables';
 import type { NameUse } from './names';
-import type { Name, SourceRange } from './parser';
+import type { Name, SourceRange, TableName } from './parser';
 import type { TableArgument } from './rules/tableArguments';
 
 export type TableRead = {
@@ -26,6 +28,7 @@ export type TableRead = {
 	isJoin: boolean;
 	mayBeColumn: boolean;
 	mayBeInConfig: boolean;
+	mayBeInOtherDatabase: boolean;
 };
 
 export type Lookup = {
@@ -35,9 +38,10 @@ export type Lookup = {
 
 type ReadKind = (typeof readOrder)[number];
 
-type FoundRead = Omit<TableRead, 'mayBeInConfig'> & {
+type FoundRead = Omit<TableRead, 'mayBeInConfig' | 'mayBeInOtherDatabase'> & {
 	kind: ReadKind;
 	mayBeInConfig?: boolean;
+	mayBeInOtherDatabase?: boolean;
 };
 
 const readOrder = ['from', 'from-dictionary', 'comma', 'join', 'join-dictionary', 'in', 'in-function'] as const;
@@ -84,6 +88,8 @@ export function addDefaultDatabase(names: readonly NameUse[]): NameUse[] {
 				return use.node.database || use.isCommonTable
 					? use
 					: { ...use, node: { ...use.node, database: composeDefaultName(use.node) } };
+			case 'view-call':
+				return { ...use, node: { ...use.node, database: use.node.database ?? composeDefaultName(use.node) } };
 			case 'dictionary':
 			case 'dictionary-table':
 			case 'join-table':
@@ -126,6 +132,19 @@ export function findReads(names: readonly NameUse[], database: string, defaultDa
 
 					return name === null ? [] : [{ kind, name, isJoin: kind !== 'from', mayBeColumn: false }];
 				}
+				case 'view-call': {
+					const { database: qualifier, table }: TableName = use.node;
+
+					return [
+						{
+							kind: use.join === 'first' ? 'from' : use.join,
+							name: `${qualifier?.text ?? database}.${table.text}`,
+							isJoin: use.join !== 'first',
+							mayBeColumn: false,
+							mayBeInOtherDatabase: qualifier === null,
+						},
+					];
+				}
 				case 'dictionary-table':
 					return [
 						{
@@ -157,10 +176,11 @@ export function findReads(names: readonly NameUse[], database: string, defaultDa
 		})
 		.sort((a, b) => readOrder.indexOf(a.kind) - readOrder.indexOf(b.kind));
 
-	return reads.map(({ name, isJoin, mayBeColumn, mayBeInConfig = false }) => ({
+	return reads.map(({ name, isJoin, mayBeColumn, mayBeInConfig = false, mayBeInOtherDatabase = false }) => ({
 		name,
 		isJoin,
 		mayBeColumn,
 		mayBeInConfig,
+		mayBeInOtherDatabase,
 	}));
 }

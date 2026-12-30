@@ -253,6 +253,8 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 		switch (use.kind) {
 			case 'table':
 				return editTableName(use.node.database, use.node.table, context);
+			case 'view-call':
+				return editViewName(use.node, context);
 			case 'set': {
 				const [database, table] = use.node.parts;
 				const mayBeColumn: boolean =
@@ -284,6 +286,15 @@ function editTableName(database: Name | null, table: Name, { options, placeholde
 	return database && options.databases.has(database.text)
 		? [{ start: database.start, end: table.start, text: placeholders.qualifier }]
 		: [];
+}
+
+function editViewName(node: TableName, context: Context): Edit[] {
+	const { database, table }: TableName = node;
+	const isOneName: boolean = database?.start === table.start;
+
+	return isOneName && database && context.options.databases.has(database.text)
+		? [replaceRange(node, `${context.placeholders.qualifier}${quoteIdentifier(table.text)}`)]
+		: editTableName(database, table, context);
 }
 
 function editTableArgument(argument: TableArgument, context: Context): Edit[] {

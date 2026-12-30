@@ -8,12 +8,12 @@
  * The first pass is strict and stops at unknown syntax. Then a second, tolerant pass skips what it cannot read and
  * lists it in `unreadable`. The result is null if the second pass fails too.
  */
-import type { CreateStatement, DataType, Expression, Parsed, Query, Storage } from './ast';
+import type { ColumnDefinition, CreateStatement, DataType, Expression, Parsed, Query, Storage } from './ast';
 import { Cursor, fail } from './Cursor';
 import { parseDataType as parseTypeAt } from './dataTypes';
 import { parseExpressionList } from './expressions';
 import { parseQueryStatement } from './queries';
-import { parseCreateStatement, parseFunctionStatement, parseStorage } from './statements';
+import { parseColumnDefinitions, parseCreateStatement, parseFunctionStatement, parseStorage } from './statements';
 
 export * from './ast';
 export {
@@ -52,6 +52,12 @@ export function parseExpressions(sql: string): Parsed<Expression[]> | null {
 
 export function parseDataType(sql: string): DataType | null {
 	return run(sql, parseTypeAt)?.value ?? null;
+}
+
+export function parseColumnList(sql: string): ColumnDefinition[] | null {
+	const columns: ColumnDefinition[] | null = runOnce(new Cursor(sql, false), parseColumnDefinitions)?.value ?? null;
+
+	return columns?.every(({ type }) => type !== null) ? columns : null;
 }
 
 function run<T>(sql: string, parse: (cursor: Cursor) => T): Parsed<T> | null {

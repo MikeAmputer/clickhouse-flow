@@ -5,12 +5,14 @@
  *   table             an argument is the name of a table, see tableArguments.ts
  *   columnsAt         an argument names the columns to read from that table: 'title' or ('title', 'code')
  *   setAt             an argument may be a table: in(id, shop.orders), the same as id IN shop.orders
- *   ignoresAsterisk   count(*) is the number of rows, and does not read the columns
+ *   ignoresAsterisk   count(*) is the number of rows, and does not read the columns. count(DISTINCT *) does
  *   countsRows        EXISTS (SELECT ...) only asks if there are rows
  *   multipliesRows    arrayJoin(tags) returns a row for every tag
  *   isStreamTime      without arguments, it reads the column of the WATERMARK of a STREAM. We do not follow it
  *   hasManyColumns    untuple(t) is several output columns. We do not know their names
  *   takesLambda       the first argument is a lambda, or only the name of a function: arrayMap(lower, names)
+ *   columns           the columns that a table function returns, see functionColumns.ts
+ *   generatesRows     a table function that makes its rows from its arguments, and reads nothing: numbers(10)
  *   reach             what the function uses outside of tables: files of the server, a service on the internet, a counter
  *                     in Keeper. The sandbox does not run such a function by default
  *
@@ -20,10 +22,17 @@
  * `readCall` applies the rule to a call, and all features use its result. `values` are the arguments that are only values.
  * An argument that is the name of a table without quotes is not one of them, because it is never a column.
  *
+ * `readTableFunction` does the same for a function after FROM.
+ *
+ * After FROM, a view with parameters looks like a function too: shop.pv(min = 1). `readViewCall` returns its name. It is a
+ * view if all arguments have names, because a table function never has only such ones. ClickHouse 26.3 saves the name as
+ * `shop.pv` in one pair of quotes, and newer versions hide the values: shop.pv(min = '[HIDDEN]').
+ *
  * To support a new function, add it here. The tests of tables in arguments take their cases from this list.
  */
-import type { Expression, FunctionCall, Identifier, Query } from '@/app/schema/parser';
-import { readStrings } from './expressions';
+import type { Expression, FunctionCall, Identifier, Name, Query, TableName } from '@/app/schema/parser';
+import { isNamedArgument, readStrings } from './expressions';
+import { readFunctionColumns, type FunctionColumn, type FunctionColumnsRule } from './functionColumns';
 import { findNameArgument, type TableArgumentRule } from './tableArguments';
 
 export { isAggregateFunction } from './aggregates';
@@ -42,6 +51,8 @@ export type FunctionRule = {
 	isStreamTime?: boolean;
 	hasManyColumns?: boolean;
 	takesLambda?: boolean;
+	columns?: FunctionColumnsRule;
+	generatesRows?: boolean;
 	reach?: FunctionReach;
 };
 
@@ -54,6 +65,11 @@ export type CallReading = {
 	multipliesRows: boolean;
 	isStreamTime: boolean;
 	hasManyColumns: boolean;
+};
+
+export type TableFunctionReading = {
+	columns: FunctionColumn[] | null;
+	generatesRows: boolean;
 };
 
 const dictionaryName: TableArgumentRule = { kind: 'dictionary', position: 0, form: 'full-name' };
@@ -173,7 +189,59 @@ export const functionRules: readonly FunctionRule[] = [
 		],
 		takesLambda: true,
 	},
-	{ names: ['file', 'catboostEvaluate'], reach: 'file' },
+	{ names: ['file'], reach: 'file', columns: { kind: 'structure', from: 1 } },
+	{ names: ['catboostEvaluate'], reach: 'file' },
+	{ names: ['numbers', 'numbers_mt'], columns: { kind: 'fixed', names: ['number'] }, generatesRows: true },
+	{ names: ['zeros', 'zeros_mt'], columns: { kind: 'fixed', names: ['zero'] }, generatesRows: true },
+	{
+		names: ['generateSeries', 'generate_series'],
+		columns: { kind: 'fixed', names: ['generate_series'] },
+		generatesRows: true,
+	},
+	{ names: ['viewExplain'], columns: { kind: 'fixed', names: ['explain'] }, generatesRows: true },
+	{ names: ['primes'], columns: { kind: 'fixed', names: ['prime'] }, generatesRows: true },
+	{
+		names: ['values'],
+		ignoresCase: true,
+		columns: { kind: 'values', canHaveStructure: true },
+		generatesRows: true,
+	},
+	{ names: ['SQLStandardValues'], columns: { kind: 'values', canHaveStructure: false }, generatesRows: true },
+	{ names: ['null', 'generateRandom'], columns: { kind: 'structure', from: 0 }, generatesRows: true },
+	{
+		names: ['format'],
+		ignoresCase: true,
+		columns: { kind: 'structure', from: 1, argumentCount: 3 },
+		generatesRows: true,
+	},
+	{ names: ['input'], columns: { kind: 'structure', from: 0 } },
+	{
+		names: [
+			'url',
+			'urlCluster',
+			'fileCluster',
+			's3',
+			's3Cluster',
+			'gcs',
+			'cosn',
+			'oss',
+			'sftp',
+			'sftpCluster',
+			'hdfs',
+			'hdfsCluster',
+			'azureBlobStorage*',
+			'iceberg*',
+			'deltaLake*',
+			'hudi*',
+			'paimon*',
+			'executable',
+			'redis',
+			'mongodb',
+			'ytsaurus',
+			'hive',
+		],
+		columns: { kind: 'structure', from: 1 },
+	},
 	{ names: ['ai*'], reach: 'ai-service' },
 	{ names: ['generateSerialID'], reach: 'counter' },
 ];
@@ -189,7 +257,7 @@ export function readCall(call: FunctionCall): CallReading {
 	const set: Identifier | null = findSet(args, rule);
 	const counted: Expression | undefined = rule?.countsRows ? args[0] : undefined;
 	const isValue = (argument: Expression): boolean =>
-		!(rule?.ignoresAsterisk && argument.kind === 'columns') &&
+		!(rule?.ignoresAsterisk && !call.isDistinct && argument.kind === 'columns') &&
 		!(argument === tableName && argument.kind === 'identifier') &&
 		argument !== set;
 
@@ -203,6 +271,44 @@ export function readCall(call: FunctionCall): CallReading {
 		isStreamTime: rule?.isStreamTime === true && call.arguments?.length === 0,
 		hasManyColumns: rule?.hasManyColumns ?? false,
 	};
+}
+
+export function readTableFunction(call: FunctionCall): TableFunctionReading {
+	const rule: FunctionRule | null = findFunctionRule(call.name);
+
+	return {
+		columns: rule?.columns ? readFunctionColumns(call, rule.columns) : null,
+		generatesRows: rule?.generatesRows ?? false,
+	};
+}
+
+export function readViewCall({ name, nameParts, nameRange, arguments: args }: FunctionCall): TableName | null {
+	const [first, ...others]: Name[] = nameParts.length === 1 ? splitName(nameParts[0]) : nameParts;
+	const isView: boolean =
+		first !== undefined && (args ?? []).length > 0 && (args ?? []).every(isNamedArgument) && !findFunctionRule(name);
+
+	if (!isView) {
+		return null;
+	}
+
+	const table: Name =
+		others.length > 0 ? { ...others[0], text: others.map(({ text }) => text).join('.'), end: nameRange.end } : first;
+
+	return { kind: 'table', database: others.length > 0 ? first : null, table, isString: false, ...nameRange };
+}
+
+export function hasHiddenValues({ arguments: args }: FunctionCall): boolean {
+	return (args ?? []).some(
+		(argument) =>
+			argument.kind === 'function' &&
+			(argument.arguments ?? []).some((value) => value.kind === 'string' && value.value === '[HIDDEN]'),
+	);
+}
+
+function splitName(name: Name): Name[] {
+	const dot: number = name.text.indexOf('.');
+
+	return dot > 0 ? [name.text.slice(0, dot), name.text.slice(dot + 1)].map((text) => ({ ...name, text })) : [name];
 }
 
 function matches({ ignoresCase }: FunctionRule, pattern: string, name: string): boolean {

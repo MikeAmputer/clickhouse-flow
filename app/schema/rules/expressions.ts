@@ -7,12 +7,18 @@
  *   ('title', 'code')              tuple('title', 'code')
  *   [1, 2]                         array(1, 2)
  *   min_time = 1                   equals(min_time, 1), as an argument with a name
+ *   ORDER BY day WITH FILL STEP 2  fill(day, 2)
+ *
+ * A position is a whole number that stands for an output column: 1 is the first one, -1 the last one. ClickHouse does not
+ * calculate it: -(1) and 1 + 1 are not positions.
  *
  * functions.ts has the rules for functions, engines.ts for engines. No other file decides how to read a call by its name.
  */
 import type { Expression, FunctionCall } from '@/app/schema/parser';
 
 export type LambdaCall = FunctionCall & { arguments: Expression[] };
+
+const wholeNumberRegex = /^(-)?\s*(\d+|0x[\da-f]+)$/i;
 
 export function isLambda(expression: Expression | undefined): expression is LambdaCall {
 	return expression?.kind === 'function' && expression.name === 'lambda' && expression.arguments?.length === 2;
@@ -50,6 +56,20 @@ export function isNamedArgument(argument: Expression): boolean {
 		argument.kind === 'settings' ||
 		(argument.kind === 'function' && argument.name === 'equals' && argument.arguments?.[0]?.kind === 'identifier')
 	);
+}
+
+export function readPosition(expression: Expression, columnCount: number): number | null {
+	if (expression.kind === 'function' && expression.isOperator && expression.name === 'fill' && expression.arguments) {
+		return readPosition(expression.arguments[0], columnCount);
+	}
+
+	const [, minus, digits] = (expression.kind === 'literal' && wholeNumberRegex.exec(expression.text)) || [];
+
+	if (!digits) {
+		return null;
+	}
+
+	return minus ? columnCount - Number(digits) + 1 : Number(digits);
 }
 
 export function listParts(expression: Expression): Expression[] {

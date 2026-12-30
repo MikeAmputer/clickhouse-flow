@@ -15,6 +15,11 @@
  *   source         [db.]table | 'table' | function(...) | (query) | (tables with a join)
  *                  [[AS] alias] [(aliases)] [FINAL] [SAMPLE a [OFFSET b]] [STREAM]
  *
+ * Two kinds of subqueries are read as a call of a table function. ClickHouse saves them in this way too:
+ *
+ *   (VALUES (1, 'a'), (2, 'b'))   SELECT * FROM SQLStandardValues((1, 'a'), (2, 'b'))
+ *   (EXPLAIN SELECT a FROM t)     SELECT * FROM viewExplain((SELECT a FROM t)). The server also has the kind and settings
+ *
  * We accept clauses in any order. A query may start with FROM, and then it may have no SELECT.
  *
  * `SELECT a, FROM t` has a comma too many, but `SELECT a, from FROM t` reads a column named `from`.
@@ -36,6 +41,7 @@ import type {
 	Select,
 	SetOperator,
 	Setting,
+	SourceRange,
 	SubqueryExpression,
 	TableElement,
 	TableName,
@@ -58,7 +64,7 @@ import {
 	takeAlias,
 	type AliasMode,
 } from './expressions';
-import { createSelect, joinNames } from './nodes';
+import { createCall, createSelect, joinNames } from './nodes';
 import { findOperator } from './operators';
 
 const clauseStarts: readonly string[] = [
@@ -102,7 +108,6 @@ const joinModifiers: readonly string[] = [
 	'PASTE',
 	'OUTER',
 ];
-const groupingKeywords: readonly string[] = ['ROLLUP', 'CUBE', 'GROUPING SETS'];
 const limitFollowers: readonly string[] = [
 	'AS',
 	'BY',
@@ -161,20 +166,16 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 	if (cursor.isKeyword('VALUES') && cursor.isSymbol('(', 1)) {
 		cursor.advance();
 
-		const expressions: Expression[] = parseExpressionList(cursor);
-		const range = cursor.rangeFrom(start);
-		const select: Select = {
-			...createSelect(),
-			clauses: [{ keyword: 'SELECT', expressions, ...range }],
-			...range,
-		};
+		const nameRange: SourceRange = cursor.rangeFrom(start);
 
-		return { kind: 'query', selects: [select], operators: [], pipes: [], ...range };
+		return selectFromCall(cursor, start, 'SQLStandardValues', nameRange, parseExpressionList(cursor));
 	}
 
 	if (!cursor.takeKeyword('EXPLAIN')) {
 		return null;
 	}
+
+	const nameRange: SourceRange = cursor.rangeFrom(start);
 
 	while (explainKinds.has(cursor.current.keyword) && !cursor.isSymbol('=', 1)) {
 		cursor.advance();
@@ -184,9 +185,39 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 		parseSettings(cursor);
 	}
 
-	return isGroupEnd(cursor)
-		? { kind: 'query', selects: [], operators: [], pipes: [], ...cursor.rangeFrom(start) }
-		: parseQuery(cursor);
+	if (isGroupEnd(cursor)) {
+		return selectFromCall(cursor, start, 'viewExplain', nameRange, []);
+	}
+
+	const query: Query = parseQuery(cursor);
+	const { start: queryStart, end }: SourceRange = query;
+
+	return selectFromCall(cursor, start, 'viewExplain', nameRange, [{ kind: 'subquery', query, start: queryStart, end }]);
+}
+
+function selectFromCall(
+	cursor: Cursor,
+	start: number,
+	name: string,
+	nameRange: SourceRange,
+	expressions: Expression[],
+): Query {
+	const range: SourceRange = cursor.rangeFrom(start);
+	const source: TableElement = {
+		kind: 'source',
+		join: 'first',
+		joinModifiers: [],
+		isUsing: false,
+		source: createCall(name, nameRange, expressions, range, false),
+		alias: null,
+		columnNames: [],
+		conditions: [],
+		streamExpressions: [],
+		...range,
+	};
+	const select: Select = { ...createSelect(), tables: [source], ...range };
+
+	return { kind: 'query', selects: [select], operators: [], pipes: [], ...range };
 }
 
 export function parseTableName(cursor: Cursor): TableName {
@@ -450,11 +481,22 @@ function isAfterLastComma(cursor: Cursor): boolean {
 }
 
 function parseGroupBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
-	if (cursor.takeAnyKeyword(groupingKeywords)) {
+	if (cursor.takeAnyKeyword(['ROLLUP', 'CUBE'])) {
 		return cursor.parenthesized(() => parseExpressionList(cursor, 'explicit'));
 	}
 
+	if (cursor.takeKeyword('GROUPING SETS')) {
+		return cursor.parenthesized(() => parseExpressionList(cursor, 'explicit')).flatMap(readGroupingSet);
+	}
+
 	return cursor.takeKeyword('ALL') ? [] : parseExpressionList(cursor, 'explicit', isBoundary);
+}
+
+function readGroupingSet(set: Expression): Expression[] {
+	const items: Expression[] =
+		set.kind === 'function' && set.isOperator && set.name === 'tuple' ? (set.arguments ?? []) : [];
+
+	return items.length > 0 ? items : [set];
 }
 
 function parseWindows(cursor: Cursor): NamedWindow[] {

@@ -24,6 +24,7 @@
  * from ClickHouse and may be written in another way in our result. We match such a column by position too.
  */
 import {
+	resolveConditionColumns,
 	resolveExpressionColumns,
 	resolveQueryColumns,
 	type Catalog,
@@ -34,6 +35,7 @@ import {
 	type ExplainedName,
 	type ExpressionLineage,
 	type GapKind,
+	type Influence,
 	type InfluenceClause,
 	type InfluenceKind,
 	type LineageGap,
@@ -44,7 +46,7 @@ import {
 	type Transform,
 } from './columnLineage';
 import { createCatalog, findQueryDatabases, sourceTextDatabases } from './catalog';
-import { listUnreadable, type ObjectDefinition } from './definition';
+import { listUnreadable, type ObjectDefinition, type SourceText } from './definition';
 import { parseExpressions, textOf, type Expression, type Query } from './parser';
 import { findJoinGetDatabases } from './references';
 import type { SchemaModel, TableEdge, TableEntry } from './SchemaModel';
@@ -169,8 +171,9 @@ function listQueries({ table, definition }: TableEntry): QuerySource[] {
 function resolveQuery(
 	{ fullName, columns: targets }: TableEntry,
 	{ sql, query, databases, matchesByPosition }: QuerySource,
-	{ entries, catalog, maxSteps }: Tables,
+	tables: Tables,
 ): ColumnLineage {
+	const { entries, catalog, maxSteps }: Tables = tables;
 	const { columns, influences, gaps }: QueryLineage = resolveQueryColumns(sql, query, catalog, databases, maxSteps);
 	const byName: ReadonlyMap<string, OutputColumn> = new Map(columns.map((column) => [column.name, column]));
 	const isSameCount: boolean = columns.length === targets.length;
@@ -208,15 +211,24 @@ function resolveQuery(
 			fullName,
 			entries,
 		),
-		influences: influences
-			.filter(({ table }) => entries.has(table))
-			.map(({ table, column, kind, conditions }) => ({
-				source: { table, column },
-				target: fullName,
-				kind,
-				conditions: conditions.map((condition) => toInfluenceCondition(sql, condition)),
-			})),
+		influences: composeInfluences(influences, sql, fullName, tables),
 	};
+}
+
+function composeInfluences(
+	influences: readonly Influence[],
+	sql: string,
+	target: string,
+	{ entries }: Tables,
+): TableInfluence[] {
+	return influences
+		.filter(({ table }) => entries.has(table))
+		.map(({ table, column, kind, conditions }) => ({
+			source: { table, column },
+			target,
+			kind,
+			conditions: conditions.map((condition) => toInfluenceCondition(sql, condition)),
+		}));
 }
 
 function toInfluenceCondition(sql: string, { clause, range, explanations, nameUses }: Condition): InfluenceCondition {
@@ -340,13 +352,29 @@ function composeEdges(
 function resolveDictionaryTable({ fullName, definition }: TableEntry, tables: Tables): ColumnLineage {
 	const { dictionarySource, loading }: ObjectDefinition = definition;
 
+	if (!dictionarySource || loading?.isRemote) {
+		return { edges: [], influences: [], gaps: [] };
+	}
+
+	const { text, conditions }: Pick<SourceText, 'text' | 'conditions'> = loading?.sourceText ?? {
+		text: '',
+		conditions: [],
+	};
+	const { influences, gaps }: Pick<QueryLineage, 'influences' | 'gaps'> = resolveConditionColumns(
+		text,
+		conditions,
+		dictionarySource,
+		tables.catalog,
+		sourceTextDatabases,
+		tables.maxSteps,
+	);
+
 	return {
-		edges:
-			dictionarySource && !loading?.isRemote
-				? composeSameNames(dictionarySource, fullName, new Set(['ALIAS']), tables)
-				: [],
-		influences: [],
-		gaps: [],
+		edges: composeSameNames(dictionarySource, fullName, new Set(['ALIAS']), tables),
+		influences: composeInfluences(influences, text, fullName, tables),
+		gaps: gaps
+			.filter(({ kind, name }) => kind !== 'missing-table' || name !== dictionarySource)
+			.map((gap) => ({ table: fullName, ...gap })),
 	};
 }
 

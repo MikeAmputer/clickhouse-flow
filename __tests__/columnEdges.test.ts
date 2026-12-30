@@ -299,10 +299,79 @@ describe('dictionaries', () => {
 		expect(describeGaps(lineage)).toEqual([]);
 	});
 
+	test('the WHERE of a dictionary with a TABLE filters its rows', () => {
+		const table: TestObject = defineTable('visits', 'id; status; site; hidden');
+		const sites: TestObject = defineTable('sites', 'id; name');
+		const where = "id > 1 AND visits.status = ''new'' AND site IN (SELECT id FROM shop.sites) AND lost = 1";
+		const lineage: ColumnLineage = resolve(
+			table,
+			sites,
+			defineDictionary('d', 'id; status', `TABLE 'visits' WHERE '${where}'`),
+		);
+
+		expect(describeEdges(lineage)).toEqual(['visits.id > d.id copy write', 'visits.status > d.status copy write']);
+		expect(
+			lineage.influences.map(({ source, target, kind, conditions }) =>
+				[kind, source.table, source.column, target, ...conditions.map(({ expression }) => expression)].join(' '),
+			),
+		).toEqual([
+			'filter shop.visits id shop.d id > 1',
+			"filter shop.visits status shop.d visits.status = 'new'",
+			'filter shop.visits site shop.d site IN (SELECT id FROM shop.sites)',
+			'filter shop.sites id shop.d site IN (SELECT id FROM shop.sites)',
+		]);
+		expect(describeGaps(lineage)).toEqual(['d: unresolved-name lost']);
+	});
+
+	test('the WHERE of a dictionary is not followed if its table is on another server or not loaded', () => {
+		const table: TestObject = defineTable('visits', 'id');
+
+		expect(
+			resolve(table, defineDictionary('d', 'id', "HOST 'other.example.com' TABLE 'visits' WHERE 'id > 1'")),
+		).toEqual({ edges: [], influences: [], gaps: [] });
+		expect(resolve(table, defineDictionary('d', 'id', "TABLE 'lost' WHERE 'id > 1'")).influences).toEqual([]);
+	});
+
 	test('a dictionary from another server has no edges and no gaps', () => {
 		expect(
 			resolve(orders, defineDictionary('d', 'id', "HOST 'other.example.com' QUERY 'SELECT id FROM shop.orders'")),
 		).toEqual({ edges: [], influences: [], gaps: [] });
+	});
+});
+
+describe('views with parameters', () => {
+	const pv: TestObject = {
+		...defineView('pv', 'x', 'SELECT id, amount AS total FROM shop.orders WHERE status = {status:String}'),
+		columns: [],
+	};
+
+	test('a column is followed through the view', () => {
+		const lineage: ColumnLineage = resolve(
+			orders,
+			pv,
+			defineView('v', 'id; total', "SELECT pv.id, total FROM `shop`.pv(status = '[HIDDEN]') WHERE total > 1"),
+		);
+
+		expect(describeEdges(lineage)).toEqual([
+			'orders.id > pv.id copy query',
+			'orders.amount > pv.total copy query',
+			'pv.id > v.id copy query',
+			'pv.total > v.total copy query',
+		]);
+		expect(lineage.influences.map(({ source, target }) => [source.table, source.column, target].join(' '))).toEqual([
+			'shop.orders status shop.pv',
+			'shop.pv total shop.v',
+		]);
+		expect(describeGaps(lineage)).toEqual([]);
+	});
+
+	test('a view that is not loaded', () => {
+		const query = 'SELECT a.x, b.y FROM shop.lost(p = 1) AS a, lost(p = 1) AS b';
+
+		expect(describeGaps(resolve(defineView('v', 'x; y', query)))).toEqual([
+			'v: missing-table shop.lost',
+			'v: external-source lost()',
+		]);
 	});
 });
 

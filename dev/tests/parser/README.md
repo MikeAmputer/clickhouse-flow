@@ -62,11 +62,11 @@ ClickHouse 26.12.9, with all 15,925 SQL tests, on 2026-12-30. The numbers are st
 | Materialized views | 0 of 683 | 0 of 683 |
 | Dictionaries | 0 of 985 | 0 of 985 |
 | Functions | 0 of 141 | 0 of 141 |
-| `SELECT` | 3 of 170,545 | 9 of 170,545 |
+| `SELECT` | 3 of 170,546 | 9 of 170,546 |
 | `INSERT ... SELECT` | 0 of 12,889 | 0 of 12,889 |
 | `EXPLAIN SELECT` | 0 of 2,335 | 0 of 2,335 |
 | `REPLACE ... AS SELECT` | 0 of 7 | 0 of 7 |
-| **All** | 9 of 215,535 | 24 of 215,538 |
+| **All** | 9 of 215,536 | 24 of 215,539 |
 
 One of them was not read completely, and the others were read differently. Update the table after a full run that changes it.
 

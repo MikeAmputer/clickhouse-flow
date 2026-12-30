@@ -17,6 +17,8 @@
  * If a view reads one table in both ways, the edge is `data`. If a table is not loaded, there is no edge to it, but an
  * unresolved reference. There is none if the name may mean something else: a column, a table on another server, or a
  * dictionary from the config of the server.
+ *
+ * The server lists no columns for a view with parameters. viewColumns.ts adds them, without types.
  */
 import { ChTable } from '@/app/db/tables';
 import { ChColumn } from '@/app/db/columns';
@@ -35,6 +37,7 @@ import {
 import { listStatementNames, resolveSourceNames, type SourceNames } from './setNames';
 import { createCatalog } from './catalog';
 import type { Catalog } from './columnLineage';
+import { addViewColumns } from './viewColumns';
 
 export class SchemaModel {
 	private tables: Map<string, TableEntry>;
@@ -79,11 +82,13 @@ export class SchemaModel {
 		});
 
 		const seenTransitions: Map<string, TableTransition> = new Map();
-		const catalog: Catalog = createCatalog(this.tables);
 
 		this.tables.forEach((entry) => {
 			entry.columns.sort((a, b) => a.position - b.position);
 		});
+		addViewColumns(this.tables);
+
+		const catalog: Catalog = createCatalog(this.tables);
 
 		this.tables.forEach((entry, key) => {
 			const declaredTransitions: TableTransition[] = [
@@ -95,7 +100,12 @@ export class SchemaModel {
 				: declaredTransitions;
 
 			declaredTransitions.forEach((transition) => {
-				if (transition.mayBeColumn || transition.mayBeRemote || transition.mayBeInConfig) {
+				if (
+					transition.mayBeColumn ||
+					transition.mayBeRemote ||
+					transition.mayBeInConfig ||
+					transition.mayBeInOtherDatabase
+				) {
 					return;
 				}
 
@@ -280,6 +290,7 @@ type TableTransition = {
 	mayBeColumn?: boolean;
 	mayBeRemote?: boolean;
 	mayBeInConfig?: boolean;
+	mayBeInOtherDatabase?: boolean;
 };
 
 const viewEngines: ReadonlySet<string> = new Set(['View', 'LiveView', 'WindowView']);
@@ -301,13 +312,7 @@ function composeStatementTransitions(entry: TableEntry, respectJoins: boolean, c
 function composeReadTransitions(reads: TableRead[], fullName: string, respectJoins: boolean): TableTransition[] {
 	return reads
 		.filter(({ isJoin }) => respectJoins || !isJoin)
-		.map(({ name, isJoin, mayBeColumn, mayBeInConfig }) => ({
-			source: name,
-			target: fullName,
-			isJoin,
-			mayBeColumn,
-			mayBeInConfig,
-		}));
+		.map(({ name, ...read }) => ({ source: name, target: fullName, ...read }));
 }
 
 function composeReferenceTransitions(

@@ -1,9 +1,15 @@
 /**
  * Turns FROM and JOIN into relations with known columns, and expands `*` over them.
  *
- * `*` of a JOIN with USING returns the shared columns first.
+ * `*` of a JOIN with USING returns the shared columns first. USING (id AS customer) joins `id` of the left side with
+ * `customer` of the right side, and the shared column is `id`.
  *
- * The columns of a table function, such as s3 or remote, are not known, and its name in the result looks like `s3()`.
+ * The name of a table function in the result looks like `s3()`. Its columns are known if its arguments say so, see
+ * rules/functionColumns.ts. The columns of numbers(10) have no source, because it reads nothing.
+ *
+ * Only a subquery or a name from WITH takes new names for its columns: (SELECT id FROM t) AS s(a). ClickHouse ignores such
+ * a list after a table or a function.
+ *
  * Only dictionary('shop.countries') is the same as the dictionary itself. As in SchemaModel, remote and cluster are not
  * linked to the table in their arguments, because it may be on another server.
  */
@@ -16,7 +22,7 @@ import {
 	type TableName,
 } from '@/app/schema/parser';
 import type { ArgumentUse } from '@/app/schema/names';
-import { readCall } from '@/app/schema/rules/functions';
+import { readCall, readTableFunction, readViewCall, type TableFunctionReading } from '@/app/schema/rules/functions';
 import { resolveArgument } from '@/app/schema/references';
 import { findCommonTable } from './commonTables';
 import {
@@ -29,14 +35,15 @@ import {
 	type Relation,
 	type RelationColumn,
 	type Scope,
+	type SharedName,
 } from './context';
 import { explainColumn } from './explanations';
-import { findInRelation, readParts, shortenName } from './identifiers';
+import { findInRelation, findShared, readParts, shortenName, type FoundColumns } from './identifiers';
 import { addCondition, addInfluences } from './influences';
 import { resolveQuery } from './queries';
 import { strengthen } from './sources';
 import type { CatalogColumn, Condition, NameDatabases, OutputColumn } from './types';
-import { listAsteriskColumns } from './visibleColumns';
+import { listAsteriskColumns, readComputedKind } from './visibleColumns';
 
 export type MatchedColumn = OutputColumn & { originalName: string };
 
@@ -92,15 +99,17 @@ export function createTableRelation(context: Context, table: string, alias: stri
 
 export function expandAsterisk(scope: Scope, listColumns: ListColumns = listAsteriskColumns): MatchedColumn[] {
 	return scope.relations
-		.reduce<ExpandedColumn[]>((left, { relation, side, using }, index) => {
-			const known: RelationColumn[] = scope.relations.slice(0, index).flatMap((joined) => joined.relation.columns);
-			const isOwn = ({ column }: ExpandedColumn): boolean => !using.includes(column.name);
+		.reduce<ExpandedColumn[]>((left, joined, index) => {
+			const { relation, side, using }: JoinedRelation = joined;
+			const isOwn = ({ column }: ExpandedColumn): boolean => !using.some(({ name }) => name === column.name);
 
 			return [
-				...using.flatMap((name) => {
+				...using.flatMap(({ name, rightName }) => {
 					const first: OutputColumn | undefined =
-						left.find(({ column }) => column.name === name)?.column ?? findByName(known, name);
-					const column: OutputColumn | undefined = mergeShared(first, findByName(relation.columns, name), side);
+						left.find(({ column }) => column.name === name)?.column ??
+						findShared(scope.relations.slice(0, index), name)?.columns[0].column;
+					const second: OutputColumn | undefined = findShared([joined], rightName)?.columns[0].column;
+					const column: OutputColumn | undefined = mergeShared(first, second, side);
 
 					return column ? [{ column, owner: null }] : [];
 				}),
@@ -131,10 +140,6 @@ function nameInAsterisk(scope: Scope, relation: Relation, column: OutputColumn):
 	};
 }
 
-function findByName(columns: readonly OutputColumn[], name: string): OutputColumn | undefined {
-	return columns.find((column) => column.name === name);
-}
-
 function mergeShared(
 	left: OutputColumn | undefined,
 	right: OutputColumn | undefined,
@@ -162,26 +167,32 @@ function mergeShared(
 function addRelation(context: Context, scope: Scope, element: SourceElement): void {
 	const { joinModifiers, isUsing, conditions }: SourceElement = element;
 	const relation: Relation = createRelation(context, element, scope);
-	const using: string[] = joinModifiers.includes('NATURAL')
-		? relation.columns.map(({ name }) => name).filter((name) => scope.relations.some((left) => hasColumn(left, name)))
+	const using: SharedName[] = joinModifiers.includes('NATURAL')
+		? relation.columns
+				.filter(({ name }) => scope.relations.some((left) => hasColumn(left, name)))
+				.map(({ name }) => ({ name, rightName: name }))
 		: isUsing
-			? conditions.flatMap(readUsingName)
+			? conditions.flatMap(readSharedName)
 			: [];
 
 	scope.relations.push({ relation, side: readSide(joinModifiers), using });
 
 	if (using.length > 0) {
-		using.forEach((name) => {
+		using.forEach(({ name, rightName }) => {
 			const condition: Condition = {
 				clause: isUsing ? 'USING' : 'NATURAL JOIN',
-				range: conditions.find((expression) => readUsingName(expression).includes(name)) ?? null,
+				range: conditions.find((expression) => readSharedName(expression)[0]?.name === name) ?? null,
 				explanations: [],
 				nameUses: [],
 			};
 
-			scope.relations.forEach((joined) => {
-				addInfluences(context, findInRelation(joined.relation, [name])?.sources ?? [], 'join', condition);
-			});
+			const others: JoinedRelation[] = scope.relations.slice(0, -1);
+			const known: FoundColumns[] = others.flatMap((joined) => findInRelation(joined.relation, [name]) ?? []);
+
+			[
+				...(known.length > 0 ? known : [findShared(others, name)]),
+				findShared(scope.relations.slice(-1), rightName),
+			].forEach((found) => addInfluences(context, found?.sources ?? [], 'join', condition));
 		});
 	} else {
 		addConditions(context, scope, element);
@@ -192,8 +203,14 @@ function hasColumn({ relation }: JoinedRelation, name: string): boolean {
 	return relation.columns.some((column) => column.name === name);
 }
 
-function readUsingName(expression: Expression): string[] {
-	return expression.kind === 'identifier' ? [expression.alias?.text ?? readParts(expression).join('.')] : [];
+function readSharedName(expression: Expression): SharedName[] {
+	if (expression.kind !== 'identifier') {
+		return [];
+	}
+
+	const name: string = readParts(expression).join('.');
+
+	return [{ name, rightName: expression.alias?.text ?? name }];
 }
 
 function readSide(joinModifiers: readonly string[]): JoinSide {
@@ -216,7 +233,7 @@ function createRelation(context: Context, element: SourceElement, scope: Scope):
 		case 'table':
 			return createNamedRelation(context, source, alias, columnNames, scope);
 		case 'function':
-			return createFunctionRelation(context, source, alias, columnNames, scope);
+			return createFunctionRelation(context, source, alias, scope);
 		default:
 			addGap(context, 'unreadable', textOf(context.sql, source));
 
@@ -264,25 +281,46 @@ function createNamedRelation(
 	return createTableRelation(context, owner ? `${owner}.${name}` : name, alias);
 }
 
-function createFunctionRelation(
-	context: Context,
-	call: FunctionCall,
-	alias: string | null,
-	columnNames: readonly Name[],
-	scope: Scope,
-): Relation {
+function createFunctionRelation(context: Context, call: FunctionCall, alias: string | null, scope: Scope): Relation {
+	const { columns, generatesRows }: TableFunctionReading = readTableFunction(call);
 	const first: Expression | undefined = call.arguments?.[0];
 
-	if (first?.kind === 'subquery') {
-		return createQueryRelation(resolveQuery(context, first.query, scope), alias, columnNames);
+	if (first?.kind === 'subquery' && !columns) {
+		return createQueryRelation(resolveQuery(context, first.query, scope), alias, []);
 	}
 
 	const use: ArgumentUse | null = findArgumentUse(context, readCall(call).tableName);
 	const { dictionary: database }: NameDatabases = context.databases;
 
-	return use?.kind === 'dictionary-table' && database
-		? createTableRelation(context, resolveArgument(use.node, database), alias)
-		: createUnknownRelation(alias, `${call.name}()`);
+	if (use?.kind === 'dictionary-table' && database) {
+		return createTableRelation(context, resolveArgument(use.node, database), alias);
+	}
+
+	const view: TableName | null = readViewCall(call);
+	const viewName: string | null = view && `${view.database?.text ?? database}.${view.table.text}`;
+
+	if (viewName && (view?.database || context.catalog(viewName))) {
+		return createTableRelation(context, viewName, alias);
+	}
+
+	const table = `${call.name}()`;
+
+	if (!columns) {
+		return createUnknownRelation(alias, table);
+	}
+
+	return {
+		...createUnknownRelation(alias, generatesRows ? null : table),
+		columns: columns.map(({ name, defaultKind }) => ({
+			name,
+			isNameExact: true,
+			computedKind: readComputedKind(defaultKind),
+			sources: generatesRows ? [] : [{ table, column: name, transform: 'copy' }],
+			expressions: [],
+			explanations: [],
+		})),
+		hasUnknownColumns: false,
+	};
 }
 
 function createUnknownRelation(alias: string | null, table: string | null): Relation {

@@ -477,6 +477,10 @@ function parseGroupedTtl(cursor: Cursor): Expression[] {
 	return expressions;
 }
 
+export function parseColumnDefinitions(cursor: Cursor): ColumnDefinition[] {
+	return cursor.list(() => parseColumn(cursor));
+}
+
 function parseItemList(cursor: Cursor): ItemList {
 	const start: number = cursor.position;
 	const items: ListItem[] = [];

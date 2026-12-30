@@ -23,6 +23,10 @@
  * With one JOIN, the left table never needs its name in front. With more of them it does.
  *
  * With USING, the value comes from the left table. For RIGHT JOIN it comes from the right one, for FULL JOIN from both.
+ * The column must be there, so we also know that a table function has it: `id` in url(...) AS u JOIN customers USING (id).
+ *
+ * The name of a part may be in quotes as a whole: `payload.user` is the same as payload.user, unless a column has this
+ * name. A table in front of it is not in the quotes: e.`payload.user`.
  *
  * A name that is not found may still belong to a table: `_file` is a virtual column, and the columns of a table
  * function are not known. If two tables are possible, the name stays unresolved.
@@ -35,9 +39,11 @@ import {
 	listScopes,
 	type Context,
 	type Environment,
+	type JoinedRelation,
 	type Relation,
 	type RelationColumn,
 	type Scope,
+	type SharedName,
 } from './context';
 import { evaluate } from './expressions';
 import { leaveLambdas } from './lambdas';
@@ -152,7 +158,9 @@ export function nameColumn(scope: Scope, parts: readonly string[]): string {
 		? undefined
 		: all.find((relation) => countOwnQualifiers(relation, parts) > 0);
 	const column: string = parts.slice(owner ? countOwnQualifiers(owner, parts) : 0).join('.');
-	const isFromRight: boolean = scope.relations.some(({ side, using }) => side === 'right' && using.includes(column));
+	const isFromRight: boolean = scope.relations.some(
+		({ side, using }) => side === 'right' && using.some(({ name }) => name === column),
+	);
 
 	return owner && !isFromRight ? shortenName(scope, owner, parts, countOwnQualifiers(owner, parts)) : parts.join('.');
 }
@@ -166,6 +174,18 @@ export function shortenName(
 	const names: string[][] = Array.from({ length: qualifiers + 1 }, (_, index) => parts.slice(qualifiers - index));
 
 	return (names.find((name) => !isAmbiguous(scope, owner, name)) ?? parts).join('.');
+}
+
+export function findShared(relations: readonly JoinedRelation[], name: string): FoundColumns | null {
+	const known: FoundColumns | null = relations.reduce<FoundColumns | null>(
+		(found, { relation }) => found ?? findInRelation(relation, [name]),
+		null,
+	);
+	const possible: Relation[] = relations
+		.map(({ relation }) => relation)
+		.filter(({ hasUnknownColumns }) => hasUnknownColumns);
+
+	return known ?? (possible.length === 1 ? createSharedColumn(possible[0], name) : null);
 }
 
 export function findInRelation(relation: Relation, parts: readonly string[]): FoundColumns | null {
@@ -241,24 +261,55 @@ function findInRelations({ relations }: Scope, parts: readonly string[]): FoundC
 			return found ? [found] : [];
 		})[0];
 
-	return (
-		qualified ??
-		relations.reduce<FoundColumns | null>((found, { relation, side, using }) => {
-			const here: FoundColumns | null = findInRelation(relation, parts);
+	if (qualified) {
+		return qualified;
+	}
 
-			if (!found || !here || parts.length > 1 || !using.includes(parts[0]) || side === 'left') {
-				return found ?? here;
-			}
+	let found: FoundColumns | null = null;
 
-			return side === 'right'
-				? here
-				: {
-						...found,
-						sources: strengthen([...found.sources, ...here.sources], 'derive'),
-						columns: [...found.columns, ...here.columns],
-					};
-		}, null)
-	);
+	for (const [index, joined] of relations.entries()) {
+		const { relation, side, using }: JoinedRelation = joined;
+
+		const shared: SharedName | undefined = parts.length > 1 ? undefined : using.find(({ name }) => name === parts[0]);
+
+		if (!shared) {
+			found ??= findInRelation(relation, parts);
+			continue;
+		}
+
+		const left: FoundColumns | null = found ?? findShared(relations.slice(0, index), parts[0]);
+		const right: FoundColumns | null = findShared([joined], shared.rightName);
+
+		found = side === 'left' ? left : side === 'right' ? right : left && right && uniteFound(left, right);
+
+		if (!found) {
+			return null;
+		}
+	}
+
+	return found;
+}
+
+function uniteFound(left: FoundColumns, right: FoundColumns): FoundColumns {
+	return {
+		...left,
+		sources: strengthen([...left.sources, ...right.sources], 'derive'),
+		columns: [...left.columns, ...right.columns],
+	};
+}
+
+function createSharedColumn(relation: Relation, name: string): FoundColumns | null {
+	const { table }: Relation = relation;
+	const column: RelationColumn = {
+		name,
+		isNameExact: true,
+		computedKind: null,
+		sources: table === null ? [] : [{ table, column: name, transform: 'copy' }],
+		expressions: [],
+		explanations: [],
+	};
+
+	return table === null ? null : { sources: column.sources, columns: [{ name, column }], relation, qualifiers: 0 };
 }
 
 function guessTable({ relations }: Scope, parts: readonly string[]): ColumnSource | null {
@@ -294,8 +345,9 @@ function findColumn(relation: Relation, allParts: readonly string[], qualifiers:
 		return { ...place, sources: exact.sources, columns: [toUsed(exact)] };
 	}
 
-	const owner: RelationColumn | undefined = parts
-		.map((_, index) => parts.slice(0, parts.length - index).join('.'))
+	const words: string[] = parts.join('.').split('.');
+	const owner: RelationColumn | undefined = words
+		.map((_, index) => words.slice(0, words.length - index).join('.'))
 		.flatMap((prefix) => columns.find(({ name }) => name === prefix) ?? [])[0];
 
 	if (owner) {

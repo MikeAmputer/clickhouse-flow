@@ -6,6 +6,7 @@
  *
  *   FROM|JOIN database.table [AS alias]. Without an alias, `AS table` is added, so that columns qualified by the table
  *   name still resolve
+ *   FROM database.view(min = 1), a view with parameters. It is reported if the server hides the values
  *   [NOT] IN database.table, in(expression, database.table). setNames.ts removes the names of columns before
  *   database.table.column, which becomes table.column
  *   dictGet*('database.dictionary', ...), dictHas(...), dictIsIn(...), dictionary(...), joinGet*('database.table', ...)
@@ -30,6 +31,7 @@ import { contains, type FunctionUse, type NameUse } from '@/app/schema/names';
 import { resolveArgument } from '@/app/schema/references';
 import { findBaseEngine, removeReplicaArguments } from '@/app/schema/rules/engines';
 import { applyEdits, findFirstFrom, replaceRange, type Edit } from '@/app/schema/edits';
+import { hasHiddenValues } from '@/app/schema/rules/functions';
 import type { TableArgument } from '@/app/schema/rules/tableArguments';
 import {
 	quoteIdentifier,
@@ -65,6 +67,7 @@ export type NamedSql = {
 export type RenamedSql = {
 	sql: string;
 	references: string[];
+	hiddenCalls: string[];
 	tableFunctions: string[];
 	computedNames: string[];
 	functions: string[];
@@ -99,6 +102,7 @@ type FindProblem = (renamed: RenamedSql, element: ColumnListElement) => string |
 type Renaming = {
 	edits: Edit[];
 	reference?: string;
+	hiddenCall?: string;
 	tableFunction?: string;
 	computedName?: SourceRange;
 };
@@ -141,7 +145,9 @@ function createRenamer(
 	otherEdits: readonly Edit[] = [],
 ): RenameRange {
 	const readTables: Set<string> = new Set(
-		names.flatMap((use) => (use.kind === 'table' && use.node.database ? [nameOf(use.node)] : [])),
+		names.flatMap((use) =>
+			(use.kind === 'table' || use.kind === 'view-call') && use.node.database ? [nameOf(use.node)] : [],
+		),
 	);
 	const sortedNames: NameUse[] = [...names].sort((left, right) => left.node.start - right.node.start);
 	const nodes: SourceRange[] = sortedNames.map(({ node }) => node);
@@ -158,6 +164,7 @@ function createRenamer(
 		return {
 			sql: applyEdits(sql, [...otherEdits, ...renamings.flatMap(({ edits }) => edits)], range),
 			references: collect(({ reference }) => reference),
+			hiddenCalls: collect(({ hiddenCall }) => hiddenCall),
 			tableFunctions: collect(({ tableFunction }) => tableFunction),
 			computedNames: collect(({ computedName }) => computedName && textOf(sql, computedName)),
 			functions: [...new Set(options.calls.filter((call) => contains(range, call)).map(({ name }) => name))],
@@ -221,7 +228,15 @@ export function composeLocalEngine(
 	const engine: FunctionCall | null = storage?.engine ?? null;
 
 	if (!storage || !engine) {
-		return { name: engineName, sql: engineName, references: [], tableFunctions: [], computedNames: [], functions: [] };
+		return {
+			name: engineName,
+			sql: engineName,
+			references: [],
+			hiddenCalls: [],
+			tableFunctions: [],
+			computedNames: [],
+			functions: [],
+		};
 	}
 
 	const clauses = storage.clauses.filter(({ keyword }) => keepsTtl || keyword !== 'TTL');
@@ -293,6 +308,7 @@ function composeColumn(
 					? {
 							sql: `${defaultValue.kind} ${emptyValue}`,
 							references: [],
+							hiddenCalls: [],
 							tableFunctions: [],
 							computedNames: [],
 							functions: [],
@@ -310,6 +326,8 @@ function renameUse(use: NameUse, readTables: ReadonlySet<string>, options: Renam
 			return renameTable(use.node, use.alias !== null, options);
 		case 'table-function':
 			return { edits: [], tableFunction: use.node.name };
+		case 'view-call':
+			return renameViewCall(use, options);
 		case 'set':
 			return renameSet(use, options);
 		case 'column':
@@ -335,6 +353,23 @@ function renameTable(node: TableName, hasAlias: boolean, { renames }: RenameOpti
 	const alias: string = hasAlias ? '' : ` AS ${quoteIdentifier(node.table.text)}`;
 
 	return { edits: renamed ? [replaceRange(node, `${quoteTable(renamed)}${alias}`)] : [], reference };
+}
+
+function renameViewCall(
+	{ node, call, alias }: NameUse & { kind: 'view-call' },
+	{ renames, defaultDatabase }: RenameOptions,
+): Renaming {
+	const reference = `${node.database?.text ?? defaultDatabase}.${node.table.text}`;
+	const renamed: QualifiedName | undefined = renames.get(reference);
+	const aliasEdit: Edit[] = alias
+		? []
+		: [{ start: call.end, end: call.end, text: ` AS ${quoteIdentifier(node.table.text)}` }];
+
+	return {
+		edits: renamed ? [replaceRange(node, quoteTable(renamed)), ...aliasEdit] : [],
+		reference,
+		hiddenCall: hasHiddenValues(call) ? reference : undefined,
+	};
 }
 
 function renameSet({ node }: NameUse & { kind: 'set' }, { renames }: RenameOptions): Renaming {
@@ -401,6 +436,7 @@ export function joinParts(parts: readonly RenamedSql[], separator: string): Rena
 	return {
 		sql: parts.map(({ sql }) => sql).join(separator),
 		references: unite(({ references }) => references),
+		hiddenCalls: unite(({ hiddenCalls }) => hiddenCalls),
 		tableFunctions: unite(({ tableFunctions }) => tableFunctions),
 		computedNames: unite(({ computedNames }) => computedNames),
 		functions: unite(({ functions }) => functions),

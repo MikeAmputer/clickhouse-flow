@@ -46,8 +46,10 @@ export type Literal = SourceRange & {
 export type FunctionCall = SourceRange & {
 	kind: 'function';
 	name: string;
+	nameParts: Name[];
 	nameRange: SourceRange;
 	isOperator: boolean;
+	isDistinct: boolean;
 	parameters: Expression[] | null;
 	arguments: Expression[] | null;
 	filter: Expression | null;

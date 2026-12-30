@@ -45,20 +45,21 @@ ClickHouse 26.12.9, with all 15,925 SQL tests, on 2026-12-30:
 
 | Queries | Compared | Equal | Server shows only a value | Different, with a gap | Different, without a gap |
 |---|---|---|---|---|---|
-| Views | 1,410 | 1,395 (98.9%) | 0 | 13 | 2 |
-| `SELECT` | 166,332 | 162,762 (97.9%) | 308 | 2,630 | 632 |
-| `INSERT ... SELECT` | 14,392 | 14,044 (97.6%) | 0 | 337 | 11 |
-| `CREATE TABLE ... AS SELECT` | 775 | 698 (90.1%) | 0 | 73 | 4 |
-| `EXPLAIN SELECT` | 2,776 | 2,682 (96.6%) | 0 | 61 | 33 |
-| **All** | 185,685 | 181,581 (97.8%) | 308 | 3,114 | 682 |
+| Views | 1,410 | 1,403 (99.5%) | 0 | 6 | 1 |
+| `SELECT` | 166,331 | 164,149 (98.7%) | 308 | 1,377 | 497 |
+| `INSERT ... SELECT` | 14,392 | 14,319 (99.5%) | 0 | 69 | 4 |
+| `CREATE TABLE ... AS SELECT` | 775 | 769 (99.2%) | 0 | 3 | 3 |
+| `EXPLAIN SELECT` | 2,776 | 2,722 (98.1%) | 0 | 32 | 22 |
+| **All** | 185,684 | 183,362 (98.7%) | 308 | 1,487 | 527 |
 
 Update the table after a full run that changes it.
 
 ### Known differences
 
 - **The server says less or more, and we are right.** `ARRAY JOIN n` of a `Nested` lists all of its columns, and a scalar subquery is replaced by its value. For `2 IN (SELECT tags FROM events)` it adds an `arrayJoin` of its own, which repeats the values of the set and not the rows of the query. For `id IN goods` it shows the table without its columns.
-- **A setting changes the rules**, such as `asterisk_include_alias_columns` or `prefer_column_name_to_alias`. We use the defaults.
-- **Rare syntax**: `SELECT *` without `FROM`, `* APPLY(f) EXCEPT(id)`, `* APPLY(f, 'prefix_')`, `untuple`, `LIMIT 1 BY ALL`, `LATERAL` and `PASTE` joins, `count(DISTINCT *)`, `USING` with the name of an alias from the same `SELECT`, `ARRAY JOIN loc` when `loc` is both a `Nested` and an `ALIAS` column.
+- **A setting changes the rules**, such as `asterisk_include_alias_columns`, `prefer_column_name_to_alias` or `flatten_nested`. We use the defaults.
+- **Rare syntax**: `SELECT *` without `FROM`, `* APPLY(f) EXCEPT(id)`, `untuple`, also inside a function of the user, `LATERAL` and `PASTE` joins, `USING` with the name of an alias from the same `SELECT`, `ARRAY JOIN loc` when `loc` is both a `Nested` and an `ALIAS` column.
+- **Only the server knows the columns.** `prometheusQuery`, `merge` and `remote` have them only when the query runs, and so does `format` without a list of columns. Views with parameters are here too: the test takes columns only from `system.columns`, while ch-flow reads their names from the query.
 - **A part of a column** counts as the whole column: `payload.user` is `payload`, `derive`.
 
 To see if a change made something worse, use `--baseline`.

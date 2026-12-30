@@ -30,8 +30,10 @@ export function createCall(
 	return {
 		kind: 'function',
 		name,
+		nameParts: [],
 		nameRange,
 		isOperator,
+		isDistinct: false,
 		parameters: null,
 		arguments: args,
 		filter: null,

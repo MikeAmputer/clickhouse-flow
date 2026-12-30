@@ -39,10 +39,12 @@ export type Relation = {
 
 export type JoinSide = 'left' | 'right' | 'full';
 
+export type SharedName = { name: string; rightName: string };
+
 export type JoinedRelation = {
 	relation: Relation;
 	side: JoinSide;
-	using: string[];
+	using: SharedName[];
 };
 
 export type Resolved = {
@@ -182,5 +184,5 @@ export function addTableMention(
 }
 
 function isArgumentUse(use: NameUse): use is ArgumentUse {
-	return use.kind !== 'table' && use.kind !== 'table-function' && use.kind !== 'set' && use.kind !== 'column';
+	return !['table', 'table-function', 'view-call', 'set', 'column'].includes(use.kind);
 }

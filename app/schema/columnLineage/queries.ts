@@ -12,8 +12,12 @@
  *
  * ARRAY JOIN and arrayJoin() multiply the rows. See relations.ts and expressions.ts.
  *
- * A number in GROUP BY and ORDER BY is the position of an output column. ALL in GROUP BY means everything outside of
- * aggregate functions, in ORDER BY it means all items.
+ * A number in GROUP BY, ORDER BY, LIMIT BY and DISTINCT ON is the position of an output column: 1, or -1 for the last one.
+ * ALL means something else in each of them, for example in SELECT a, concat(b, max(c)):
+ *
+ *   ORDER BY ALL     all items             a, concat(b, max(c))
+ *   GROUP BY ALL     without aggregates    a, b
+ *   LIMIT 1 BY ALL   items without any     a
  */
 import {
 	findSharedSelect,
@@ -27,6 +31,7 @@ import {
 	type SetOperator,
 	type TableElement,
 } from '@/app/schema/parser';
+import { readPosition } from '@/app/schema/rules/expressions';
 import {
 	addCommonTables,
 	addGap,
@@ -37,7 +42,7 @@ import {
 	type Scope,
 } from './context';
 import { mergeExplanations } from './explanations';
-import { collectAliases, listGroupKeys } from './expressions';
+import { collectAliases, hasAggregate, listGroupKeys } from './expressions';
 import { addCondition, addInfluences } from './influences';
 import { projectItems } from './items';
 import { addRelations, expandAsterisk } from './relations';
@@ -64,6 +69,8 @@ const clauseInfluences: Partial<Record<ClauseKeyword, ClauseInfluence>> = {
 	'GROUP BY': { kind: 'group', clause: 'GROUP BY' },
 	'ORDER BY': { kind: 'sort', clause: 'ORDER BY' },
 };
+
+const positionClauses: ReadonlySet<ClauseKeyword> = new Set(['GROUP BY', 'ORDER BY', 'LIMIT BY', 'DISTINCT ON']);
 
 export function resolveQuery(
 	context: Context,
@@ -172,18 +179,17 @@ function addClause(
 	columns: readonly OutputColumn[],
 	environment: Environment,
 ): void {
-	const isOrder: boolean = keyword === 'ORDER BY';
-	const canUsePosition: boolean = isOrder || keyword === 'GROUP BY';
-	const isAll: boolean = isOrder ? isWordAll(expressions, environment.scope) : expressions.length === 0;
-	const used: readonly Expression[] =
-		canUsePosition && isAll ? (isOrder ? items : items.flatMap(listGroupKeys)) : expressions;
+	const all: Expression[] | null = findAllItems(keyword, expressions, items, environment.scope);
 
-	used.forEach((expression) => {
-		if (!canUsePosition || isAll || expression.kind !== 'literal') {
+	(all ?? expressions).forEach((expression) => {
+		const position: number | null =
+			all || !positionClauses.has(keyword) ? null : readPosition(expression, columns.length);
+
+		if (position === null) {
 			return addCondition(context, expression, kind, clause, environment);
 		}
 
-		const column: OutputColumn | undefined = columns[Number(expression.text) - 1];
+		const column: OutputColumn | undefined = columns[position - 1];
 
 		if (column) {
 			const [shown = { expression, nameUses: [] }, ...others]: ColumnExpression[] = column.expressions;
@@ -193,6 +199,24 @@ function addClause(
 			addInfluences(context, column.sources, kind, { clause, range, explanations: column.explanations, nameUses });
 		}
 	});
+}
+
+function findAllItems(
+	keyword: ClauseKeyword,
+	expressions: readonly Expression[],
+	items: readonly Expression[],
+	scope: Scope,
+): Expression[] | null {
+	switch (keyword) {
+		case 'ORDER BY':
+			return isWordAll(expressions, scope) ? [...items] : null;
+		case 'GROUP BY':
+			return expressions.length === 0 ? items.flatMap(listGroupKeys) : null;
+		case 'LIMIT BY':
+			return expressions.length === 0 ? items.filter((item) => !hasAggregate(item)) : null;
+		default:
+			return null;
+	}
 }
 
 function isWordAll([first, ...others]: readonly Expression[], { aliases }: Scope): boolean {

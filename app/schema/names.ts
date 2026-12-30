@@ -3,6 +3,7 @@
  *
  *   table              FROM shop.orders, JOIN shop.orders
  *   table-function     FROM numbers(10)
+ *   view-call          FROM shop.pv(min = 1). A view with parameters
  *   dictionary-table   FROM dictionary('shop.countries')
  *   set                x IN shop.orders, in(x, shop.orders)
  *   dictionary         dictGet('shop.countries', ...), dictHas(...), dictIsIn(...)
@@ -46,7 +47,7 @@ import {
 } from './parser';
 import { findEngineRule } from './rules/engines';
 import { isArray, isLambda } from './rules/expressions';
-import { findFunctionRule, readCall, type CallReading } from './rules/functions';
+import { findFunctionRule, readCall, readViewCall, type CallReading } from './rules/functions';
 import {
 	findNameArgument,
 	readNameArgument,
@@ -58,6 +59,7 @@ import {
 export type NameUse =
 	| { kind: 'table'; node: TableName; alias: Name | null; join: JoinKind; isCommonTable: boolean }
 	| { kind: 'table-function'; node: FunctionCall }
+	| { kind: 'view-call'; node: TableName; call: FunctionCall; alias: Name | null; join: JoinKind }
 	| { kind: 'dictionary-table'; node: TableArgument; join: JoinKind }
 	| { kind: 'set'; node: Identifier; isOperator: boolean; isCommonTable: boolean; mayBeColumn: boolean }
 	| { kind: 'dictionary'; node: TableArgument }
@@ -114,8 +116,14 @@ function findNames(walk: (visitor: Visitor) => void, readTable: string | null = 
 			}
 
 			if (source.kind === 'function') {
+				const view: TableName | null = readViewCall(source);
+
 				joins.set(source, join);
-				names.push({ kind: 'table-function', node: source });
+				names.push(
+					view
+						? { kind: 'view-call', node: view, call: source, alias, join }
+						: { kind: 'table-function', node: source },
+				);
 			}
 
 			if (source.kind === 'table' && !source.isString) {

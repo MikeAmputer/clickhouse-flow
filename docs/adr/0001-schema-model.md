@@ -111,7 +111,8 @@ The parser does not know what a function means: `dictGet(d, 'title', id)` is onl
 |---|---|
 | `functions.ts` | Functions: which argument is a table, which names columns, what multiplies rows, what reaches files or services outside. `readCall` applies them to a call |
 | `engines.ts` | Engines: which argument is a table, a cluster, a path, a host or a password. Also how to remove replication |
-| `expressions.ts` | Lambdas, `AND`, tuples and arguments with names, which the parser also returns as calls |
+| `functionColumns.ts` | The columns that a table function returns: always the same ones, or those written in the call |
+| `expressions.ts` | Lambdas, `AND`, tuples and arguments with names, which the parser also returns as calls. Also positions, as in `ORDER BY 1` |
 | `tableArguments.ts` | All ways to write the name of a table in an argument |
 | `aggregates.ts` | The list of aggregate functions |
 
@@ -120,6 +121,8 @@ To support a new function or engine, add one line to the list in `functions.ts` 
 The name of a dictionary may also be an alias. `names.ts` follows it once, for links, comparison, the sandbox and column lineage.
 
 The source of a dictionary may read other tables and dictionaries, in its `QUERY` or in its `WHERE`. They get links like those of a view, but a name without a database is always in `default` there, not in the database of the dictionary. `references.ts` has the rules.
+
+A view with parameters is read like a function: `SELECT * FROM shop.recent(days = 7)`. `readViewCall` in `functions.ts` tells them apart: all arguments of such a view have names, and no function of this name is in the list. Newer versions of ClickHouse hide the values in a saved view, `shop.recent(days = '[HIDDEN]')`, so the sandbox cannot create a view that reads it. The query of a dictionary keeps them.
 
 A name after `IN` may be a table, a column or an alias. `setNames.ts` asks column lineage which one it is, so links and the sandbox follow the same order as ClickHouse.
 
@@ -165,6 +168,7 @@ Display settings can hide `join` and `distributed` edges on the canvas and in th
 | Replace parts of a statement by position | `edits.ts` |
 | Remove replication from an engine | `rules/engines.ts` |
 | Names of tables that ClickHouse creates for a view or a `TimeSeries` table | `innerTables.ts` |
+| Names of the columns of a view with parameters, which the server does not list | `viewColumns.ts` |
 | Describe a refresh schedule | `refresh.ts` |
 | Shorten long column types and list their fields or values | `nestedType.ts`, `enumType.ts` |
 | Find which column a piece of text belongs to | `columnList.ts` |

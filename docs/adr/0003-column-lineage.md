@@ -32,7 +32,7 @@ An influence has one of five kinds:
 
 | Kind | What it does | Comes from |
 |---|---|---|
-| `filter` | Chooses rows | `WHERE`, `PREWHERE`, `HAVING`, `QUALIFY`, `LIMIT` with `BY`, `AFTER` or `UNTIL`, `DISTINCT ON`, and the right side of `EXCEPT` and `INTERSECT` |
+| `filter` | Chooses rows | `WHERE`, also of the source of a dictionary, `PREWHERE`, `HAVING`, `QUALIFY`, `LIMIT` with `BY`, `AFTER` or `UNTIL`, `DISTINCT ON`, and the right side of `EXCEPT` and `INTERSECT` |
 | `join` | Matches rows of two tables | `ON`, `USING`, `NATURAL JOIN` |
 | `multiply` | Repeats a row for every item of an array | `ARRAY JOIN tags`, `arrayJoin(tags)`, `unnest(tags)` |
 | `group` | Puts rows together | `GROUP BY` |
@@ -63,8 +63,11 @@ flowchart LR
 - An alias of an outer `SELECT` is resolved in the `SELECT` that uses it. In `WITH amount > 5 AS big SELECT id FROM orders WHERE id IN (SELECT id FROM refunds WHERE big)`, `amount` is a column of `refunds`.
 - After `IN`, a name is first an expression, then something in `FROM`, then a name from `WITH`, and then a table. `id IN goods` uses all columns of `goods`. The links between tables and the sandbox take this answer from here too, through `setNames.ts`.
 - An alias is not visible inside its own expression: in `sum(amount) AS amount`, the inner `amount` is the column. The same holds for a subquery: in `WITH (SELECT day FROM days) AS day`, the inner `day` is the column.
-- With `USING`, the value comes from the left table, for `RIGHT JOIN` from the right one, for `FULL JOIN` from both.
-- A part of a column counts as the whole column: `payload.user` is `payload`, `derive`.
+- With `USING`, the value comes from the left table, for `RIGHT JOIN` from the right one, for `FULL JOIN` from both. `USING (id AS customer)` joins `id` of the left table with `customer` of the right one.
+- A part of a column counts as the whole column: `payload.user` is `payload`, `derive`. The name may be in one pair of quotes, as in `` `payload.user` ``.
+- A whole number in `GROUP BY`, `ORDER BY`, `LIMIT BY` or `DISTINCT ON` is the position of an item: in `SELECT status, count() FROM orders GROUP BY 1` it is `status`. `ALL` stands for all items without an aggregate function.
+- A list of names after a subquery renames its columns: `(SELECT id FROM orders) AS o(x)` has `x`. After a table or a function, ClickHouse ignores the list.
+- The columns of a table function are known if they are always the same, as in `numbers(10)`, or written in the call, as in `url('https://example.com', 'CSV', 'id UInt64')`. They have no sources: the lineage starts there.
 - `*` has no `MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns. `COLUMNS('^price')`, `* LIKE 'price%'` and `* ILIKE 'price%'` do find `MATERIALIZED` and `ALIAS` columns.
 - Patterns are matched with RE2, as in ClickHouse, and never with `RegExp`: JavaScript reads some of them differently, such as `[[:alpha:]]`, and can be very slow on others.
 - `UNION` matches columns by position and takes the names of the first `SELECT`.
@@ -108,6 +111,8 @@ ClickHouse makes a name for an expression without an alias: `amount + 1` becomes
 
 If something writes to a `Distributed` table, it passes the rows to its local table, and its readers still get all rows of the local table. So the edges go in both directions. The canvas draws one edge between the two tables, but the lineage of a column uses both.
 
+A view with parameters is read like a function: `SELECT * FROM shop.recent(days = 7)`. It is an ordinary view for the lineage. ClickHouse does not list its columns, so `viewColumns.ts` takes their names from its query. Their types stay empty.
+
 An edge between two tables exists only if the schema model has an edge between them too. So a feature can show columns inside the table lineage that it already has.
 
 ## Gaps
@@ -117,7 +122,7 @@ An edge between two tables exists only if the schema model has an edge between t
 | `missing-table` | A view or a dictionary reads a table in a database that is not in the config |
 | `missing-target` | A materialized view, a `Buffer` or a `Distributed` table writes to a table that is not loaded |
 | `missing-local-table` | The local table of a `Distributed` table is not loaded. It may be on another server |
-| `unknown-columns` | `SELECT * FROM s3(...)` |
+| `unknown-columns` | `SELECT * FROM s3('https://example.com/a.csv')`, without a list of columns |
 | `external-source` | `SELECT id FROM remote(...)`. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server |
 | `unresolved-name` | A name that is not a known column |
 | `unmatched-column` | A column of a view that its query does not return |
@@ -189,6 +194,8 @@ The results, and the reasons for the known differences, are in the [README of th
 | Influences and their conditions | `app/schema/columnLineage/influences.ts` |
 | Items of a `SELECT`, `*` and its transformers | `app/schema/columnLineage/items.ts` |
 | `FROM`, `JOIN`, `ARRAY JOIN`, table functions | `app/schema/columnLineage/relations.ts` |
+| The columns of a table function | `app/schema/rules/functionColumns.ts` |
+| The columns of a view with parameters | `app/schema/viewColumns.ts` |
 | `WITH`, also `RECURSIVE` | `app/schema/columnLineage/commonTables.ts` |
 | What a name means, and the names of output columns | `app/schema/columnLineage/identifiers.ts` |
 | Sources of an expression, and which results are kept | `app/schema/columnLineage/expressions.ts` |

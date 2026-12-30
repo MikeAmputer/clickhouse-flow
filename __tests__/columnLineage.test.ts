@@ -5,6 +5,7 @@ import {
 	type CatalogColumn,
 	type ComputedKind,
 	type NameDatabases,
+	type OutputColumn,
 	type QueryLineage,
 } from '@/app/schema/columnLineage';
 
@@ -49,12 +50,18 @@ function describeColumns(sql: string): string[] {
 
 	expect(gaps).toEqual([]);
 
-	return columns.map(({ name, sources }) =>
-		[
-			`${name}:`,
-			...sources.map(({ table, column, transform }) => `${transform} ${shorten(table)}.${column}`).sort(),
-		].join(' '),
-	);
+	return columns.map(describeColumn);
+}
+
+function describeColumn({ name, sources }: OutputColumn): string {
+	return [
+		`${name}:`,
+		...sources.map(({ table, column, transform }) => `${transform} ${shorten(table)}.${column}`).sort(),
+	].join(' ');
+}
+
+function describeKnownColumns(sql: string): string[] {
+	return resolve(sql).columns.map(describeColumn);
 }
 
 function describeInfluences(sql: string): string[] {
@@ -85,6 +92,10 @@ describe('sources of an expression', () => {
 		['row_number() OVER (PARTITION BY id ORDER BY amount) AS r', 'r: aggregate orders.amount aggregate orders.id'],
 		['count() AS c', 'c:'],
 		['count(*) AS c', 'c:'],
+		[
+			'count(DISTINCT * EXCEPT(status, customer_id, created_at)) AS c',
+			'c: aggregate orders.amount aggregate orders.id',
+		],
 		['count(*) OVER (PARTITION BY id) AS c', 'c: aggregate orders.id'],
 		['EXISTS (SELECT * FROM blocked) AS e', 'e:'],
 		['(id, amount) AS pair', 'pair: derive orders.amount derive orders.id'],
@@ -229,6 +240,13 @@ describe('sources of an expression', () => {
 			'i: derive events.items.price derive events.items.sku',
 		]);
 	});
+
+	test('a name in quotes as a whole may be a part of a column, but has no table in it', () => {
+		expect(
+			describeColumns('SELECT `payload.user.name` AS n, e.`payload.user` AS u, `items.sku` AS s FROM events AS e'),
+		).toEqual(['n: derive events.payload', 'u: derive events.payload', 's: copy events.items.sku']);
+		expect(describeGaps('SELECT `e.id` FROM events AS e')).toEqual(['unresolved-name e.id']);
+	});
 });
 
 describe('aliases', () => {
@@ -316,6 +334,20 @@ describe('asterisks', () => {
 		],
 		['SELECT * APPLY max FROM blocked', ['max(id): aggregate blocked.id']],
 		['SELECT * APPLY (x -> toString(x)) FROM blocked', ['id: derive blocked.id']],
+		["SELECT * APPLY(toString, 'f_') FROM blocked", ['f_id: derive blocked.id']],
+		["SELECT * APPLY(x -> x + 1, 'f_') FROM blocked", ['f_id: derive blocked.id']],
+		["SELECT * APPLY(toString, 'f_') APPLY(upper, 'g_') FROM blocked", ['g_f_id: derive blocked.id']],
+		["SELECT * APPLY(toString, 'f_') APPLY(length) FROM blocked", ['length(toString(id)): derive blocked.id']],
+		["SELECT * APPLY(toString) APPLY(length, 'f_') FROM blocked", ['f_toString(id): derive blocked.id']],
+		["SELECT * APPLY(x -> x, 'f_') APPLY(length) FROM blocked", ['length(f_id): derive blocked.id']],
+		['SELECT * APPLY(x -> (x AS z)) APPLY(length) FROM blocked', ['length(z): derive blocked.id']],
+		["SELECT * REPLACE(id + 1 AS id) APPLY(max, 'f_') FROM blocked", ['f_id: aggregate blocked.id']],
+		['SELECT explain FROM (EXPLAIN SELECT id FROM blocked)', ['explain:']],
+		["SELECT * FROM viewExplain('EXPLAIN', '', (SELECT id FROM blocked))", ['explain:']],
+		[
+			"SELECT * APPLY(toString, 'f_') FROM blocked JOIN cities ON blocked.id = cities.id",
+			['f_id: derive blocked.id', 'f_cities.id: derive cities.id', 'f_city: derive cities.city'],
+		],
 		[
 			'SELECT * EXCEPT (id) FROM blocked JOIN customers ON blocked.id = customers.id',
 			['name: copy customers.name', 'city: copy customers.city'],
@@ -342,6 +374,23 @@ describe('joins', () => {
 		expect(describeColumns(`SELECT * ${from}`)[0]).toBe(expected);
 	});
 
+	it.each([
+		['LEFT', 'id: copy url().id'],
+		['RIGHT', 'id: copy customers.id'],
+		['FULL', 'id: derive customers.id derive url().id'],
+	])('the shared column of %s JOIN USING, if the columns on the left are not known', (kind, expected) => {
+		const from = `FROM url(1) ${kind} JOIN customers USING (id)`;
+
+		expect(describeColumns(`SELECT id ${from}`)).toEqual([expected]);
+		expect(describeKnownColumns(`SELECT * ${from}`)[0]).toBe(expected);
+	});
+
+	test('a shared column is not guessed if two tables may have it', () => {
+		expect(describeGaps('SELECT id FROM url(1) AS a JOIN url(2) AS b ON a.x = b.x JOIN customers USING (id)')).toEqual([
+			'unresolved-name id',
+		]);
+	});
+
 	test('a column with the name of a table alias', () => {
 		expect(describeColumns('SELECT city.name AS n FROM cities AS t JOIN customers AS city ON t.id = city.id')).toEqual([
 			'n: copy customers.name',
@@ -354,6 +403,43 @@ describe('joins', () => {
 			'tag: copy events.tags',
 			'prices: copy events.prices',
 		]);
+	});
+});
+
+describe('table functions', () => {
+	it.each([
+		["SELECT * FROM url(1, 'CSV', 'a UInt8, b String')", ['a: copy url().a', 'b: copy url().b']],
+		["SELECT * FROM url(1, 'CSV', 'a UInt8, b String ALIAS a')", ['a: copy url().a']],
+		["SELECT a, _file FROM s3(1, 'key', 'secret', 'CSV', 'a UInt8')", ['a: copy s3().a', '_file: copy s3()._file']],
+		["SELECT * FROM s3Cluster('main', files, structure = 'a UInt8')", ['a: copy s3Cluster().a']],
+		[
+			"SELECT * FROM file('a.csv', 'CSV', 'n Nested(x UInt8, y Map(String, UInt8))')",
+			['n.x: copy file().n.x', 'n.y: copy file().n.y'],
+		],
+		['SELECT number, number + 1 AS n FROM numbers(3)', ['number:', 'n:']],
+		['SELECT * FROM generate_series(1, 3)', ['generate_series:']],
+		["SELECT * FROM values('a UInt8', 1, 2)", ['a:']],
+		["SELECT * FROM values('a UInt8, b UInt8')", ['c1:']],
+		["SELECT * FROM VALUES((1, 'a'), (2, 'b'))", ['c1:', 'c2:']],
+		["SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS t(id, name)", ['id:', 'name:']],
+		["SELECT * FROM format(CSV, 'a UInt8', '1')", ['a:']],
+		['SELECT * FROM view(SELECT id FROM orders) AS v(a)', ['id: copy orders.id']],
+		[
+			'SELECT id, number FROM blocked JOIN numbers(3) AS n ON n.number = blocked.id',
+			['id: copy blocked.id', 'number:'],
+		],
+	])('knows the columns of %s', (sql, expected) => {
+		expect(describeColumns(sql)).toEqual(expected);
+	});
+
+	it.each([
+		["SELECT * FROM url(1, 'CSV')", ['unknown-columns url()']],
+		["SELECT * FROM url(1, 'CSV', 'auto')", ['unknown-columns url()']],
+		["SELECT * FROM format(CSV, 'some text')", ['unknown-columns format()']],
+		['SELECT * FROM generateRandom()', ['unknown-columns generateRandom()']],
+		['SELECT lost FROM numbers(3)', ['unresolved-name lost']],
+	])('does not guess the columns of %s', (sql, expected) => {
+		expect(describeGaps(sql)).toEqual(expected);
 	});
 });
 
@@ -424,6 +510,17 @@ describe('influences', () => {
 		['SELECT id, amount FROM orders ORDER BY ALL', ['sort orders.amount', 'sort orders.id']],
 		['SELECT status, sum(amount) AS s FROM orders GROUP BY ALL', ['group orders.status']],
 		['SELECT concat(status, toString(count(amount))) AS s FROM orders GROUP BY ALL', ['group orders.status']],
+		['SELECT id, concat(status, toString(count())) AS s FROM orders LIMIT 1 BY ALL', ['filter orders.id']],
+		['SELECT id, amount, status FROM orders LIMIT 1 BY 1, -2', ['filter orders.amount', 'filter orders.id']],
+		['SELECT DISTINCT ON (2) id, amount FROM orders', ['filter orders.amount']],
+		['SELECT id, amount FROM orders ORDER BY - 1 DESC WITH FILL STEP 2', ['sort orders.amount']],
+		['SELECT id, amount FROM orders ORDER BY -(1), 1 + 1, 1.0, 3', []],
+		[
+			'SELECT id, amount, status FROM orders GROUP BY GROUPING SETS ((1), (1, 2), status)',
+			['group orders.amount', 'group orders.id', 'group orders.status'],
+		],
+		['SELECT id, amount FROM orders GROUP BY (1, 2)', []],
+		['SELECT id FROM orders GROUP BY GROUPING SETS (())', []],
 		['SELECT id FROM orders ORDER BY id WITH FILL INTERPOLATE (amount)', ['sort orders.id']],
 		['SELECT upper(status) AS s FROM orders WHERE s = 1', ['filter orders.status']],
 		['SELECT name FROM blocked AS b JOIN customers AS c ON b.id = c.id', ['join blocked.id', 'join customers.id']],
@@ -507,6 +604,11 @@ describe('conditions of influences', () => {
 			['blocked.id: ON b.id = c.id', 'customers.id: ON b.id = c.id', 'customers.city: ON c.city = 1'],
 		],
 		['SELECT name FROM blocked JOIN customers USING (id)', ['blocked.id: USING id', 'customers.id: USING id']],
+		['SELECT name FROM url(1) JOIN customers USING (id)', ['url().id: USING id', 'customers.id: USING id']],
+		[
+			'SELECT name FROM orders JOIN customers USING (customer_id AS id)',
+			['orders.customer_id: USING customer_id', 'customers.id: USING customer_id'],
+		],
 		['SELECT name FROM blocked NATURAL JOIN customers', ['blocked.id: NATURAL JOIN', 'customers.id: NATURAL JOIN']],
 		[
 			'SELECT i.sku FROM events ARRAY JOIN payload.list AS p ARRAY JOIN p.items AS i, tags',
@@ -538,6 +640,8 @@ describe('gaps', () => {
 		['SELECT unknown FROM orders', ['unresolved-name unknown']],
 		["SELECT * FROM s3('https://example.com/a.csv')", ['unknown-columns s3()']],
 		['SELECT untuple((id, amount)) FROM orders', ['unsupported untuple((id, amount))']],
+		['SELECT * REPLACE(untuple(name) AS name) FROM customers', ['unsupported untuple(name)']],
+		['SELECT * APPLY(x -> untuple(x)) FROM (SELECT id FROM customers)', ['unsupported x -> untuple(x)']],
 		['SELECT timeAttribute() AS t FROM orders STREAM WATERMARK FOR day AS day', ['unsupported timeAttribute()']],
 		['SELECT id FROM orders STREAM WATERMARK FOR day AS day WHERE rowTime() > 1', ['unsupported rowTime()']],
 		[

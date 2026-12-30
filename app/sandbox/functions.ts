@@ -58,20 +58,7 @@ type Reach = {
 	setting: keyof SandboxPermissions;
 };
 
-export const localTableFunctions: ReadonlySet<string> = new Set([
-	'dictionary',
-	'format',
-	'generateRandom',
-	'generateSeries',
-	'generate_series',
-	'null',
-	'numbers',
-	'numbers_mt',
-	'values',
-	'view',
-	'zeros',
-	'zeros_mt',
-]);
+const readingTableFunctions: ReadonlySet<string> = new Set(['dictionary', 'view']);
 
 export const systemDatabaseRegex = /^(?:system|information_schema)\./i;
 
@@ -90,6 +77,10 @@ const webAssembly: Reach = {
 	reason: 'runs a WebAssembly module that ch-flow cannot read',
 	setting: 'allowWebAssemblyFunctions',
 };
+
+export function isLocalTableFunction(name: string): boolean {
+	return readingTableFunctions.has(name) || (findFunctionRule(name)?.generatesRows ?? false);
+}
 
 export function describeOutsideUse({ reason, setting }: Reach, permissions: SandboxPermissions): OutsideUse {
 	const isAllowed: boolean = permissions[setting];
@@ -175,7 +166,7 @@ function listOutsideNames(sql: string, expression: Expression): string[] {
 			case 'table':
 				return !use.isCommonTable && !systemDatabaseRegex.test(`${use.node.database?.text}.`);
 			case 'table-function':
-				return !localTableFunctions.has(use.node.name);
+				return !isLocalTableFunction(use.node.name);
 			case 'set':
 				return !use.isCommonTable && !isArgument(use) && !systemDatabaseRegex.test(`${readName(use.node)}.`);
 			default:

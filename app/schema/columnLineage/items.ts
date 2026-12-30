@@ -8,24 +8,37 @@
  *   * EXCEPT(id)                        without `id`
  *   * REPLACE(price / 100 AS price)     with another expression
  *   * APPLY(sum)                        each column in the function: `sum(price)`
- *   * ILIKE 'price%'                  the same as COLUMNS('(?i)^price')
+ *   * APPLY(toString, 's_')             s_price
+ *   * ILIKE 'price%'                    the same as COLUMNS('(?i)^price')
+ *
+ * After a prefix, the next APPLY uses the name of the expression again: * APPLY(toString, 's_') APPLY(length) gives
+ * length(toString(price)). Only a lambda that returns its argument passes the prefix on: * APPLY(x -> x, 's_')
+ * APPLY(length) gives length(s_price). `argument` of a column is the name that the next APPLY uses.
+ *
+ * An alias inside the lambda is the name of the column: * APPLY(x -> (x AS a)) gives a. After a lambda with a name from
+ * WITH, the next APPLY sees the body of the lambda, and we do not know the name that the server makes from it.
  *
  * MATERIALIZED and ALIAS columns are not in `*`, but a pattern finds them, see visibleColumns.ts.
  */
 import { textOf, type ColumnsMatcher, type ColumnTransformer, type Expression } from '@/app/schema/parser';
 import { createLikeTest, createRegexTest, type TextTest } from '@/app/schema/patterns';
-import { isLambda, type LambdaCall } from '@/app/schema/rules/expressions';
-import { isAggregateFunction, readCall } from '@/app/schema/rules/functions';
+import { isLambda, listLambdaArguments, type LambdaCall } from '@/app/schema/rules/expressions';
+import { findFunctionRule, isAggregateFunction, readCall } from '@/app/schema/rules/functions';
 import { addGap, type Context, type Environment, type JoinedRelation, type Relation } from './context';
 import { explainColumn, explainNames, type ExplainedNames } from './explanations';
 import { evaluate } from './expressions';
 import { nameColumn, readParts, squeeze } from './identifiers';
+import { findNamedLambda } from './lambdas';
 import { expandAsterisk, expandRelation, type ListColumns, type MatchedColumn } from './relations';
 import { mergeSources, strengthen } from './sources';
 import type { ColumnSource, OutputColumn } from './types';
 import { listAsteriskColumns, listPatternColumns } from './visibleColumns';
 
 type ColumnText = Pick<OutputColumn, 'expressions' | 'explanations'>;
+
+type ColumnName = Pick<OutputColumn, 'name' | 'isNameExact'>;
+
+type TransformedColumn = MatchedColumn & { argument: ColumnName };
 
 export function projectItems(context: Context, items: readonly Expression[], environment: Environment): OutputColumn[] {
 	return items.flatMap((item) => projectItem(context, item, environment));
@@ -49,9 +62,9 @@ export function expandMatcher(context: Context, matcher: ColumnsMatcher, environ
 	}
 
 	return matcher.transformers
-		.reduce(
+		.reduce<TransformedColumn[]>(
 			(columns, transformer) => transformColumns(context, columns, transformer, environment),
-			chooseColumns(context, matcher, relations, environment),
+			chooseColumns(context, matcher, relations, environment).map((column) => ({ ...column, argument: column })),
 		)
 		.map(({ name, isNameExact, sources, expressions, explanations }) => ({
 			name,
@@ -67,9 +80,7 @@ function projectItem(context: Context, item: Expression, environment: Environmen
 		return expandMatcher(context, item, environment);
 	}
 
-	if (item.kind === 'function' && readCall(item).hasManyColumns) {
-		addGap(context, 'unsupported', textOf(context.sql, item));
-	}
+	addManyColumnsGap(context, item);
 
 	const sources: ColumnSource[] = evaluate(context, item, environment);
 	const text: ColumnText = describeItem(item, environment);
@@ -92,6 +103,12 @@ function projectItem(context: Context, item: Expression, environment: Environmen
 			...text,
 		},
 	];
+}
+
+function addManyColumnsGap(context: Context, expression: Expression): void {
+	if (expression.kind === 'function' && readCall(expression).hasManyColumns) {
+		addGap(context, 'unsupported', textOf(context.sql, expression));
+	}
 }
 
 function describeItem(expression: Expression, environment: Environment): ColumnText {
@@ -155,12 +172,12 @@ function chooseColumns(
 	return like ? filterMatching(context, all, like.pattern, createLikeTest(like.pattern, like.ignoresCase)) : all;
 }
 
-function filterMatching(
+function filterMatching<Column extends MatchedColumn>(
 	context: Context,
-	columns: readonly MatchedColumn[],
+	columns: readonly Column[],
 	pattern: string,
 	test: TextTest | null,
-): MatchedColumn[] {
+): Column[] {
 	if (!test) {
 		addGap(context, 'unsupported', pattern);
 
@@ -172,16 +189,22 @@ function filterMatching(
 
 function transformColumns(
 	context: Context,
-	columns: MatchedColumn[],
+	columns: TransformedColumn[],
 	{ kind, expressions }: ColumnTransformer,
 	environment: Environment,
-): MatchedColumn[] {
-	const [first] = expressions;
+): TransformedColumn[] {
+	const [first, second] = expressions;
+	const prefix: string = second?.kind === 'string' ? second.value : '';
 
 	switch (kind) {
 		case 'EXCEPT': {
 			if (expressions.length === 1 && first.kind === 'string') {
-				const removed: MatchedColumn[] = filterMatching(context, columns, first.value, createRegexTest(first.value));
+				const removed: TransformedColumn[] = filterMatching(
+					context,
+					columns,
+					first.value,
+					createRegexTest(first.value),
+				);
 
 				return columns.filter((column) => !removed.includes(column));
 			}
@@ -198,6 +221,8 @@ function transformColumns(
 				resolving: new Set([...environment.resolving, ...expressions]),
 			};
 
+			expressions.forEach((expression) => addManyColumnsGap(context, expression));
+
 			return columns.map((column) => {
 				const replacement: Expression | undefined = expressions.find(
 					({ alias }) => alias?.text === column.originalName,
@@ -207,6 +232,7 @@ function transformColumns(
 					? {
 							...column,
 							name: column.originalName,
+							argument: { name: column.originalName, isNameExact: false },
 							sources: evaluate(context, replacement, inner),
 							...describeItem(replacement, inner),
 						}
@@ -214,26 +240,51 @@ function transformColumns(
 			});
 		}
 		case 'APPLY':
-			return first ? columns.map((column) => applyFunction(context, column, first, environment)) : columns;
+			return first ? columns.map((column) => applyFunction(context, column, first, prefix, environment)) : columns;
 	}
 }
 
 function applyFunction(
 	context: Context,
-	column: MatchedColumn,
+	column: TransformedColumn,
 	applied: Expression,
+	prefix: string,
 	environment: Environment,
-): MatchedColumn {
+): TransformedColumn {
 	const lambda: LambdaCall | null = isLambda(applied) ? applied : null;
 	const name: string =
 		applied.kind === 'identifier' ? readParts(applied).join('.') : applied.kind === 'function' ? applied.name : '';
 	const body: Expression | undefined = lambda?.arguments[1];
 	const isAggregate: boolean = body?.kind === 'function' ? isAggregateFunction(body.name) : isAggregateFunction(name);
+	const isUnchanged: boolean =
+		lambda !== null && body?.kind === 'identifier' && readParts(body).join('.') === listLambdaArguments(lambda)[0];
+	const hasManyColumns: boolean =
+		findFunctionRule(body?.kind === 'function' ? body.name : name)?.hasManyColumns ?? false;
+	const isNamedLambda: boolean = lambda === null && findNamedLambda(name, environment) !== null;
+
+	if (hasManyColumns) {
+		addGap(context, 'unsupported', textOf(context.sql, applied));
+	}
+
+	const ownName: ColumnName = body?.alias
+		? { name: body.alias.text, isNameExact: true }
+		: isUnchanged
+			? column.argument
+			: {
+					name: lambda ? column.argument.name : `${name}(${column.argument.name})`,
+					isNameExact: applied.kind === 'identifier' && column.argument.isNameExact,
+				};
+	const { name: shownName, isNameExact }: ColumnName = prefix
+		? { name: `${prefix}${column.name}`, isNameExact: column.isNameExact && !hasManyColumns }
+		: ownName;
 
 	return {
 		...column,
-		name: lambda ? column.name : `${name}(${column.name})`,
-		isNameExact: applied.kind === 'identifier' && column.expressions.length === 0 && column.isNameExact,
+		name: shownName,
+		isNameExact,
+		argument: isUnchanged
+			? { name: shownName, isNameExact }
+			: { ...ownName, isNameExact: ownName.isNameExact && !isNamedLambda },
 		sources: mergeSources(
 			strengthen(
 				[...column.sources, ...(lambda ? evaluate(context, lambda, environment) : [])],

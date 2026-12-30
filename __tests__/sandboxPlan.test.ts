@@ -988,6 +988,31 @@ describe('isolation', () => {
 	});
 });
 
+describe('a view that reads a view with parameters', () => {
+	const pv: ChTable = {
+		...view('pv', ''),
+		createCommand: 'CREATE VIEW d.pv AS SELECT id FROM d.a WHERE id > {min:UInt32}',
+	};
+	const planReader = (query: string): SandboxPlan => plan([table('a'), pv, view('v', query)], 'a');
+
+	test('is created with the copy of that view', () => {
+		const statement = statementOf(planReader('SELECT pv.id FROM `d.pv`(min = 1) WHERE d.pv.id > 2'), 'view', 'v');
+
+		expect(statement).toMatch(
+			/^CREATE VIEW \S+ AS SELECT pv\.id FROM `\w+`\.`[\w:]+`\(min = 1\) AS `pv` WHERE `pv`\.id > 2$/,
+		);
+	});
+
+	test('is not created if the server hides the values', () => {
+		const result: SandboxPlan = planReader("SELECT id FROM `d`.pv(min = '[HIDDEN]') AS p");
+
+		expect(result.problems.get('d.v')).toBe(
+			'It reads d.pv with parameters. ClickHouse hides their values in the definition, so it cannot be created here.',
+		);
+		expect(statementOf(result, 'view', 'pv')).toContain('{min:UInt32}');
+	});
+});
+
 describe('expressions of a table that read outside the sandbox', () => {
 	const planColumns = (columns: string): SandboxPlan =>
 		plan([table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')], 't');
