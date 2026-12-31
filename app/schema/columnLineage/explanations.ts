@@ -5,6 +5,7 @@
  *   SELECT price * 2 AS p, p + 1                                  p        price * 2
  *   SELECT t.total FROM (SELECT sum(price) AS total ...) AS t     t.total  sum(price)
  *   SELECT rank() OVER w ... WINDOW w AS (ORDER BY price)         w        (ORDER BY price)
+ *   SELECT id ... WITH FILL INTERPOLATE (id AS id + 1)            id       INTERPOLATE id + 1
  *
  * A column of a UNION has an explanation for each SELECT that computes it in its own way.
  *
@@ -21,7 +22,7 @@ import { readCall, type CallReading } from '@/app/schema/rules/functions';
 import type { Environment } from './context';
 import { findName, readParts, type FoundName } from './identifiers';
 import { enterLambda, findNamedLambda } from './lambdas';
-import type { Condition, ExplainedName, NameUse, OutputColumn } from './types';
+import type { Condition, ExplainedClause, ExplainedName, NameUse, OutputColumn } from './types';
 
 export type ExplainedNames = Pick<Condition, 'explanations' | 'nameUses'>;
 
@@ -57,7 +58,7 @@ export function explainColumn(name: string, { expressions, explanations }: Outpu
 	return [
 		...expressions
 			.filter(({ expression }) => !isSameName(expression, name))
-			.map(({ expression }) => ({ name, range: expression, isArrayJoin: false })),
+			.map(({ expression }) => ({ name, range: expression, clause: null })),
 		...explanations,
 	];
 }
@@ -97,7 +98,7 @@ function visitNames(node: NamedNode, outer: Environment, onName: NameVisitor): v
 
 		if (window && definition) {
 			onName(window, {
-				explanations: [{ name: window.text, range: definition, isArrayJoin: false }],
+				explanations: [{ name: window.text, range: definition, clause: null }],
 				node: definition,
 				environment,
 			});
@@ -133,7 +134,7 @@ function visitNames(node: NamedNode, outer: Environment, onName: NameVisitor): v
 
 			if (lambda) {
 				onName(node.nameRange, {
-					explanations: [{ name: node.name, range: lambda, isArrayJoin: false }],
+					explanations: [{ name: node.name, range: lambda, clause: null }],
 					node: lambda,
 					environment,
 				});
@@ -154,10 +155,10 @@ function visitIdentifier(identifier: Identifier, environment: Environment, onNam
 
 	if (found?.kind === 'alias') {
 		const { name, expression, environment: inner }: typeof found = found;
-		const isArrayJoin: boolean = inner.scope.arrayJoined.has(expression);
+		const clause: ExplainedClause | null = inner.scope.arrayJoined.has(expression) ? 'ARRAY JOIN' : null;
 
 		onName(findUsedRange(identifier, name), {
-			explanations: isSameName(expression, name) ? [] : [{ name, range: expression, isArrayJoin }],
+			explanations: isSameName(expression, name) ? [] : [{ name, range: expression, clause }],
 			node: expression,
 			environment: inner,
 		});

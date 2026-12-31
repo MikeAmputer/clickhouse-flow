@@ -375,7 +375,11 @@ function parseClause(cursor: Cursor, select: Select): boolean {
 			parseOrderList(cursor, () => isBoundary() || cursor.isKeyword('INTERPOLATE')),
 		);
 
-		return cursor.takeKeyword('INTERPOLATE') ? add('INTERPOLATE', parseInterpolate(cursor)) : true;
+		if (!cursor.takeKeyword('INTERPOLATE')) {
+			return true;
+		}
+
+		return add('INTERPOLATE', parseInterpolate(cursor, select.interpolatedNames));
 	}
 
 	if (cursor.takeKeyword('LIMIT')) {
@@ -509,24 +513,30 @@ function parseWindows(cursor: Cursor): NamedWindow[] {
 	});
 }
 
-function parseInterpolate(cursor: Cursor): Expression[] {
+function parseInterpolate(cursor: Cursor, columnNames: (Name | null)[]): Expression[] {
 	if (!cursor.takeSymbol('(')) {
 		return [];
 	}
 
+	const names: Map<Expression, Name> = new Map();
 	const expressions: Expression[] = cursor.isSymbol(')')
 		? []
 		: parseList(
 				cursor,
 				() => {
-					const column: Expression = parseCompoundIdentifier(cursor);
+					const column: Identifier = parseCompoundIdentifier(cursor);
+					const expression: Expression = cursor.takeKeyword('AS') ? parseExpression(cursor) : column;
 
-					return cursor.takeKeyword('AS') ? parseExpression(cursor) : column;
+					names.set(expression, joinNames(column.parts));
+
+					return expression;
 				},
 				() => false,
 			);
 
 	cursor.expectSymbol(')');
+
+	columnNames.push(...expressions.map((expression) => names.get(expression) ?? null));
 
 	return expressions;
 }

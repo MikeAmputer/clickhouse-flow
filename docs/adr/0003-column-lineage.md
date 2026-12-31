@@ -32,7 +32,7 @@ An influence has one of five kinds:
 
 | Kind | What it does | Comes from |
 |---|---|---|
-| `filter` | Chooses rows | `WHERE`, also of the source of a dictionary, `PREWHERE`, `HAVING`, `QUALIFY`, `LIMIT` with `BY`, `AFTER` or `UNTIL`, `DISTINCT ON`, and the right side of `EXCEPT` and `INTERSECT` |
+| `filter` | Chooses rows | `WHERE`, also of the source of a dictionary, `PREWHERE`, `HAVING`, `QUALIFY`, `LIMIT` with `BY`, `AFTER` or `UNTIL`, `DISTINCT ON`, the right side of `EXCEPT` and `INTERSECT`, and the arguments of a table function or a view with parameters |
 | `join` | Matches rows of two tables | `ON`, `USING`, `NATURAL JOIN` |
 | `multiply` | Repeats a row for every item of an array | `ARRAY JOIN tags`, `arrayJoin(tags)`, `unnest(tags)` |
 | `group` | Puts rows together | `GROUP BY` |
@@ -69,6 +69,8 @@ flowchart LR
 - A whole number in `GROUP BY`, `ORDER BY`, `LIMIT BY` or `DISTINCT ON` is the position of an item: in `SELECT status, count() FROM orders GROUP BY 1` it is `status`. `ALL` stands for all items without an aggregate function.
 - A list of names after a subquery renames its columns: `(SELECT id FROM orders) AS o(x)` has `x`. After a table or a function, ClickHouse ignores the list.
 - The columns of a table function are known if they are always the same, as in `numbers(10)`, or written in the call, as in `url('https://example.com', 'CSV', 'id UInt64')`. They have no sources: the lineage starts there.
+- The arguments of a table function or of a view with parameters must be constants, but a subquery is one too. `FROM numbers((SELECT max(id) FROM orders))` and `FROM recent(days = (SELECT max(days) FROM settings))` read a column that decides which rows there are, so it is a `filter` with the clause `FROM`. The columns of the `SELECT` are not visible there. A name that is not an alias, such as `my_collection` in `s3(my_collection)`, means something to the function: no source and no gap. The same rule is used for `values` and `format`, although their arguments are the rows themselves. This is simpler on purpose: the link is there, only less exact.
+- `INTERPOLATE (total AS total + step)` computes `total` in the rows that `WITH FILL` adds, so `step` is a source of `total`, always with `derive`. The inner `total` is the value of the row before.
 - `*` has no `MATERIALIZED`, `ALIAS` and `EPHEMERAL` columns. `COLUMNS('^price')`, `* LIKE 'price%'` and `* ILIKE 'price%'` do find `MATERIALIZED` and `ALIAS` columns.
 - Patterns are matched with RE2, as in ClickHouse, and never with `RegExp`: JavaScript reads some of them differently, such as `[[:alpha:]]`, and can be very slow on others.
 - `UNION` matches columns by position and takes the names of the first `SELECT`.
@@ -116,6 +118,7 @@ An expression is kept as it is written, so it may use names that mean nothing wi
 | `p + 1` | `p = price * 2`, an alias of the same `SELECT` |
 | `t.total` | `t.total = sum(price)`, a column of a subquery or of `WITH` |
 | `rank() OVER w` | `w = (ORDER BY price)`, a named window |
+| `total` | `total = INTERPOLATE total + step`, how `WITH FILL` computes it in the added rows |
 
 Each `SELECT` of a `UNION` computes a column in its own way, so a column has a list of `expressions`. For `SELECT amount AS change ... UNION ALL SELECT -amount ...` the panel shows `amount` and `UNION -amount`. If a subquery has the `UNION`, its column has one explanation for each part.
 
@@ -302,6 +305,7 @@ The results, and the reasons for the known differences, are in the [README of th
 | Items of a `SELECT`, `*` and its transformers | `app/schema/columnLineage/items.ts` |
 | `FROM`, `JOIN`, `ARRAY JOIN`, table functions | `app/schema/columnLineage/relations.ts` |
 | The columns of a table function | `app/schema/rules/functionColumns.ts` |
+| Which names are visible in the arguments of a table function | `app/schema/columnLineage/constants.ts` |
 | The columns of a view with parameters | `app/schema/viewColumns.ts` |
 | `WITH`, also `RECURSIVE` | `app/schema/columnLineage/commonTables.ts` |
 | What a name means, and the names of output columns | `app/schema/columnLineage/identifiers.ts` |

@@ -19,6 +19,8 @@
  *   columns           the columns that a table function returns, see functionColumns.ts
  *   rowsFrom          a table function that returns the rows and columns of this argument: a table or another function, as in
  *                     loop(shop.orders), loop(merge('shop', '^orders')) and viewIfPermitted(SELECT ... ELSE merge(...))
+ *   returnsQuery      a table function that returns the rows of the query in its first argument: view(SELECT ...). In
+ *                     url((SELECT ...)) the query only computes the address
  *   isRemote          a table function that may read another server. A query in its arguments runs there
  *   generatesRows     a table function that makes its rows from its arguments, and reads nothing: numbers(10)
  *   reach             what the function uses outside of tables: files of the server, a service on the internet, a counter
@@ -32,8 +34,8 @@
  * An argument that is the name of a table without quotes is not one of them, because it is never a column. `choosers` are
  * those of them that only choose the value, and `functions` those that are a function.
  *
- * `readTableFunction` does the same for a function after FROM. `listTableFunctions` returns it with the functions whose rows
- * it returns.
+ * `readTableFunction` does the same for a function after FROM. `constants` are the arguments that are values: the
+ * limit of numbers(10), or 1 in shop.pv(min = 1). `listTableFunctions` returns it with the functions whose rows it returns.
  *
  * After FROM, a view with parameters looks like a function too: shop.pv(min = 1). `readViewCall` returns its name. It is a
  * view if all arguments have names, because a table function never has only such ones. ClickHouse 26.3 saves the name as
@@ -66,6 +68,7 @@ export type FunctionRule = {
 	isFunctionAt?: (position: number, count: number) => boolean;
 	columns?: FunctionColumnsRule;
 	rowsFrom?: number;
+	returnsQuery?: boolean;
 	isRemote?: boolean;
 	generatesRows?: boolean;
 	reach?: FunctionReach;
@@ -86,6 +89,8 @@ export type CallReading = {
 
 export type TableFunctionReading = {
 	columns: FunctionColumn[] | null;
+	constants: Expression[];
+	returnedQuery: Query | null;
 	returnedTable: Expression | null;
 	returnedCall: FunctionCall | null;
 	remoteQueries: Query[];
@@ -140,7 +145,8 @@ export const functionRules: readonly FunctionRule[] = [
 		table: { kind: 'table', position: 0, form: 'by-count', separateAt: [2] },
 		rowsFrom: 0,
 	},
-	{ names: ['viewIfPermitted'], rowsFrom: 1 },
+	{ names: ['view'], returnsQuery: true },
+	{ names: ['viewIfPermitted'], returnsQuery: true, rowsFrom: 1 },
 	{
 		names: [
 			'timeSeriesSamples',
@@ -368,12 +374,18 @@ export function readTableFunction(call: FunctionCall): TableFunctionReading {
 	const source: Expression | null = (rule?.rowsFrom !== undefined && args[rule.rowsFrom]) || null;
 	const returnedCall: FunctionCall | null =
 		source?.kind === 'function' && !(rule?.table && args.length > 1) ? source : null;
+	const [first]: readonly Expression[] = args;
+	const returned: Expression | null = rule?.returnsQuery && first?.kind === 'subquery' ? first : null;
+	const isConstant = (argument: Expression): boolean =>
+		argument !== returned && argument !== returnedCall && !(rule?.isRemote && listQueries([argument]).length > 0);
 
 	return {
 		columns: rule?.columns ? readFunctionColumns(call, rule.columns) : null,
+		constants: args.filter(isConstant).map(readArgumentValue),
+		returnedQuery: returned?.kind === 'subquery' ? returned.query : null,
 		returnedTable: returnedCall ? null : source,
 		returnedCall,
-		remoteQueries: rule?.isRemote ? listQueries(call) : [],
+		remoteQueries: rule?.isRemote ? listQueries(args) : [],
 		generatesRows: rule?.generatesRows ?? false,
 	};
 }
@@ -384,9 +396,17 @@ export function listTableFunctions(call: FunctionCall): FunctionCall[] {
 	return returnedCall ? [call, ...listTableFunctions(returnedCall)] : [call];
 }
 
-function listQueries({ arguments: args }: FunctionCall): Query[] {
-	return (args ?? []).flatMap((argument) =>
-		argument.kind === 'subquery' ? [argument.query] : argument.kind === 'function' ? listQueries(argument) : [],
+function readArgumentValue(argument: Expression): Expression {
+	return argument.kind === 'function' && isNamedArgument(argument) ? (argument.arguments?.[1] ?? argument) : argument;
+}
+
+function listQueries(args: readonly Expression[]): Query[] {
+	return args.flatMap((argument) =>
+		argument.kind === 'subquery'
+			? [argument.query]
+			: argument.kind === 'function'
+				? listQueries(argument.arguments ?? [])
+				: [],
 	);
 }
 

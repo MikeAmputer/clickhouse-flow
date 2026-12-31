@@ -9,10 +9,11 @@
  *                  with a query for another server is returned also without columns, because that query reads some
  *   Influence      a column that chooses, joins, multiplies, groups or sorts rows. It counts for the whole result
  *   Condition      where the query uses it so: a clause and the text after it. NATURAL JOIN has no text,
- *                  arrayJoin(tags) has no clause
+ *                  arrayJoin(tags) has no clause. FROM is for the arguments of a table function: FROM numbers(top)
  *   LineageGap     something that could not be followed. A result without gaps is complete
  *
- *   ExplainedName  a name in an expression and the text it stands for. See explanations.ts
+ *   ExplainedName  a name in an expression and the text it stands for, after a `clause` if it comes from one. See
+ *                  explanations.ts
  *   NameUse        where such a name stands in the expression, with everything needed to understand it
  *
  *   ColumnExpression   how a SELECT computes the column. A UNION has one for each SELECT, a column of `*` has none
@@ -85,10 +86,12 @@ export type LineageGap = {
 	columns?: ColumnRef[];
 };
 
+export type ExplainedClause = 'ARRAY JOIN' | 'INTERPOLATE';
+
 export type ExplainedName = {
 	name: string;
 	range: SourceRange;
-	isArrayJoin: boolean;
+	clause: ExplainedClause | null;
 };
 
 export type NameUse = {
@@ -97,6 +100,7 @@ export type NameUse = {
 };
 
 export type InfluenceClause =
+	| 'FROM'
 	| 'PREWHERE'
 	| 'WHERE'
 	| 'HAVING'

@@ -14,6 +14,10 @@
  * takes another function: loop(view(SELECT ...)). After viewIfPermitted(SELECT ... ELSE merge(...)), a column may come from
  * both parts.
  *
+ * The arguments of a function are constants, see constants.ts. They decide which rows it returns, so what they read is an
+ * influence: FROM numbers((SELECT max(id) FROM shop.orders)). The same rule is used for values() and format(), although
+ * their arguments are the rows themselves.
+ *
  * As in SchemaModel, remote and cluster are not linked to the table in their arguments, because it may be on another
  * server. The same goes for remote('host', view(SELECT ...)).
  */
@@ -29,11 +33,14 @@ import type { ArgumentUse } from '@/app/schema/names';
 import { readCall, readTableFunction, readViewCall, type TableFunctionReading } from '@/app/schema/rules/functions';
 import { resolveArgument } from '@/app/schema/references';
 import { findCommonTable } from './commonTables';
+import { createConstantEnvironment } from './constants';
+import { evaluateAll } from './expressions';
 import {
 	addGap,
 	createEnvironment,
 	findArgumentUse,
 	type Context,
+	type Environment,
 	type JoinedRelation,
 	type JoinSide,
 	type Relation,
@@ -41,12 +48,12 @@ import {
 	type Scope,
 	type SharedName,
 } from './context';
-import { explainColumn } from './explanations';
+import { explainColumn, explainNames } from './explanations';
 import { findInRelation, findShared, readParts, shortenName, type FoundColumns } from './identifiers';
 import { addCondition, addInfluences } from './influences';
 import { resolveQuery } from './queries';
 import { createSource, mergeSources, strengthen } from './sources';
-import type { CatalogColumn, Condition, NameDatabases, OutputColumn } from './types';
+import type { CatalogColumn, ColumnSource, Condition, NameDatabases, OutputColumn } from './types';
 import { listAsteriskColumns, readComputedKind } from './visibleColumns';
 
 export type MatchedColumn = OutputColumn & { originalName: string };
@@ -289,11 +296,13 @@ function createNamedRelation(
 }
 
 function createFunctionRelation(context: Context, call: FunctionCall, alias: string | null, scope: Scope): Relation {
-	const { columns, generatesRows, returnedTable, returnedCall }: TableFunctionReading = readTableFunction(call);
-	const first: Expression | undefined = call.arguments?.[0];
+	const { columns, generatesRows, returnedQuery, returnedTable, returnedCall }: TableFunctionReading =
+		readTableFunction(call);
 
-	if (first?.kind === 'subquery' && !columns) {
-		const relation: Relation = createQueryRelation(resolveQuery(context, first.query, scope), alias, []);
+	addArguments(context, call, scope);
+
+	if (returnedQuery) {
+		const relation: Relation = createQueryRelation(resolveQuery(context, returnedQuery, scope), alias, []);
 
 		return returnedCall
 			? addOtherSources(relation, createFunctionRelation(context, returnedCall, null, scope))
@@ -334,6 +343,19 @@ function createFunctionRelation(context: Context, call: FunctionCall, alias: str
 				hasUnknownColumns: false,
 			}
 		: relation;
+}
+
+function addArguments(context: Context, call: FunctionCall, scope: Scope): void {
+	const environment: Environment = createConstantEnvironment(scope);
+	const sources: ColumnSource[] = evaluateAll(context, readTableFunction(call).constants, environment);
+
+	if (sources.length > 0) {
+		addInfluences(context, sources, 'filter', {
+			clause: 'FROM',
+			range: { start: call.start, end: call.end },
+			...explainNames(call, environment),
+		});
+	}
 }
 
 function addOtherSources(relation: Relation, other: Relation): Relation {

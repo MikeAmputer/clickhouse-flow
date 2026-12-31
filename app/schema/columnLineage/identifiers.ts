@@ -128,7 +128,7 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 		return possible;
 	}
 
-	if (!environment.outerArguments.has(parts[0])) {
+	if (!environment.hasOnlyConstants && !environment.outerArguments.has(parts[0])) {
 		const reads: OutsideRead[] = listOutsideReads(possible);
 
 		addGap(context, 'unresolved-name', parts.join('.'), reads.length > 0 ? { reads } : {});

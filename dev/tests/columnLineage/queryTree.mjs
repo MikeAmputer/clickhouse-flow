@@ -83,15 +83,19 @@ export const describeServerTree = (text) => {
 
 		if (node.label === 'QUERY') {
 			const names = (findSection(node, 'PROJECTION COLUMNS')?.children ?? []).map(({ label }) => label);
+			const outputs = listItems(node, 'PROJECTION').map((item, index) => ({
+				name: names[index] ?? '',
+				sources: collect(item),
+				isFolded: item.label === 'CONSTANT',
+			}));
 
-			known.set(
-				node.id,
-				listItems(node, 'PROJECTION').map((item, index) => ({
-					name: names[index] ?? '',
-					sources: collect(item),
-					isFolded: item.label === 'CONSTANT',
-				})),
-			);
+			listItems(node, 'INTERPOLATE').forEach(({ children: [target, computed] }) => {
+				const name = target.label.replace(/^EXPRESSION /, '');
+				const output = outputs.find((item) => item.name.startsWith(`${name} `));
+
+				computed.children.forEach((child) => addSources(output?.sources ?? new Map(), collect(child), 'derive'));
+			});
+			known.set(node.id, outputs);
 		} else {
 			const queries = listItems(node, 'QUERIES').map((item) => listOutputs(byId.get(item.id) ?? item));
 			const used = node.text.includes('union_mode: UNION') ? queries : queries.slice(0, 1);

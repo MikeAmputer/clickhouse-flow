@@ -11,6 +11,9 @@
  *   group    GROUP BY
  *   sort     ORDER BY
  *
+ * INTERPOLATE computes a column of the rows that WITH FILL adds, so what it reads is a source of this column. Its own name is
+ * the value in the row before, as the argument of a lambda: INTERPOLATE (total AS total + step) adds only `step`.
+ *
  * ARRAY JOIN and arrayJoin() multiply the rows. See relations.ts and expressions.ts.
  *
  * A number in GROUP BY, ORDER BY, LIMIT BY and DISTINCT ON is the position of an output column: 1, or -1 for the last one.
@@ -27,6 +30,7 @@ import {
 	type Clause,
 	type ClauseKeyword,
 	type Expression,
+	type Name,
 	type Query,
 	type Select,
 	type SetOperator,
@@ -42,12 +46,12 @@ import {
 	type Environment,
 	type Scope,
 } from './context';
-import { mergeExplanations } from './explanations';
-import { collectAliases, hasAggregate, listGroupKeys } from './expressions';
+import { explainNames, mergeExplanations } from './explanations';
+import { collectAliases, evaluate, hasAggregate, listGroupKeys } from './expressions';
 import { addCondition, addInfluences } from './influences';
 import { projectItems } from './items';
 import { addRelations, expandAsterisk } from './relations';
-import { mergeSources } from './sources';
+import { mergeSources, strengthen } from './sources';
 import type { ColumnExpression, ColumnSource, InfluenceClause, InfluenceKind, OutputColumn } from './types';
 
 type Aliases = ReadonlyMap<string, Expression>;
@@ -175,7 +179,51 @@ function resolveSelect(context: Context, select: Select, parent: Scope | null, c
 		}
 	});
 
-	return columns;
+	return select.clauses
+		.filter(({ keyword }) => keyword === 'INTERPOLATE')
+		.flatMap(({ expressions }) => expressions)
+		.reduce(
+			(filled, expression, index) =>
+				addInterpolated(context, filled, select.interpolatedNames[index], expression, environment),
+			columns,
+		);
+}
+
+function addInterpolated(
+	context: Context,
+	columns: OutputColumn[],
+	target: Name | null,
+	expression: Expression,
+	outer: Environment,
+): OutputColumn[] {
+	const name: string = target?.text ?? '';
+	const environment: Environment = {
+		...outer,
+		lambdas: [{ arguments: new Set([name]), aliases: new Map(), resolved: new Map() }],
+	};
+	const sources: ColumnSource[] = strengthen(evaluate(context, expression, environment), 'derive');
+
+	if (sources.length === 0) {
+		return columns;
+	}
+
+	if (!columns.some((column) => column.name === name)) {
+		addGap(context, 'unsupported', textOf(context.sql, expression), { columns: sources });
+	}
+
+	return columns.map((column) =>
+		column.name === name
+			? {
+					...column,
+					sources: mergeSources([...column.sources, ...sources]),
+					explanations: mergeExplanations([
+						...column.explanations,
+						{ name, range: expression, clause: 'INTERPOLATE' },
+						...explainNames(expression, environment).explanations,
+					]),
+				}
+			: column,
+	);
 }
 
 function addWithAliases(scope: Scope, select: Select): void {
@@ -247,6 +295,7 @@ function listTableExpressions(tables: readonly TableElement[]): Expression[] {
 			? element.expressions
 			: [
 					...(element.source.kind === 'tables' ? listTableExpressions(element.source.tables) : []),
+					...(element.source.kind === 'function' ? (element.source.arguments ?? []) : []),
 					...(element.isUsing ? [] : element.conditions),
 				],
 	);

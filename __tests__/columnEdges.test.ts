@@ -564,6 +564,16 @@ describe('views with parameters', () => {
 		expect(describeGaps(lineage)).toEqual([]);
 	});
 
+	test('a value of a parameter affects the rows of the reader', () => {
+		const refunds: TestObject = defineTable('refunds', 'id');
+		const query = 'SELECT id FROM shop.pv(status = (SELECT max(id) FROM shop.refunds))';
+		const { influences }: ColumnLineage = resolve(orders, refunds, pv, defineView('v', 'id', query));
+
+		expect(influences.filter(({ target }) => target === 'shop.v')).toMatchObject([
+			{ source: { table: 'shop.refunds', column: 'id' }, kind: 'filter', conditions: [{ clause: 'FROM' }] },
+		]);
+	});
+
 	test('a view that is not loaded', () => {
 		const query = 'SELECT a.x, b.y FROM shop.lost(p = 1) AS a, lost(p = 1) AS b';
 

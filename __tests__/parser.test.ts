@@ -286,7 +286,9 @@ describe('queries', () => {
 	});
 
 	it('keeps INTERPOLATE apart from ORDER BY', () => {
-		const { clauses } = readSelect('SELECT a, b, c FROM t ORDER BY a WITH FILL INTERPOLATE (b, c AS c + 1) LIMIT 1');
+		const { clauses, interpolatedNames } = readSelect(
+			'SELECT a, b, c FROM t ORDER BY a WITH FILL INTERPOLATE (b, c AS c + 1) LIMIT 1',
+		);
 
 		expect(clauses.map(({ keyword, expressions }) => `${keyword} ${expressions.map(print).join(', ')}`)).toEqual([
 			'SELECT a, b, c',
@@ -294,6 +296,7 @@ describe('queries', () => {
 			'INTERPOLATE b, plus(c, 1)',
 			'LIMIT 1',
 		]);
+		expect(interpolatedNames.map((name) => name?.text)).toEqual(['b', 'c']);
 	});
 
 	it('reads VALUES in brackets as ClickHouse saves it', () => {

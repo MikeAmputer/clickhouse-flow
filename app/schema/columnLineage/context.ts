@@ -10,7 +10,8 @@
  *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
  *                 expressions with an alias that are being resolved. Their aliases are not visible, as in sum(amount) AS amount.
- *                 A subquery keeps them in its scope: in WITH (SELECT day FROM days) AS day the inner `day` is a column
+ *                 A subquery keeps them in its scope: in WITH (SELECT day FROM days) AS day the inner `day` is a column.
+ *                 For `hasOnlyConstants`, see constants.ts
  *   Resolved      a result that a Scope or a LambdaLevel keeps, see expressions.ts
  *   TableMention  a place where the query writes the name of a Relation: `orders` in orders.id and in id IN orders
  */
@@ -87,6 +88,7 @@ export type Environment = {
 	lambdas: readonly LambdaLevel[];
 	outerArguments: ReadonlySet<string>;
 	resolving: ReadonlySet<Expression>;
+	hasOnlyConstants?: boolean;
 };
 
 export type TableMention = {

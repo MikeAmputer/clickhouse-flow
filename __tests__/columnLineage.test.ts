@@ -562,6 +562,94 @@ describe('table functions', () => {
 	});
 });
 
+describe('arguments of table functions', () => {
+	const top = '(SELECT max(id) FROM orders)';
+
+	it.each([
+		[`SELECT number FROM numbers(assumeNotNull(${top}))`, ['filter orders.id']],
+		[`SELECT number FROM numbers(1, toUInt64(${top}))`, ['filter orders.id']],
+		[`SELECT * FROM generate_series(0, ${top})`, ['filter orders.id']],
+		[`SELECT * FROM loop(numbers(${top}))`, ['filter orders.id']],
+		[`SELECT * FROM viewIfPermitted(SELECT id FROM blocked ELSE numbers(${top}))`, ['filter orders.id']],
+		[`SELECT a FROM url(${top}, 'CSV', 'a UInt8')`, ['filter orders.id']],
+		[`WITH ${top} AS m SELECT number FROM numbers(assumeNotNull(m))`, ['filter orders.id']],
+		[`WITH ${top} AS m SELECT c FROM (SELECT count() AS c FROM numbers(m))`, ['filter orders.id']],
+		[`SELECT number, ${top} AS m FROM numbers(m)`, ['filter orders.id']],
+		[`SELECT a FROM values('a UInt8, b UInt8', (1, ${top}), (2, 3))`, ['filter orders.id']],
+		[`SELECT a FROM (VALUES (1, ${top})) AS t(a, b)`, ['filter orders.id']],
+		[`SELECT a FROM format(CSV, 'a String', ${top})`, ['filter orders.id']],
+		[`SELECT id FROM shop.prices(least = ${top})`, ['filter orders.id']],
+		[`WITH ${top} AS least SELECT id FROM shop.prices(least = 5)`, []],
+		["SELECT number FROM numbers(joinGet('rates', 'rate', 'EUR'))", ['filter default.rates.rate']],
+		["SELECT number FROM numbers((SELECT count() FROM orders WHERE status = 'paid'))", ['filter orders.status']],
+		[
+			`SELECT o.id FROM orders AS o JOIN numbers(${top}) AS n ON n.number = o.amount`,
+			['filter orders.id', 'join orders.amount'],
+		],
+		["SELECT * FROM s3(my_collection, format = CSV, structure = 'a UInt8')", []],
+		["SELECT id AS my_collection FROM orders, s3(my_collection, 'CSV', 'a UInt8')", []],
+		["WITH city AS name SELECT id FROM customers, s3(name, 'CSV', 'a UInt8')", []],
+	])('decide which rows it returns: %s', (sql, expected) => {
+		expect(describeInfluences(sql)).toEqual(expected);
+	});
+
+	test('the condition is the call, with its names explained', () => {
+		const sql = `WITH ${top} AS m SELECT number FROM numbers(m)`;
+		const [{ conditions }] = resolve(sql).influences;
+
+		expect(
+			conditions.map(({ clause, range, explanations }) => [
+				clause,
+				range && textOf(sql, range),
+				explanations.map(({ name, range: text }) => `${name} = ${textOf(sql, text)}`),
+			]),
+		).toEqual([['FROM', 'numbers(m)', [`m = ${top}`]]]);
+	});
+
+	test('an alias in the arguments is visible in the SELECT', () => {
+		expect(describeColumns(`SELECT number, n FROM numbers(${top} AS n)`)).toEqual([
+			'number:',
+			'n: aggregate orders.id',
+		]);
+	});
+
+	test('a query is not the result of a function that only takes a value from it', () => {
+		expect(resolve(`SELECT * FROM url(${top})`)).toMatchObject({
+			columns: [],
+			gaps: [{ kind: 'unknown-columns', name: 'url()' }],
+		});
+	});
+
+	test('a query for another server is not read here', () => {
+		expect(resolve(`SELECT number FROM remote('host', numbers(${top}))`)).toMatchObject({
+			influences: [],
+			outsideReads: [{ call: { name: 'remote' } }],
+		});
+	});
+});
+
+describe('INTERPOLATE', () => {
+	const fill = (items: string, columns: string): string =>
+		`SELECT ${items} FROM orders ORDER BY created_at WITH FILL INTERPOLATE ${columns}`;
+
+	it.each([
+		[fill('id', '(id AS amount)'), ['id: copy orders.id derive orders.amount']],
+		[fill('id AS n', '(n AS n + amount)'), ['n: copy orders.id derive orders.amount']],
+		[fill('id', '(id AS id + (SELECT max(id) FROM customers))'), ['id: aggregate customers.id copy orders.id']],
+		[fill('id, amount', '(id, amount AS amount + 1)'), ['id: copy orders.id', 'amount: copy orders.amount']],
+		[fill('id, amount', ''), ['id: copy orders.id', 'amount: copy orders.amount']],
+		[`WITH amount * 2 AS step ${fill('id', '(id AS id + step)')}`, ['id: copy orders.id derive orders.amount']],
+	])('computes a column of the added rows: %s', (sql, expected) => {
+		expect(describeColumns(sql)).toEqual(expected);
+	});
+
+	test('a column that is not found is a gap with what it reads', () => {
+		expect(resolve(fill('id', '(lost AS amount)')).gaps).toEqual([
+			{ kind: 'unsupported', name: 'amount', columns: [{ table: 'shop.orders', column: 'amount' }] },
+		]);
+	});
+});
+
 describe('nested queries', () => {
 	it.each([
 		['SELECT a FROM (SELECT id AS a FROM orders)', ['a: copy orders.id']],
@@ -927,7 +1015,7 @@ describe('gaps', () => {
 describe('explanations of the names in an expression', () => {
 	const explainLast = (sql: string): string[] =>
 		(resolve(sql).columns.at(-1)?.explanations ?? []).map(
-			({ name, range, isArrayJoin }) => `${name} = ${isArrayJoin ? 'ARRAY JOIN ' : ''}${textOf(sql, range)}`,
+			({ name, range, clause }) => `${name} = ${clause ? `${clause} ` : ''}${textOf(sql, range)}`,
 		);
 
 	it.each<[string, string[]]>([
@@ -947,6 +1035,10 @@ describe('explanations of the names in an expression', () => {
 			['i = ARRAY JOIN p.items', 'p = ARRAY JOIN payload.list'],
 		],
 		['SELECT rank() OVER w FROM orders WINDOW w AS (ORDER BY amount)', ['w = (ORDER BY amount)']],
+		[
+			'WITH amount * 2 AS step SELECT id FROM orders ORDER BY id WITH FILL INTERPOLATE (id AS id + step)',
+			['id = INTERPOLATE id + step', 'step = amount * 2'],
+		],
 		['SELECT t.total + 1 FROM (SELECT sum(amount) AS total FROM orders) AS t', ['t.total = sum(amount)']],
 		['WITH t AS (SELECT sum(amount) AS total FROM orders) SELECT total FROM t', ['total = sum(amount)']],
 		['SELECT round(amount) FROM (SELECT amount FROM orders)', []],

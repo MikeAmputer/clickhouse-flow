@@ -12,6 +12,9 @@
  *
  * `start` and `end` of a node are its place in the source text. `Unreadable` is text that the parser skipped, with the
  * parts that it could read.
+ *
+ * `interpolatedNames` of a Select are the columns that INTERPOLATE (a AS a + 1, b) computes, in the order of the expressions
+ * of this clause: `a` and `b`. For text that was skipped it is null.
  */
 import type { IntervalUnit } from './intervals';
 
@@ -205,6 +208,7 @@ export type Select = SourceRange & {
 	tables: TableElement[];
 	clauses: Clause[];
 	windows: NamedWindow[];
+	interpolatedNames: (Name | null)[];
 };
 
 export type NamedWindow = {

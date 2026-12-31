@@ -515,8 +515,8 @@ function listUnique<Item>(items: readonly Item[]): Item[] {
 	return [...new Map(items.map((item) => [JSON.stringify(item), item])).values()];
 }
 
-function toExplanation(sql: string, { name, range, isArrayJoin }: ExplainedName): Explanation {
-	return { name, text: `${isArrayJoin ? 'ARRAY JOIN ' : ''}${textOf(sql, range)}` };
+function toExplanation(sql: string, { name, range, clause }: ExplainedName): Explanation {
+	return { name, text: `${clause ? `${clause} ` : ''}${textOf(sql, range)}` };
 }
 
 function toExplainedPart(sql: string, { range, explanations }: NameUse, offset: number): ExplainedPart {
