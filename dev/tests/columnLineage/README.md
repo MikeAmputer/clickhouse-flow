@@ -41,24 +41,29 @@ The exit code is 1 only if the resolver threw an error, or a file failed for a r
 
 ## Results
 
-ClickHouse 26.12.9, with all 15,925 SQL tests, on 2026-12-30:
+ClickHouse 26.12.9, with all 15,925 SQL tests, on 2026-12-31:
 
 | Queries | Compared | Equal | Server shows only a value | Different, with a gap | Different, without a gap |
 |---|---|---|---|---|---|
 | Views | 1,410 | 1,403 (99.5%) | 0 | 6 | 1 |
-| `SELECT` | 166,331 | 164,149 (98.7%) | 308 | 1,377 | 497 |
+| `SELECT` | 166,326 | 164,153 (98.7%) | 308 | 1,370 | 495 |
 | `INSERT ... SELECT` | 14,392 | 14,319 (99.5%) | 0 | 69 | 4 |
 | `CREATE TABLE ... AS SELECT` | 775 | 769 (99.2%) | 0 | 3 | 3 |
 | `EXPLAIN SELECT` | 2,776 | 2,722 (98.1%) | 0 | 32 | 22 |
-| **All** | 185,684 | 183,362 (98.7%) | 308 | 1,487 | 527 |
+| **All** | 185,679 | 183,366 (98.8%) | 308 | 1,480 | 525 |
 
-Update the table after a full run that changes it.
+Update the table after a full run that changes it. A few queries more or less are normal: heavy ones sometimes reach the time limit of the server.
+
+The table does not show everything:
+
+- An equal query may still have a gap that it should not have. The tests in `__tests__/columnLineage.test.ts` check gaps.
+- Most views with parameters are not compared: the server refuses their query without a value for each parameter.
 
 ### Known differences
 
 - **The server says less or more, and we are right.** `ARRAY JOIN n` of a `Nested` lists all of its columns, and a scalar subquery is replaced by its value. For `2 IN (SELECT tags FROM events)` it adds an `arrayJoin` of its own, which repeats the values of the set and not the rows of the query. For `id IN goods` it shows the table without its columns.
 - **A setting changes the rules**, such as `asterisk_include_alias_columns`, `prefer_column_name_to_alias` or `flatten_nested`. We use the defaults.
-- **Rare syntax**: `SELECT *` without `FROM`, `* APPLY(f) EXCEPT(id)`, `untuple`, also inside a function of the user, `LATERAL` and `PASTE` joins, `USING` with the name of an alias from the same `SELECT`, `ARRAY JOIN loc` when `loc` is both a `Nested` and an `ALIAS` column.
+- **Rare syntax**: `SELECT *` without `FROM`, `(1).*`, the same name twice in `WITH`, `USING KEY` in a recursive `WITH`, `* APPLY(f) EXCEPT(id)`, `untuple`, also inside a function of the user, `LATERAL` and `PASTE` joins, `USING` with the name of an alias from the same `SELECT`, `ARRAY JOIN loc` when `loc` is both a `Nested` and an `ALIAS` column.
 - **Only the server knows the columns.** `prometheusQuery`, `merge` and `remote` have them only when the query runs, and so does `format` without a list of columns. Views with parameters are here too: the test takes columns only from `system.columns`, while ch-flow reads their names from the query.
 - **A part of a column** counts as the whole column: `payload.user` is `payload`, `derive`.
 
