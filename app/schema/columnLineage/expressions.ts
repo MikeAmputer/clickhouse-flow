@@ -9,6 +9,7 @@
  *   (SELECT max(price) FROM shop.goods)              price of shop.goods
  *   id IN goods                         id, and all columns of `goods`: a table, or a name from FROM or WITH
  *   arrayMap(x -> x + rate, prices)     rate and prices, but not x
+ *   arrayMap(lower, names)              names: `lower` is a function here, see lambdas.ts
  *   count(*), EXISTS (SELECT * ...)     nothing: only the number of rows matters
  *
  * timeAttribute() and windowStart() of a STREAM come from the column of its WATERMARK. We do not follow them: a gap.
@@ -56,7 +57,7 @@ import { explainNames } from './explanations';
 import { findName, hasKnownTable, type FoundName, readParts, resolveIdentifier } from './identifiers';
 import { addInfluences } from './influences';
 import { expandMatcher } from './items';
-import { enterLambda, findNamedLambda } from './lambdas';
+import { enterFunction, enterLambda, findNamedLambda } from './lambdas';
 import { resolveQuery } from './queries';
 import { mergeSources, strengthen, toChoosing } from './sources';
 import type { CatalogColumn, ColumnSource, OutputColumn } from './types';
@@ -189,25 +190,27 @@ function evaluateCall(context: Context, call: FunctionCall, environment: Environ
 		addGap(context, 'unsupported', textOf(context.sql, call));
 	}
 
+	const evaluateValues = (values: readonly Expression[]): ColumnSource[] =>
+		mergeSources(
+			values.flatMap((value) =>
+				evaluate(context, value, reading.functions.includes(value) ? enterFunction(value, environment) : environment),
+			),
+		);
 	const setSources: ColumnSource[] | null = reading.set && findSetSources(context, reading.set, environment);
 	const sources: ColumnSource[] = [
-		...evaluateAll(
-			context,
-			[
-				...(call.parameters ?? []),
-				...reading.values.filter((value) => !reading.choosers.includes(value)),
-				...(reading.set && !setSources ? [reading.set] : []),
-			],
-			environment,
-		),
+		...evaluateValues([
+			...(call.parameters ?? []),
+			...reading.values.filter((value) => !reading.choosers.includes(value)),
+			...(reading.set && !setSources ? [reading.set] : []),
+		]),
 		...findLookupSources(context, call, reading),
 		...(setSources ?? []),
 		...toChoosing(
-			evaluateAll(
-				context,
-				[...reading.choosers, ...(call.filter ? [call.filter] : []), ...listWindowExpressions(call.window, scope)],
-				environment,
-			),
+			evaluateValues([
+				...reading.choosers,
+				...(call.filter ? [call.filter] : []),
+				...listWindowExpressions(call.window, scope),
+			]),
 		),
 	];
 

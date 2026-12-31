@@ -142,7 +142,7 @@ A name after `IN` may be a table, a column or an alias. `setNames.ts` asks colum
 
 The name of a dictionary or a table may also be computed: `dictGet(concat('shop', '.countries'), ...)`, `loop(currentDatabase(), 'orders')`. It is known only when the query runs, so there is no link. `computedNames` of the definition lists such expressions: the canvas and MCP warn about them, and the sandbox does not create such a view, unless `allowComputedNames` allows it.
 
-A function can also reach data without naming a table, such as `file('secret.txt')` or a script. `names.ts` finds all calls, also `* APPLY(file)` and `arrayMap(file, paths)`, where only the name is written. `app/sandbox/functions.ts` decides which of them the sandbox may create.
+A function can also reach data without naming a table, such as `file('secret.txt')` or a script. `names.ts` finds all calls, also `* APPLY(file)`, `arrayMap(file, paths)` and `arrayMap(lower | file, paths)`, where only the name is written. `app/sandbox/functions.ts` decides which of them the sandbox may create.
 
 To support new syntax: find it in the C++ source, change the matching file, add a case to `__tests__/parser.test.ts`, then compare with a real server:
 

@@ -1246,6 +1246,9 @@ describe('a function that reaches outside the sandbox', () => {
 		'SELECT * APPLY(leakScript) FROM d.t',
 		'SELECT * APPLY leakScript FROM d.t',
 		"SELECT id, arrayMap(file, ['secret.txt']) AS v FROM d.t",
+		"SELECT id, arrayMap(lower | file, ['SECRET.TXT']) AS v FROM d.t",
+		"SELECT id, arrayMap(file | lower | trim, ['secret.txt']) AS v FROM d.t",
+		'SELECT id, arrayMap(plus(_, 1) | leakScript, [id]) AS v FROM d.t',
 		"WITH f AS (SELECT file('secret.txt') AS v) SELECT id FROM d.t, f",
 	])('a view is not created, and the rest is: %s', (asSelect) => {
 		const objects = [table('t'), table('o'), matView('mv', 'd.o', asSelect), view('r', 'SELECT id FROM d.o')];
@@ -1257,12 +1260,13 @@ describe('a function that reaches outside the sandbox', () => {
 		expect(plan(objects, 't', allowed).problems.size).toBe(0);
 	});
 
-	test.each(['SELECT id, length(file) AS n FROM d.t', 'SELECT arraySum(file) AS n FROM d.t'])(
-		'a column with the name of such a function is fine: %s',
-		(asSelect) => {
-			expect(plan([table('t'), view('v', asSelect)], 't').problems.size).toBe(0);
-		},
-	);
+	test.each([
+		'SELECT id, length(file) AS n FROM d.t',
+		'SELECT arraySum(file) AS n FROM d.t',
+		'SELECT arrayPartialSort(file, [id]) AS n FROM d.t',
+	])('a column with the name of such a function is fine: %s', (asSelect) => {
+		expect(plan([table('t'), view('v', asSelect)], 't').problems.size).toBe(0);
+	});
 
 	test.each([
 		[

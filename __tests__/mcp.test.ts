@@ -1568,6 +1568,17 @@ describe('find_usages with a qualified name', () => {
 			expect(await find('orders.id')).toMatchObject({ total: 2, matches: [{}, { table: 'flow.v', uncertain: true }] });
 		});
 
+		test('leaves out a view that only passes a function by its name', async () => {
+			useView('arrayMap(upper, [id]) AS ids FROM flow.orders', ['ids']);
+
+			expect(await find('orders.ref')).toMatchObject({ total: 1, matches: [{ table: 'flow.orders' }] });
+
+			const { matches } = (await find('orders.id')) as { matches: object[] };
+
+			expect(matches[1]).toMatchObject({ table: 'flow.v', madeFromIt: ['ids'] });
+			expect(matches[1]).not.toHaveProperty('mayBeIncomplete');
+		});
+
 		test('names every column that was not found if nothing else explains it', async () => {
 			useView('* FROM flow.orders', ['id', 'ref', 'total']);
 

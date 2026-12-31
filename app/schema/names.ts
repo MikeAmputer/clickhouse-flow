@@ -23,7 +23,8 @@
  *
  * An alias may stand for another alias. Each one is looked for from the place where the name is used.
  *
- * `findCalls` finds the functions that are called, also when only their name is written: * APPLY(lower), arrayMap(lower, a).
+ * `findCalls` finds the functions that are called, also when only their name is written: * APPLY(lower), arrayMap(lower, a),
+ * arrayMap(lower | trim, a).
  *
  * `passedNames` has an element for each argument of such a call: the name if the argument is only a name, or null. The
  * argument of a lambda around the call is a value, so it is null too:
@@ -254,17 +255,17 @@ function collectCalls(walk: (visitor: Visitor) => void): FunctionUse[] {
 				lambdas.push(expression);
 			}
 
-			if (expression.kind !== 'function' || expression.isOperator) {
+			if (expression.kind !== 'function') {
 				return;
 			}
 
-			const { name, nameRange, arguments: args }: FunctionCall = expression;
+			const { name, nameRange, arguments: args, isOperator }: FunctionCall = expression;
 
-			calls.push({ name, passedNames: (args ?? []).map(readPassedName), ...nameRange });
-
-			if (args && args.length > 1 && findFunctionRule(name)?.takesLambda) {
-				addName(args[0]);
+			if (!isOperator) {
+				calls.push({ name, passedNames: (args ?? []).map(readPassedName), ...nameRange });
 			}
+
+			readCall(expression).functions.forEach(addName);
 		},
 	});
 

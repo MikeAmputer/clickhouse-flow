@@ -16,6 +16,7 @@ const schema: Record<string, string> = {
 	'shop.events': 'id payload items.sku items.price tags prices',
 	'shop.countries': 'id title region',
 	'shop.blocked': 'id',
+	'shop.codes': 'negate tags _1',
 	'shop.prices': 'id (alias) price_vat (materialized) price_m price (ephemeral) price_raw Price_old',
 	'default.rates': 'currency rate',
 };
@@ -1101,6 +1102,58 @@ describe('aliases that are used twice at every level', () => {
 
 		expect(resolveUpTo(3, sql)).toEqual(resolve(sql));
 		expect(resolveUpTo(2, sql).gaps).toEqual([{ kind: 'too-complex', name: '2' }]);
+	});
+});
+
+describe('a function that is passed without an arrow', () => {
+	it.each([
+		['arrayMap(lower, tags) AS r FROM events', 'r: derive events.tags'],
+		['arrayMap(`lower`, tags) AS r FROM events', 'r: derive events.tags'],
+		['arrayFold(plus, prices, id) AS r FROM events', 'r: derive events.id derive events.prices'],
+		['arrayMap(x -> arrayMap(negate, prices), tags) AS r FROM events', 'r: derive events.prices derive events.tags'],
+		['arrayPartialSort(negate, id, prices) AS r FROM events', 'r: derive events.id derive events.prices'],
+		['arrayPartialSort(id, prices) AS r FROM events', 'r: derive events.id derive events.prices'],
+		['arrayMap(negate | toString, prices) AS r FROM events', 'r: derive events.prices'],
+		['arrayMap(plus(_, id) | toString, prices) AS r FROM events', 'r: derive events.id derive events.prices'],
+		['arrayMap(_, prices) AS r FROM events', 'r: derive events.prices'],
+		[
+			'arrayMap(_1.1 + _2 + id, tags, prices) AS r FROM events',
+			'r: derive events.id derive events.prices derive events.tags',
+		],
+		['arrayMap(arrayMap(_ + id, _1), prices) AS r FROM events', 'r: derive events.id derive events.prices'],
+		["arrayMap(negate, prices) AS r FROM merge('shop', '^events$')", 'r: derive merge().prices'],
+		["arrayPartialSort(n, prices) AS r FROM merge('shop', '^events$')", 'r: derive merge().n derive merge().prices'],
+		["arrayMap(_ + n, prices) AS r FROM merge('shop', '^events$')", 'r: derive merge().n derive merge().prices'],
+	])('%s', (query, expected) => {
+		expect(describeColumns(`SELECT ${query}`)).toEqual([expected]);
+	});
+
+	it.each([
+		['WITH (x -> x + id) AS lower SELECT arrayMap(lower, prices) AS r FROM events', 'events.id events.prices'],
+		['WITH (x -> x + id) AS f SELECT arrayMap(f | toString, prices) AS r FROM events', 'events.id events.prices'],
+		['SELECT arrayMap(negate, tags) AS r FROM codes', 'codes.negate codes.tags'],
+		['SELECT arrayMap(plus(_1, 1), tags) AS r FROM codes', 'codes._1 codes.tags'],
+	])('an alias or a column with this name comes first: %s', (sql, expected) => {
+		expect(describeColumns(sql)).toEqual([`r: ${expected.replace(/\S+/g, 'derive $&')}`]);
+	});
+
+	it.each([
+		['length(lower)', 'unresolved-name lower'],
+		['arraySum(lower)', 'unresolved-name lower'],
+		['arrayPartialSort(lower, prices)', 'unresolved-name lower'],
+		['arrayMap(lower, missing)', 'unresolved-name missing'],
+		['arrayMap(plus(_, missing), prices)', 'unresolved-name missing'],
+	])('other unknown names are still a gap: %s', (item, expected) => {
+		expect(describeGaps(`SELECT ${item} FROM events`)).toEqual([expected]);
+	});
+
+	it('only chooses in a filter', () => {
+		const { columns } = resolve('SELECT arrayFilter(greater(_, id), prices) AS r FROM events');
+
+		expect(columns[0].sources).toEqual([
+			{ table: 'shop.events', column: 'prices', transform: 'derive' },
+			{ table: 'shop.events', column: 'id', transform: 'derive', onlyChooses: true },
+		]);
 	});
 });
 

@@ -16,11 +16,23 @@
  *
  * This follows hideLambdaArgumentsShadowingAliasExpression in src/Analyzer/Resolve/QueryAnalyzer.cpp. Older versions of
  * ClickHouse take the argument in both cases.
+ *
+ * An argument that is a function may also be written without `->`. `_` and `_1` are then the arguments of a lambda:
+ *
+ *   arrayMap(lower, names)            x -> lower(x)
+ *   arrayMap(plus(_, id), prices)     x -> plus(x, id)
+ *   arrayMap(negate | abs, prices)    x -> abs(negate(x))
+ *
+ * An alias or a column with such a name comes first, as in resolveFunction.cpp. If the columns are not known, it is a
+ * function, because ClickHouse refuses a query that passes a column there.
  */
-import type { Expression } from '@/app/schema/parser';
-import { isLambda, listLambdaArguments, type LambdaCall } from '@/app/schema/rules/expressions';
+import type { Expression, Identifier } from '@/app/schema/parser';
+import { isLambda, listLambdaArguments, listParts, type LambdaCall } from '@/app/schema/rules/expressions';
 import { listScopes, type Environment } from './context';
 import { collectAliases } from './expressions';
+import { findName, type FoundName } from './identifiers';
+
+const placeholderRegex = /^_([1-9]\d*)?$/;
 
 export function enterLambda(lambda: LambdaCall, environment: Environment): Environment {
 	const [, body]: Expression[] = lambda.arguments;
@@ -35,6 +47,24 @@ export function enterLambda(lambda: LambdaCall, environment: Environment): Envir
 			...environment.lambdas,
 		],
 	};
+}
+
+export function enterFunction(value: Expression, environment: Environment): Environment {
+	const isFree = (name: Identifier): boolean => {
+		const found: FoundName | null = findName(name, environment);
+
+		return !found || found.kind === 'hidden';
+	};
+	const names: Identifier[] =
+		value.kind === 'identifier' && value.parts.length === 1 ? [value] : isLambda(value) ? [] : listPlaceholders(value);
+	const free: string[] = names.filter(isFree).map(({ parts }) => parts[0].text);
+
+	return free.length === 0
+		? environment
+		: {
+				...environment,
+				lambdas: [{ arguments: new Set(free), aliases: new Map(), resolved: new Map() }, ...environment.lambdas],
+			};
 }
 
 export function leaveLambdas(environment: Environment, count: number): Environment {
@@ -53,4 +83,12 @@ export function findNamedLambda(name: string, { scope, lambdas }: Environment): 
 	)[0];
 
 	return isLambda(found) ? found : null;
+}
+
+function listPlaceholders(expression: Expression): Identifier[] {
+	return expression.kind === 'identifier'
+		? placeholderRegex.test(expression.parts[0].text)
+			? [expression]
+			: []
+		: listParts(expression).flatMap(listPlaceholders);
 }

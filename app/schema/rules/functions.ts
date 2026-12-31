@@ -13,7 +13,9 @@
  *   isChooser         says by position which arguments only choose the value of the call, and never get into it: `paid` in
  *                     if(paid, price, 0), the key of dictGet, and the lambda in arrayFilter(x -> x > limit, prices). An
  *                     argument that is a part of a calculation is not one of them. For aggregate functions, see aggregates.ts
- *   takesLambda       the first argument is a lambda, or only the name of a function: arrayMap(lower, names)
+ *   isFunctionAt      says by position which arguments are a function: a lambda, or only a name as in arrayMap(lower, names).
+ *                     Both sides of lower | trim are functions too: the parser returns `|` as __compose. The first of two
+ *                     arguments of arrayPartialSort(3, prices) is the limit, and not a function
  *   columns           the columns that a table function returns, see functionColumns.ts
  *   rowsFrom          a table function that returns the rows and columns of this argument: a table or another function, as in
  *                     loop(shop.orders), loop(merge('shop', '^orders')) and viewIfPermitted(SELECT ... ELSE merge(...))
@@ -28,7 +30,7 @@
  *
  * `readCall` applies the rule to a call, and all features use its result. `values` are the arguments that are only values.
  * An argument that is the name of a table without quotes is not one of them, because it is never a column. `choosers` are
- * those of them that only choose the value.
+ * those of them that only choose the value, and `functions` those that are a function.
  *
  * `readTableFunction` does the same for a function after FROM. `listTableFunctions` returns it with the functions whose rows
  * it returns.
@@ -61,7 +63,7 @@ export type FunctionRule = {
 	isStreamTime?: boolean;
 	hasManyColumns?: boolean;
 	isChooser?: (position: number, count: number) => boolean;
-	takesLambda?: boolean;
+	isFunctionAt?: (position: number, count: number) => boolean;
 	columns?: FunctionColumnsRule;
 	rowsFrom?: number;
 	isRemote?: boolean;
@@ -72,6 +74,7 @@ export type FunctionRule = {
 export type CallReading = {
 	values: Expression[];
 	choosers: Expression[];
+	functions: Expression[];
 	tableName: Expression | null;
 	tableColumns: string[] | null;
 	set: Identifier | null;
@@ -228,7 +231,7 @@ export const functionRules: readonly FunctionRule[] = [
 			'mapReverseSort',
 			'mapSort',
 		],
-		takesLambda: true,
+		isFunctionAt: (position, count) => position === 0 && count > 1,
 		isChooser: (position, count) => position !== Math.min(count - 1, 1),
 	},
 	{
@@ -240,7 +243,7 @@ export const functionRules: readonly FunctionRule[] = [
 			'mapPartialReverseSort',
 			'mapPartialSort',
 		],
-		takesLambda: true,
+		isFunctionAt: (position, count) => position === 0 && count > 2,
 		isChooser: (position, count) => position !== Math.min(count - 1, 2),
 	},
 	{
@@ -266,8 +269,9 @@ export const functionRules: readonly FunctionRule[] = [
 			'mapApply',
 			'mapExists',
 		],
-		takesLambda: true,
+		isFunctionAt: (position, count) => position === 0 && count > 1,
 	},
+	{ names: ['__compose'], isFunctionAt: () => true },
 	{ names: ['file'], reach: 'file', columns: { kind: 'structure', from: 1 } },
 	{ names: ['catboostEvaluate'], reach: 'file' },
 	{ names: ['numbers', 'numbers_mt'], columns: { kind: 'fixed', names: ['number'] }, generatesRows: true },
@@ -347,6 +351,7 @@ export function readCall(call: FunctionCall): CallReading {
 	return {
 		values: args.filter(isValue),
 		choosers: args.filter((argument, position) => isValue(argument) && isChooser(position)),
+		functions: args.filter((_, position) => rule?.isFunctionAt?.(position, args.length) ?? false),
 		tableName,
 		tableColumns: rule?.columnsAt === undefined ? null : readStrings(args[rule.columnsAt]),
 		set,
