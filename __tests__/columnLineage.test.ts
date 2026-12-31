@@ -493,6 +493,63 @@ describe('nested queries', () => {
 		]);
 	});
 
+	describe('a subquery that reads a table with unknown columns', () => {
+		const describeSources = (sql: string): string[] =>
+			resolve(sql).columns[0].sources.map(({ table, column }) => `${shorten(table)}.${column}`);
+
+		test.each([
+			['SELECT (SELECT max(amount) FROM s3(1)) AS m FROM orders', ['s3().amount']],
+			['SELECT (SELECT max(amount) FROM other.orders) AS m FROM orders', ['other.orders.amount']],
+			['SELECT (SELECT max(o.amount) FROM s3(1)) AS m FROM orders AS o', ['orders.amount']],
+			['SELECT (SELECT max(orders.amount) FROM s3(1)) AS m FROM orders', ['orders.amount']],
+			['SELECT (SELECT max(amount) FROM s3(1) JOIN orders USING (id)) AS m FROM customers', ['orders.amount']],
+			['SELECT (SELECT (SELECT max(amount) FROM customers) FROM s3(1)) AS m FROM orders', ['s3().amount']],
+			['SELECT (SELECT (SELECT max(amount) FROM refunds AS r) FROM s3(1)) AS m FROM orders', ['refunds.amount']],
+			['SELECT (SELECT max(x) FROM s3(1)) AS m, amount AS x FROM orders', ['s3().x']],
+			['WITH amount AS x SELECT (SELECT max(x) FROM customers) AS m FROM orders', ['orders.amount']],
+			['WITH 5 AS x SELECT (SELECT max(x) FROM s3(1)) AS m FROM orders', ['s3().x']],
+			[
+				'WITH (SELECT max(id) FROM customers) AS x SELECT (SELECT max(x) FROM s3(1)) AS m FROM orders',
+				['customers.id', 's3().x'],
+			],
+			[
+				"SELECT status = 'paid' ? amount : (SELECT max(amount) FROM s3(1)) AS m FROM orders",
+				['orders.status', 'orders.amount', 's3().amount'],
+			],
+		])('has the names that it uses: %s', (sql, expected) => {
+			expect(describeSources(sql)).toEqual(expected);
+		});
+
+		test('is read by the filter of the query around it', () => {
+			const { influences, outsideReads }: QueryLineage = resolve(
+				'SELECT id FROM orders WHERE amount > (SELECT max(amount) FROM s3(1))',
+			);
+
+			expect(influences.map(({ table, column }) => `${table}.${column}`)).toEqual([
+				'shop.orders.amount',
+				's3().amount',
+			]);
+			expect(outsideReads.map(({ columns }) => [...(columns ?? [])])).toEqual([['amount']]);
+		});
+
+		test('is the only one that may have a name, also when it reads two of them', () => {
+			const { columns, gaps }: QueryLineage = resolve(
+				'SELECT (SELECT max(amount) FROM s3(1) AS a JOIN url(2) AS b ON a.id = b.id) AS m FROM url(3)',
+			);
+
+			expect(columns[0].sources).toEqual([]);
+			expect(gaps.map(({ kind, reads }) => [kind, reads?.map(({ call }) => call.name)])).toEqual([
+				['unresolved-name', ['s3', 'url']],
+			]);
+		});
+
+		test('does not explain its names with the ones around it', () => {
+			expect(
+				resolve('SELECT (SELECT max(x) FROM s3(1)) AS m, amount + 1 AS x FROM orders').columns[0].explanations,
+			).toEqual([]);
+		});
+	});
+
 	test('a subquery can use the columns of the query around it', () => {
 		expect(
 			describeColumns('SELECT (SELECT any(name) FROM customers WHERE id = o.customer_id) AS n FROM orders AS o'),

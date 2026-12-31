@@ -94,7 +94,7 @@ export function resolveQuery(
 
 	if (sharedSelect) {
 		addCommonTables(shared, sharedSelect);
-		listWithExpressions(sharedSelect).forEach((expression) => collectAliases(expression, shared.aliases));
+		addWithAliases(shared, sharedSelect);
 	}
 
 	const sharedAliases: Aliases = new Map([...copiedAliases, ...shared.aliases]);
@@ -152,14 +152,14 @@ function resolveSelect(context: Context, select: Select, parent: Scope | null, c
 		.flatMap(({ expressions }) => expressions);
 
 	addCommonTables(scope, select);
-	[
-		...listWithExpressions(select),
-		...select.clauses.flatMap(({ expressions }) => expressions),
-		...listTableExpressions(select.tables),
-	].forEach((expression) => collectAliases(expression, scope.aliases));
+	addWithAliases(scope, select);
+	[...select.clauses.flatMap(({ expressions }) => expressions), ...listTableExpressions(select.tables)].forEach(
+		(expression) => collectAliases(expression, scope.aliases),
+	);
 	copiedAliases.forEach((expression, name) => {
 		if (!scope.aliases.has(name)) {
 			scope.aliases.set(name, expression);
+			scope.withAliases.add(expression);
 		}
 	});
 	select.windows.forEach(({ name, definition }) => scope.windows.set(name.text, definition));
@@ -176,6 +176,11 @@ function resolveSelect(context: Context, select: Select, parent: Scope | null, c
 	});
 
 	return columns;
+}
+
+function addWithAliases(scope: Scope, select: Select): void {
+	listWithExpressions(select).forEach((expression) => collectAliases(expression, scope.aliases));
+	scope.aliases.forEach((expression) => scope.withAliases.add(expression));
 }
 
 function addClause(

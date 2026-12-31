@@ -4,7 +4,8 @@
  *   Context       everything found so far for the whole query, and the number of expressions resolved for it.
  *                 `argumentUses` are the names of dictionaries and Join tables in arguments, as names.ts read them, by
  *                 the start of the argument. `relations` are found by their start in FROM
- *   Scope         one SELECT: what it reads, its aliases and its WITH. `parent` is the SELECT around it
+ *   Scope         one SELECT: what it reads, its aliases and its WITH. `withAliases` are the aliases that come from WITH,
+ *                 and `parent` is the SELECT around it
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
@@ -66,6 +67,7 @@ export type Scope = {
 	parent: Scope | null;
 	relations: JoinedRelation[];
 	aliases: Map<string, Expression>;
+	withAliases: Set<Expression>;
 	arrayJoined: Set<Expression>;
 	commonTables: Map<string, { element: CommonTable; isRecursive: boolean }>;
 	recursiveColumns: Map<string, OutputColumn[]>;
@@ -143,6 +145,7 @@ export function createScope(parent: Scope | null): Scope {
 		parent,
 		relations: [],
 		aliases: new Map(),
+		withAliases: new Set(),
 		arrayJoined: new Set(),
 		commonTables: new Map(),
 		recursiveColumns: new Map(),

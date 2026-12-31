@@ -704,6 +704,24 @@ describe('gaps', () => {
 		expect(listPassed(resolve(...objects).gaps[0].mayRead, objects)).toEqual(expected);
 	});
 
+	test.each([
+		["status = 'paid' ? id : (SELECT max(amount) FROM merge('shop', '^refunds$'))", ''],
+		["CASE WHEN status = 'paid' THEN id ELSE (SELECT max(amount) FROM merge('shop', '^refunds$')) END", ''],
+		['id', "WHERE amount > (SELECT max(amount) FROM merge('shop', '^refunds$'))"],
+		['id', "WHERE id IN (SELECT amount FROM merge('shop', '^refunds$'))"],
+	])('a function in a subquery is not hidden by the table around it: SELECT %s FROM orders %s', (item, where) => {
+		const objects: TestObject[] = [
+			orders,
+			defineTable('refunds', 'id; amount'),
+			defineView('v', 'x', `SELECT ${item} AS x FROM shop.orders ${where}`),
+		];
+		const lineage: ColumnLineage = resolve(...objects);
+
+		expect(describeEdges(lineage)).not.toContain('orders.amount > v.x aggregate query');
+		expect(describeGaps(lineage)).toEqual(['v: external-source merge()']);
+		expect(listPassed(lineage.gaps[0].mayRead, objects)).toEqual(['refunds.amount']);
+	});
+
 	test('a query for another server counts even if nothing takes its columns', () => {
 		const objects: TestObject[] = [
 			orders,

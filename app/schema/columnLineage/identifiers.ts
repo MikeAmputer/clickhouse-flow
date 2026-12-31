@@ -12,6 +12,14 @@
  *
  * An alias of ARRAY JOIN is a column of its own SELECT, so it is resolved there.
  *
+ * The search does not go past a SELECT that reads a table with unknown columns, because this table comes first:
+ *
+ *   SELECT (SELECT max(amount) FROM merge('shop', '^refunds')) FROM orders       amount of merge(), not of orders
+ *   SELECT (SELECT max(orders.amount) FROM merge('shop', '^refunds')) FROM orders      amount of orders
+ *   WITH today() AS day SELECT (SELECT max(id) FROM merge(...) WHERE day > 5)    the name from WITH, and maybe merge()
+ *
+ * Such a name is `hidden`, if a SELECT around it has it too. `unknown` is the SELECT that may have it.
+ *
  * In one table, a name with dots is tried as the whole name of a column, then without the table in front of it, and
  * then as a part of a column: payload.user of a JSON column `payload`, or `items` of the Nested columns `items.sku`.
  *
@@ -63,10 +71,17 @@ export type FoundColumns = {
 	qualifiers: number;
 };
 
+type FoundAlias = {
+	kind: 'alias';
+	name: string;
+	expression: Expression;
+	isPart: boolean;
+	environment: Environment;
+	unknown?: Scope;
+};
+
 export type FoundName =
-	| { kind: 'lambda-argument' }
-	| { kind: 'alias'; name: string; expression: Expression; isPart: boolean; environment: Environment }
-	| ({ kind: 'columns' } & FoundColumns);
+	{ kind: 'lambda-argument' } | FoundAlias | ({ kind: 'columns' } & FoundColumns) | { kind: 'hidden'; unknown: Scope };
 
 export function readParts({ parts }: Identifier): string[] {
 	return parts.map(({ text }) => text);
@@ -85,7 +100,10 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 		case 'alias': {
 			const sources: ColumnSource[] = evaluate(context, name.expression, name.environment);
 
-			return name.isPart ? strengthen(sources, 'derive') : sources;
+			return mergeSources([
+				...(name.isPart ? strengthen(sources, 'derive') : sources),
+				...(name.unknown ? listPossibleSources(name.unknown, readParts(identifier)) : []),
+			]);
 		}
 		case 'columns':
 			addTableMention(context, identifier, name.relation, name.qualifiers);
@@ -94,7 +112,7 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 	}
 
 	const parts: string[] = readParts(identifier);
-	const scopes: Scope[] = listScopes(environment.scope);
+	const scopes: Scope[] = name ? [name.unknown] : listScopes(environment.scope);
 	const owner: Scope | undefined = scopes.find(({ relations }) =>
 		relations.some(({ relation }) => countOwnQualifiers(relation, parts) > 0),
 	);
@@ -103,15 +121,15 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 		addTableMention(context, identifier, relation, countOwnQualifiers(relation, parts)),
 	);
 
-	const guesses: ColumnSource[][] = (owner ? [owner] : scopes).map((scope) => listPossibleSources(scope, parts));
-	const found: ColumnSource[] | undefined = guesses.find(({ length }) => length === 1);
+	const possible: ColumnSource[] =
+		(owner ? [owner] : scopes).map((scope) => listPossibleSources(scope, parts)).find(({ length }) => length > 0) ?? [];
 
-	if (found) {
-		return found;
+	if (possible.length === 1) {
+		return possible;
 	}
 
 	if (!environment.outerArguments.has(parts[0])) {
-		const reads: OutsideRead[] = listOutsideReads(guesses.flat());
+		const reads: OutsideRead[] = listOutsideReads(possible);
 
 		addGap(context, 'unresolved-name', parts.join('.'), reads.length > 0 ? { reads } : {});
 	}
@@ -134,13 +152,24 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 
 	const outsideLambdas: Environment = leaveLambdas(environment, environment.lambdas.length);
 
-	for (const scope of listScopes(environment.scope)) {
-		const alias: FoundName | null = findAlias(identifier, parts, scope.aliases, scope, outsideLambdas);
-		const found: FoundColumns | null = alias ? null : findInRelations(scope, parts);
+	let unknown: Scope | null = null;
 
-		if (alias || found) {
-			return alias ?? (found && { kind: 'columns', ...found });
+	for (const scope of listScopes(environment.scope)) {
+		const alias: FoundAlias | null = findAlias(identifier, parts, scope.aliases, scope, outsideLambdas);
+
+		if (alias) {
+			return !unknown || scope.withAliases.has(alias.expression)
+				? { ...alias, ...(unknown && { unknown }) }
+				: { kind: 'hidden', unknown };
 		}
+
+		const found: FoundColumns | null = findInRelations(scope, parts);
+
+		if (found) {
+			return unknown && found.qualifiers === 0 ? { kind: 'hidden', unknown } : { kind: 'columns', ...found };
+		}
+
+		unknown ??= scope.relations.some(({ relation }) => relation.hasUnknownColumns) ? scope : null;
 	}
 
 	return null;
@@ -233,7 +262,7 @@ function findAlias(
 	aliases: ReadonlyMap<string, Expression>,
 	owner: Scope,
 	user: Environment,
-): FoundName | null {
+): FoundAlias | null {
 	const { scope, resolving }: Environment = user;
 	const environmentOf = (expression: Expression): Environment =>
 		owner !== scope && owner.arrayJoined.has(expression) ? createEnvironment(owner, resolving) : user;

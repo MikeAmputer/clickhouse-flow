@@ -196,12 +196,13 @@ It is a test and not a list, because `merge('shop', '')` may read every table. A
 
 The resolver returns `outsideReads`: each table function that the query reads, with the columns that it takes from it. Two calls of the same function are kept apart. In `merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r`, a column of `o` cannot be one of `refunds`.
 
-Three cases need more care:
+Four cases need more care:
 
 | Query | What counts |
 |---|---|
 | `SELECT amount FROM merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r ON ...` | `amount` of both tables. We do not know which one it is, so the gap has the reads of both functions |
 | `remote('host', view(SELECT amount FROM shop.orders WHERE status = 'paid'))` | `amount` and `status`. The query is resolved on its own, and everything that it reads counts, also if the outer query only counts the rows. It has no edges, because it runs on another server |
+| `SELECT (SELECT max(amount) FROM merge('shop', '^refunds$')) FROM orders` | `amount` of `refunds`. ClickHouse looks into the inner `SELECT` first, so we do not take `orders.amount`. To use a column of the outer table, the query must name it: `orders.amount`. A name from the outer `WITH` keeps its meaning, and the function counts too |
 | `mergeTreeIndex('shop', 'orders')` | The table has a link, but the function returns other columns. So the columns with the same names count, and there are no edges |
 
 `loop(shop.orders)` returns the columns of the table, so it has normal edges. `loop(view(SELECT ...))` is read as the query inside, and in `viewIfPermitted(SELECT ... ELSE loop(shop.orders))` a column may come from both parts.

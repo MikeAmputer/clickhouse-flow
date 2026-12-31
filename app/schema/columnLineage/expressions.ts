@@ -233,10 +233,11 @@ function findSetSources(context: Context, set: Identifier, environment: Environm
 	const name: FoundName | null = findName(set, environment);
 
 	if (name) {
-		const isOuterColumn: boolean =
-			name.kind === 'columns' && !scope.relations.some(({ relation }) => relation === name.relation);
+		const isOuterName: boolean =
+			name.kind === 'hidden' ||
+			(name.kind === 'columns' && !scope.relations.some(({ relation }) => relation === name.relation));
 
-		addSetMeaning(context, set, isOuterColumn ? 'unknown' : 'local');
+		addSetMeaning(context, set, isOuterName ? 'unknown' : 'local');
 
 		return null;
 	}
