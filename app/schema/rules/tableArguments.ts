@@ -27,6 +27,9 @@
  *   WITH 'shop.countries' AS d SELECT dictGet(d, ...)        alias, `literal` is the string that it stands for
  *   dictGet(concat('shop', '.countries'), ...)               computed, we cannot read it
  *
+ * loop(), mergeTreeIndex() and the like read one table of the same server. Their `kind` is `table`, and they are linked to it.
+ * They take no alias. If a part of the name is computed, as in loop(currentDatabase(), 'orders'), we do not know the table.
+ *
  * merge() and ENGINE = Merge get a regular expression instead of the name of a table. `isPattern` says so.
  *
  * assignCentroid(vec, 'shop.centroids') also takes an array instead of a name. `mayBeArray` says so.
@@ -39,7 +42,7 @@
 import { readName, type Expression, type FunctionCall, type Name, type SourceRange } from '@/app/schema/parser';
 import { isNamedArgument } from './expressions';
 
-export type TableArgumentKind = 'dictionary' | 'join-table' | 'dictionary-table' | 'other';
+export type TableArgumentKind = 'dictionary' | 'join-table' | 'dictionary-table' | 'table' | 'other';
 
 export type TableArgumentRule = {
 	kind: TableArgumentKind;
@@ -67,7 +70,16 @@ type ArgumentText = {
 };
 
 export function findNameArgument(call: FunctionCall, rule: TableArgumentRule | null): Expression | null {
-	return rule && rule.kind !== 'other' ? (listTableArguments(call)[rule.position] ?? null) : null;
+	return rule && rule.kind !== 'table' && rule.kind !== 'other'
+		? (listTableArguments(call)[rule.position] ?? null)
+		: null;
+}
+
+export function listNameParts(call: FunctionCall, rule: TableArgumentRule): Expression[] {
+	const args: Expression[] = listTableArguments(call);
+	const hasDot: boolean = readArgumentText(args[rule.position])?.text.includes('.') ?? false;
+
+	return args.slice(rule.position, rule.position + (isSeparate(rule, args.length, hasDot) ? 2 : 1));
 }
 
 export function readNameArgument(

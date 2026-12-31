@@ -176,13 +176,13 @@ export function addGap(
 	{ gaps }: Context,
 	kind: GapKind,
 	name: string,
-	{ call, columns }: Pick<LineageGap, 'call' | 'columns'> = {},
+	{ reads, columns }: Pick<LineageGap, 'reads' | 'columns'> = {},
 ): void {
-	const key: string = JSON.stringify([kind, name, call?.start]);
+	const key: string = JSON.stringify([kind, name, reads?.map(({ call }) => call.start)]);
 	const known: LineageGap | undefined = gaps.get(key);
 	const all: ColumnRef[] | undefined = known ? columns && known.columns && [...known.columns, ...columns] : columns;
 
-	gaps.set(key, { kind, name, ...(call && { call }), ...(all && { columns: listUniqueColumns(all) }) });
+	gaps.set(key, { kind, name, ...(reads && { reads }), ...(all && { columns: listUniqueColumns(all) }) });
 }
 
 function listUniqueColumns(columns: readonly ColumnRef[]): ColumnRef[] {

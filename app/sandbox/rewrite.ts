@@ -14,6 +14,9 @@
  * A name may also be an alias of a string. Then the name of the copy replaces the alias where it is used, and not the
  * string, because the query may also return it. A name that is computed is reported, and so are the functions that are called.
  *
+ *   loop(database.table), mergeTreeIndex('database', 'table') and the like. The name of the copy is written as two strings,
+ *   because loop does not take a full name as one string
+ *
  * The name given to joinGet may also be an identifier and may lack its database, as ClickHouse keeps it as written.
  *
  * A name that lacks its database is left as it is, unless it is an argument of a function. The names in the query of a
@@ -349,6 +352,8 @@ function renameUse(use: NameUse, readTables: ReadonlySet<string>, options: Renam
 			return renameQualifier(use.node, readTables, options);
 		case 'join-table':
 			return renameJoinTable(use.node, options);
+		case 'function-table':
+			return renameFunctionTable(use.node, options);
 		case 'other-argument':
 			return { edits: [] };
 		case 'computed-name':
@@ -384,6 +389,16 @@ function renameViewCall(
 		edits: renamed ? [replaceRange(node, quoteTable(renamed)), ...aliasEdit] : [],
 		reference,
 		hiddenCall: hasHiddenValues(call) ? reference : undefined,
+	};
+}
+
+function renameFunctionTable(node: TableArgument, { renames, defaultDatabase }: RenameOptions): Renaming {
+	const reference: string = resolveArgument(node, defaultDatabase);
+	const renamed: QualifiedName | undefined = renames.get(reference);
+
+	return {
+		edits: renamed ? [replaceRange(node, [renamed.database, renamed.table].map(quoteString).join(', '))] : [],
+		reference,
 	};
 }
 

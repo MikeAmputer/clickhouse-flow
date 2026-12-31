@@ -137,6 +137,22 @@ describe('views', () => {
 		expect(edges.map((edge) => edge.explanations)).toEqual([explanations, explanations]);
 	});
 
+	test.each([
+		['loop(shop.orders)', []],
+		["loop('shop', 'orders')", []],
+		['loop(orders)', []],
+		['loop(loop(shop.orders))', []],
+		['loop(view(SELECT amount FROM shop.orders))', []],
+		["viewIfPermitted(SELECT amount FROM shop.orders ELSE null('amount String'))", []],
+		['viewIfPermitted(SELECT 1 AS amount ELSE loop(shop.orders))', []],
+		["viewIfPermitted(SELECT amount FROM shop.orders ELSE merge('shop', '^old'))", ['v: external-source merge()']],
+	])('a function that returns the columns of its source: %s', (call, gaps) => {
+		const lineage: ColumnLineage = resolve(orders, defineView('v', 'amount', `SELECT amount FROM ${call}`));
+
+		expect(describeEdges(lineage)).toEqual(['orders.amount > v.amount copy query']);
+		expect(describeGaps(lineage)).toEqual(gaps);
+	});
+
 	test('the columns of a view come from its query', () => {
 		const lineage: ColumnLineage = resolve(
 			orders,
@@ -660,7 +676,18 @@ describe('gaps', () => {
 		["merge('^orders$')", 'id', ['orders.id']],
 		["merge(REGEXP('^sh'), 'old$')", 'id', ['orders_old.id']],
 		["merge('other', '^orders')", 'id', []],
-		['loop(shop.orders)', 'amount', ['orders.amount']],
+		["loop(merge('shop', '^orders'))", 'id', ['orders.id', 'orders_old.id']],
+		["remote('h', currentDatabase(), 'orders')", 'id', ['orders.id']],
+		["remote('h', concat('sh', 'op'), 'orders')", 'id', ['orders.id']],
+		["remote('h', 'shop', concat('ord', 'ers'))", 'id', ['orders.id', 'orders_old.id']],
+		["remote('h', view(SELECT amount FROM shop.orders))", 'amount', ['orders.amount']],
+		[
+			"remote('h', view(SELECT amount FROM shop.orders WHERE status = 'paid'))",
+			'*',
+			['orders.amount', 'orders.status'],
+		],
+		["cluster('c', view(SELECT id FROM merge('shop', 'old$')))", 'id', ['orders_old.id']],
+		["loop(remote('h', view(SELECT amount FROM shop.orders)))", 'amount', ['orders.amount']],
 		["remote('h', shop.orders)", 'id', ['orders.id']],
 		["cluster('main', 'shop', 'orders')", 'id', ['orders.id']],
 		["mergeTreeIndex('shop', 'orders')", 'id', ['orders.id']],
@@ -675,6 +702,53 @@ describe('gaps', () => {
 		];
 
 		expect(listPassed(resolve(...objects).gaps[0].mayRead, objects)).toEqual(expected);
+	});
+
+	test('a query for another server counts even if nothing takes its columns', () => {
+		const objects: TestObject[] = [
+			orders,
+			defineView(
+				'v',
+				'n',
+				"SELECT count() AS n FROM remote('h', view(SELECT id FROM shop.orders WHERE status = 'paid'))",
+			),
+		];
+		const lineage: ColumnLineage = resolve(...objects);
+
+		expect(describeEdges(lineage)).toEqual([]);
+		expect(describeGaps(lineage)).toEqual(['v: external-source remote()']);
+		expect(listPassed(lineage.gaps[0].mayRead, objects)).toEqual(['orders.id', 'orders.status']);
+	});
+
+	test.each([
+		[
+			"merge('shop', '^orders$') AS a JOIN merge('shop', '^refunds$') AS b",
+			['merge()'],
+			['orders.amount', 'refunds.amount'],
+		],
+		["merge('shop', '^orders$') AS a JOIN s3('x') AS b", ['merge()', 's3()'], ['orders.amount']],
+	])('a name that may come from several functions: %s', (tables, from, reads) => {
+		const objects: TestObject[] = [
+			orders,
+			defineTable('refunds', 'id; amount'),
+			defineView('v', 'amount', `SELECT amount FROM ${tables} ON 1 = 1`),
+		];
+		const { gaps }: ColumnLineage = resolve(...objects);
+
+		expect(gaps).toHaveLength(1);
+		expect(gaps[0]).toMatchObject({ kind: 'unresolved-name', name: 'amount', from });
+		expect(listPassed(gaps[0].mayRead, objects)).toEqual(reads);
+	});
+
+	test('a table that is created from a function', () => {
+		const objects: TestObject[] = [
+			orders,
+			define('StorageProxy', 'all', 'id; other', "CREATE TABLE shop.all (`id` String) AS merge('shop', '^orders$')"),
+		];
+		const lineage: ColumnLineage = resolve(...objects);
+
+		expect(describeGaps(lineage)).toEqual(['all: external-source merge()']);
+		expect(listPassed(lineage.gaps[0].mayRead, objects)).toEqual(['orders.id']);
 	});
 
 	test('two calls of the same function read different tables', () => {

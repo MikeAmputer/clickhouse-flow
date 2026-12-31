@@ -148,6 +148,24 @@ describe('renameTables', () => {
 		expect(tableFunctions).toEqual(['dictionary']);
 	});
 
+	test.each([
+		['loop(shop.a)', "loop('box', 'copy_shop:a')", ['loop']],
+		["loop('shop', 'a')", "loop('box', 'copy_shop:a')", ['loop']],
+		['loop(loop(shop.a))', "loop(loop('box', 'copy_shop:a'))", ['loop', 'loop']],
+		["loop(dictionary('shop.a'))", "loop(dictionary('box.copy_shop:a'))", ['loop', 'dictionary']],
+		["mergeTreeIndex('shop', 'a')", "mergeTreeIndex('box', 'copy_shop:a')", ['mergeTreeIndex']],
+	])('renames the table of a function: %s', (call, expected, functions) => {
+		const { sql, references, tableFunctions } = rename(`SELECT id FROM ${call} LIMIT 1`, ['shop.a']);
+
+		expect(sql).toBe(`SELECT id FROM ${expected} LIMIT 1`);
+		expect(references).toEqual(['shop.a']);
+		expect(tableFunctions).toEqual([...new Set(functions)]);
+	});
+
+	test('reports a function inside of another one', () => {
+		expect(rename("SELECT * FROM loop(s3('http://host/'))", []).tableFunctions).toEqual(['loop', 's3']);
+	});
+
 	test('renames an alias of a dictionary where it is used, and keeps the string', () => {
 		const { sql, references } = rename("SELECT 'shop.d' AS n, dictGet(n, 'name', id), joinGet(n, 'v', id)", ['shop.d']);
 

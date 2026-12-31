@@ -17,7 +17,8 @@
  * by dev/tests/columnLineage. What it cannot follow is listed in `gaps`: it never guesses.
  */
 import { findExpressionNames, findQueryNames, type NameUse } from '@/app/schema/names';
-import type { Expression, Query } from '@/app/schema/parser';
+import type { Expression, FunctionCall, Query } from '@/app/schema/parser';
+import { readTableFunction } from '@/app/schema/rules/functions';
 import { createContext, createEnvironment, createScope, type Context, type Relation, type Scope } from './context';
 import { evaluate } from './expressions';
 import { resolveQuery } from './queries';
@@ -52,9 +53,24 @@ export function resolveQueryColumns(
 	return {
 		columns,
 		influences,
-		outsideReads: listOutsideReads([...columns.flatMap(({ sources }) => sources), ...influences]),
+		outsideReads: listOutsideReads(
+			[...columns.flatMap(({ sources }) => sources), ...influences],
+			listRemoteCalls(context).filter((call) => !hasGap(context, call)),
+		),
 		gaps: [...context.gaps.values()],
 	};
+}
+
+function listRemoteCalls({ relations }: Context): FunctionCall[] {
+	return [...relations.values()].flatMap(({ call }) =>
+		call && readTableFunction(call).remoteQueries.length > 0 ? [call] : [],
+	);
+}
+
+function hasGap({ gaps }: Context, call: FunctionCall): boolean {
+	return [...gaps.values()].some(
+		({ kind, reads }) => kind === 'unknown-columns' && reads?.some((read) => read.call === call),
+	);
 }
 
 export function resolveExpressionColumns(

@@ -5,11 +5,13 @@
  *   table-function     FROM numbers(10)
  *   view-call          FROM shop.pv(min = 1). A view with parameters
  *   dictionary-table   FROM dictionary('shop.countries')
+ *   function-table     FROM loop(shop.orders), FROM mergeTreeIndex('shop', 'orders')
  *   set                x IN shop.orders, in(x, shop.orders)
  *   dictionary         dictGet('shop.countries', ...), dictHas(...), dictIsIn(...)
  *   join-table         joinGet('shop.prices', ...)
  *   other-argument     remote('host', shop.orders), ENGINE = Buffer('shop', 'orders', ...)
- *   computed-name      dictGet(concat('shop', '.countries'), ...). It is some dictionary or Join table, we don't know which
+ *   computed-name      dictGet(concat('shop', '.countries'), ...), FROM loop(currentDatabase(), 'orders'). It is some
+ *                      dictionary or table, we don't know which
  *   column             shop.orders.id, shop.orders.*
  *
  * It only finds names. references.ts decides which tables they are. The files in `rules` know which functions and engines
@@ -52,9 +54,19 @@ import {
 } from './parser';
 import { findEngineRule } from './rules/engines';
 import { isArray, isLambda, listLambdaArguments, type LambdaCall } from './rules/expressions';
-import { findFunctionRule, isSetName, readCall, readViewCall, type CallReading } from './rules/functions';
+import {
+	findFunctionRule,
+	isSetName,
+	listTableFunctions,
+	readCall,
+	readTableFunction,
+	readViewCall,
+	type CallReading,
+} from './rules/functions';
 import {
 	findNameArgument,
+	listNameParts,
+	readArgumentText,
 	readNameArgument,
 	readTableArgument,
 	type TableArgument,
@@ -66,6 +78,7 @@ export type NameUse =
 	| { kind: 'table-function'; node: FunctionCall }
 	| { kind: 'view-call'; node: TableName; call: FunctionCall; alias: Name | null; join: JoinKind }
 	| { kind: 'dictionary-table'; node: TableArgument; join: JoinKind }
+	| { kind: 'function-table'; node: TableArgument; join: JoinKind }
 	| { kind: 'set'; node: Identifier; isOperator: boolean; isCommonTable: boolean; mayBeColumn: boolean }
 	| { kind: 'dictionary'; node: TableArgument }
 	| { kind: 'join-table'; node: TableArgument }
@@ -82,7 +95,7 @@ export type FunctionUse = SourceRange & CalledFunction;
 
 export type ArgumentUse = Extract<
 	NameUse,
-	{ kind: 'dictionary' | 'join-table' | 'dictionary-table' | 'other-argument' | 'computed-name' }
+	{ kind: 'dictionary' | 'join-table' | 'dictionary-table' | 'function-table' | 'other-argument' | 'computed-name' }
 >;
 
 type SharedWith = {
@@ -126,12 +139,12 @@ function findNames(walk: (visitor: Visitor) => void, readTable: string | null = 
 			if (source.kind === 'function') {
 				const view: TableName | null = readViewCall(source);
 
-				joins.set(source, join);
-				names.push(
-					view
-						? { kind: 'view-call', node: view, call: source, alias, join }
-						: { kind: 'table-function', node: source },
-				);
+				listTableFunctions(source).forEach((call) => {
+					joins.set(call, join);
+					names.push(
+						view ? { kind: 'view-call', node: view, call, alias, join } : { kind: 'table-function', node: call },
+					);
+				});
 			}
 
 			if (source.kind === 'table' && !source.isString) {
@@ -362,6 +375,10 @@ function findTableArgument(call: FunctionCall, join: JoinKind | null, findAlias:
 		return null;
 	}
 
+	if (rule.kind === 'table' && join !== null) {
+		return findFunctionTable(call, rule, join);
+	}
+
 	const node: TableArgument | null =
 		name && value ? readNameArgument(call, rule, name, value) : readTableArgument(call, rule);
 
@@ -375,7 +392,21 @@ function findTableArgument(call: FunctionCall, join: JoinKind | null, findAlias:
 			return { kind: rule.kind, node };
 		case 'dictionary-table':
 			return join === null ? { kind: 'other-argument', node } : { kind: 'dictionary-table', node, join };
+		case 'table':
 		case 'other':
 			return { kind: 'other-argument', node };
 	}
+}
+
+function findFunctionTable(call: FunctionCall, rule: TableArgumentRule, join: JoinKind): ArgumentUse | null {
+	const node: TableArgument | null = readTableArgument(call, rule);
+
+	if (node && node.table !== null) {
+		return { kind: 'function-table', node, join };
+	}
+
+	const parts: Expression[] = readTableFunction(call).returnedCall ? [] : listNameParts(call, rule);
+	const unknown: Expression | undefined = parts.find((part) => readArgumentText(part) === null) ?? parts[0];
+
+	return unknown ? { kind: 'computed-name', node: unknown } : null;
 }

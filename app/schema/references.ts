@@ -7,7 +7,7 @@
  *   dictGet('countries', ...)       is in the database of the object itself
  *   joinGet('prices', ...)          in a View, is in the database of the view. In other objects, we try `default` first
  *                                   (as ClickHouse 26.3 and newer do), then the database of the object
- *   FROM pv(min = 1)                a view with parameters. The server looks in the current database of the user, which we
+ *   FROM pv(min = 1), loop(orders)  a view with parameters, or a table in a function. The server looks in the current database of the user, which we
  *                                   do not know. We try the database of the object itself
  *   QUERY or WHERE of a dictionary  every name in it is in the database `default`: tables, dictionaries and Join tables.
  *                                   The same in EXPRESSION of an attribute
@@ -93,6 +93,7 @@ export function addDefaultDatabase(names: readonly NameUse[]): NameUse[] {
 				return { ...use, node: { ...use.node, database: use.node.database ?? composeDefaultName(use.node) } };
 			case 'dictionary':
 			case 'dictionary-table':
+			case 'function-table':
 			case 'join-table':
 				return { ...use, node: { ...use.node, database: use.node.database ?? serverDefaultDatabase } };
 			case 'set': {
@@ -154,6 +155,16 @@ export function findReads(names: readonly NameUse[], database: string, defaultDa
 							isJoin: use.join !== 'first',
 							mayBeColumn: false,
 							mayBeInConfig: use.node.database === null,
+						},
+					];
+				case 'function-table':
+					return [
+						{
+							kind: use.join === 'first' ? 'from' : use.join,
+							name: resolveArgument(use.node, database),
+							isJoin: use.join !== 'first',
+							mayBeColumn: false,
+							mayBeInOtherDatabase: use.node.database === null,
 						},
 					];
 				case 'set': {

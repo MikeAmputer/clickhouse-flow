@@ -43,7 +43,7 @@ import {
 	type Parsed,
 } from '@/app/schema/parser';
 import { isLambda, listLambdaArguments, type LambdaCall } from '@/app/schema/rules/expressions';
-import { findFunctionRule, type FunctionReach } from '@/app/schema/rules/functions';
+import { findFunctionRule, type FunctionReach, type FunctionRule } from '@/app/schema/rules/functions';
 
 export type CustomFunction = {
 	name: string;
@@ -104,7 +104,14 @@ const webAssembly: Reach = {
 };
 
 export function isLocalTableFunction(name: string): boolean {
-	return readingTableFunctions.has(name) || (findFunctionRule(name)?.generatesRows ?? false);
+	const rule: FunctionRule | null = findFunctionRule(name);
+
+	return (
+		readingTableFunctions.has(name) ||
+		rule?.table?.kind === 'table' ||
+		rule?.rowsFrom !== undefined ||
+		(rule?.generatesRows ?? false)
+	);
 }
 
 export function describeOutsideUse({ reason, setting }: Reach, permissions: SandboxPermissions): OutsideUse {

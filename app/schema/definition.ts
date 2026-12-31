@@ -16,7 +16,7 @@
  *                     ClickHouse runs for it
  *   projections       projections of a table, as text
  *   parameters        parameters of a view: {since:Date} is a parameter named since of the type Date
- *   computedNames     expressions that give the name of a dictionary or a Join table: concat('shop', '.countries'). The name
+ *   computedNames     expressions that give the name of a dictionary or a table: concat('shop', '.countries'). The name
  *                     is known only when the query runs, so there is no link to that table
  *   unreadable        parts of the statement that the parser could not read, usually none
  *

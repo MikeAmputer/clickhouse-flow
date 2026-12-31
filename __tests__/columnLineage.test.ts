@@ -736,7 +736,7 @@ describe('gaps', () => {
 
 		expect(
 			resolve(sql).outsideReads.map(
-				({ call, columns }) => `${textOf(sql, call).slice(0, 6)}: ${[...columns].join(', ')}`,
+				({ call, columns }) => `${textOf(sql, call).slice(0, 6)}: ${[...(columns ?? [])].join(', ')}`,
 			),
 		).toEqual(['url(1): id, z', 'url(2): x, y, id', 's3(3, : k']);
 	});

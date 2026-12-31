@@ -12,6 +12,9 @@
  *   hasManyColumns    untuple(t) is several output columns. We do not know their names
  *   takesLambda       the first argument is a lambda, or only the name of a function: arrayMap(lower, names)
  *   columns           the columns that a table function returns, see functionColumns.ts
+ *   rowsFrom          a table function that returns the rows and columns of this argument: a table or another function, as in
+ *                     loop(shop.orders), loop(merge('shop', '^orders')) and viewIfPermitted(SELECT ... ELSE merge(...))
+ *   isRemote          a table function that may read another server. A query in its arguments runs there
  *   generatesRows     a table function that makes its rows from its arguments, and reads nothing: numbers(10)
  *   reach             what the function uses outside of tables: files of the server, a service on the internet, a counter
  *                     in Keeper. The sandbox does not run such a function by default
@@ -22,7 +25,8 @@
  * `readCall` applies the rule to a call, and all features use its result. `values` are the arguments that are only values.
  * An argument that is the name of a table without quotes is not one of them, because it is never a column.
  *
- * `readTableFunction` does the same for a function after FROM.
+ * `readTableFunction` does the same for a function after FROM. `listTableFunctions` returns it with the functions whose rows
+ * it returns.
  *
  * After FROM, a view with parameters looks like a function too: shop.pv(min = 1). `readViewCall` returns its name. It is a
  * view if all arguments have names, because a table function never has only such ones. ClickHouse 26.3 saves the name as
@@ -52,6 +56,8 @@ export type FunctionRule = {
 	hasManyColumns?: boolean;
 	takesLambda?: boolean;
 	columns?: FunctionColumnsRule;
+	rowsFrom?: number;
+	isRemote?: boolean;
 	generatesRows?: boolean;
 	reach?: FunctionReach;
 };
@@ -69,6 +75,9 @@ export type CallReading = {
 
 export type TableFunctionReading = {
 	columns: FunctionColumn[] | null;
+	returnedTable: Expression | null;
+	returnedCall: FunctionCall | null;
+	remoteQueries: Query[];
 	generatesRows: boolean;
 };
 
@@ -96,24 +105,30 @@ export const functionRules: readonly FunctionRule[] = [
 		names: ['merge'],
 		table: { kind: 'other', position: 0, form: 'separate', isPattern: true },
 	},
+	{ names: ['hasColumnInTable'], table: { kind: 'other', position: 0, form: 'separate' } },
 	{
 		names: [
-			'hasColumnInTable',
 			'mergeTreeIndex',
 			'mergeTreeProjection',
 			'mergeTreeTextIndex',
 			'mergeTreeAnalyzeIndexes',
 			'mergeTreeCodecBlockCounts',
 		],
-		table: { kind: 'other', position: 0, form: 'separate' },
+		table: { kind: 'table', position: 0, form: 'separate' },
 	},
 	{
 		names: ['remote', 'remoteSecure', 'cluster', 'clusterAllReplicas'],
 		table: { kind: 'other', position: 1, form: 'by-dot' },
+		isRemote: true,
 	},
 	{
+		names: ['loop'],
+		table: { kind: 'table', position: 0, form: 'by-count', separateAt: [2] },
+		rowsFrom: 0,
+	},
+	{ names: ['viewIfPermitted'], rowsFrom: 1 },
+	{
 		names: [
-			'loop',
 			'timeSeriesSamples',
 			'timeSeriesData',
 			'timeSeriesTags',
@@ -121,11 +136,11 @@ export const functionRules: readonly FunctionRule[] = [
 			'timeSeriesMetricFamilies',
 			'timeSeriesMetrics',
 		],
-		table: { kind: 'other', position: 0, form: 'by-count', separateAt: [2] },
+		table: { kind: 'table', position: 0, form: 'by-count', separateAt: [2] },
 	},
-	{ names: ['timeSeriesSelector'], table: { kind: 'other', position: 0, form: 'by-count', separateAt: [3, 6] } },
-	{ names: ['prometheusQuery'], table: { kind: 'other', position: 0, form: 'by-count', separateAt: [4] } },
-	{ names: ['prometheusQueryRange'], table: { kind: 'other', position: 0, form: 'by-count', separateAt: [6] } },
+	{ names: ['timeSeriesSelector'], table: { kind: 'table', position: 0, form: 'by-count', separateAt: [3, 6] } },
+	{ names: ['prometheusQuery'], table: { kind: 'table', position: 0, form: 'by-count', separateAt: [4] } },
+	{ names: ['prometheusQueryRange'], table: { kind: 'table', position: 0, form: 'by-count', separateAt: [6] } },
 	{
 		names: [
 			'in',
@@ -278,11 +293,30 @@ export function readCall(call: FunctionCall): CallReading {
 
 export function readTableFunction(call: FunctionCall): TableFunctionReading {
 	const rule: FunctionRule | null = findFunctionRule(call.name);
+	const args: readonly Expression[] = call.arguments ?? [];
+	const source: Expression | null = (rule?.rowsFrom !== undefined && args[rule.rowsFrom]) || null;
+	const returnedCall: FunctionCall | null =
+		source?.kind === 'function' && !(rule?.table && args.length > 1) ? source : null;
 
 	return {
 		columns: rule?.columns ? readFunctionColumns(call, rule.columns) : null,
+		returnedTable: returnedCall ? null : source,
+		returnedCall,
+		remoteQueries: rule?.isRemote ? listQueries(call) : [],
 		generatesRows: rule?.generatesRows ?? false,
 	};
+}
+
+export function listTableFunctions(call: FunctionCall): FunctionCall[] {
+	const { returnedCall }: TableFunctionReading = readTableFunction(call);
+
+	return returnedCall ? [call, ...listTableFunctions(returnedCall)] : [call];
+}
+
+function listQueries({ arguments: args }: FunctionCall): Query[] {
+	return (args ?? []).flatMap((argument) =>
+		argument.kind === 'subquery' ? [argument.query] : argument.kind === 'function' ? listQueries(argument) : [],
+	);
 }
 
 export function readViewCall({ name, nameParts, nameRange, arguments: args }: FunctionCall): TableName | null {

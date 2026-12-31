@@ -83,7 +83,7 @@ const TableHeader: React.FC<TableHeaderProps> = (props) => {
 				</span>
 				{props.computedNames.length > 0 && (
 					<Tooltip
-						title={`A link may be missing, because the name of a dictionary or a Join table is computed: ${props.computedNames.join(', ')}`}
+						title={`A link may be missing, because the name of a dictionary or a table is computed: ${props.computedNames.join(', ')}`}
 					>
 						<span
 							export-remove="true"

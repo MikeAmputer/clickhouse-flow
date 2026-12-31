@@ -601,6 +601,49 @@ describe('tools', () => {
 		});
 	});
 
+	describe('possible readers in get_lineage', () => {
+		const useObjects = (): void => {
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					makeTable('orders', 'MergeTree', 'CREATE TABLE flow.orders (id String) ENGINE = MergeTree'),
+					makeTable('paid', 'View', 'CREATE VIEW flow.paid AS SELECT * FROM flow.orders'),
+					makeTable('looped', 'View', 'CREATE VIEW flow.looped AS SELECT * FROM loop(flow.orders)'),
+					makeTable('every', 'View', "CREATE VIEW flow.every AS SELECT count() FROM merge('flow', '^(orders|paid)$')"),
+					makeTable('far', 'View', "CREATE VIEW flow.far AS SELECT * FROM remote('h', flow.paid)"),
+					makeTable('copy', 'Alias', "CREATE TABLE flow.copy (id String) ENGINE = Alias('flow', 'orders')"),
+					makeTable('other', 'View', "CREATE VIEW flow.other AS SELECT * FROM merge('flow', '^users$')"),
+				]);
+			jest.mocked(getColumns).mockResolvedValue([]);
+		};
+		const readDownstream = async (args: object): Promise<unknown> =>
+			(
+				(await callJson('get_lineage', { connection: 'flow', table: 'orders', direction: 'downstream', ...args })) as {
+					downstream: { possibleReaders?: unknown };
+				}
+			).downstream.possibleReaders;
+
+		test('are listed with the tables that they may read, without linked ones', async () => {
+			useObjects();
+
+			expect(await readDownstream({})).toEqual([
+				{ table: 'flow.every', through: ['merge()'], mayRead: ['flow.orders', 'flow.paid'] },
+				{ table: 'flow.far', through: ['remote()'], mayRead: ['flow.paid'] },
+				{ table: 'flow.copy', through: ['ENGINE = Alias'], mayRead: ['flow.orders'] },
+			]);
+		});
+
+		test('follow the depth, and are left out if there are none', async () => {
+			useObjects();
+
+			expect(await readDownstream({ depth: 1 })).toEqual([
+				{ table: 'flow.every', through: ['merge()'], mayRead: ['flow.orders'] },
+				{ table: 'flow.copy', through: ['ENGINE = Alias'], mayRead: ['flow.orders'] },
+			]);
+			expect(await readDownstream({ table: 'other' })).toBeUndefined();
+		});
+	});
+
 	test('get_lineage includes joins even when the connection hides them on the canvas', async () => {
 		expect(
 			await callJson('get_lineage', { connection: 'flow', table: 'users', direction: 'downstream' }),
@@ -1463,7 +1506,7 @@ describe('find_usages with a qualified name', () => {
 			matches: [
 				{ table: 'flow.orders' },
 				{ table: 'flow.copy', uncertain: true },
-				{ table: 'flow.every', uncertain: true, lines: [] },
+				{ table: 'flow.every', uncertain: true, mayBeIncomplete: ['may read it through merge()'], lines: [] },
 			],
 			otherMentions: { total: 1, tables: ['flow.refs'] },
 		});

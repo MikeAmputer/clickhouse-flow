@@ -14,8 +14,11 @@ export function createSource(
 	return table === null ? null : { table, column, transform: 'copy', ...(call && { call }) };
 }
 
-export function listOutsideReads(columns: readonly ReadColumn[]): OutsideRead[] {
-	const reads: Map<FunctionCall, Set<string>> = new Map();
+export function listOutsideReads(
+	columns: readonly ReadColumn[],
+	otherCalls: readonly FunctionCall[] = [],
+): OutsideRead[] {
+	const reads: Map<FunctionCall, Set<string>> = new Map(otherCalls.map((call) => [call, new Set()]));
 
 	columns.forEach(({ call, column }) => {
 		if (call) {

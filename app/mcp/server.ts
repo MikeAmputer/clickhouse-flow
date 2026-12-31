@@ -25,7 +25,15 @@ import { formatSql } from '@/app/schema/format';
 import { listFields, type NestedField } from '@/app/schema/nestedType';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/diff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
-import { getEdges, walk, type Edge, type LineageEdgeType, type Walk } from './lineage';
+import {
+	findPossibleReaders,
+	getEdges,
+	walk,
+	type Edge,
+	type LineageEdgeType,
+	type PossibleReader,
+	type Walk,
+} from './lineage';
 import { findCycles } from '@/app/schema/cycles';
 import type { TableGap } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
@@ -87,6 +95,7 @@ type LineageSide = {
 	unresolvedReferences?: DescribedReference[];
 	partlyRead?: string[];
 	computedNames?: ComputedNames[];
+	possibleReaders?: PossibleReader[];
 };
 
 type ComputedNames = {
@@ -205,7 +214,10 @@ const edgeTypes =
 	'Edge types: "data" is a main source, a materialized view or a Buffer table writing to its target, or a TimeSeries table writing to its inner tables, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (from the Distributed table when data is written through it), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources. A materialized view with TO, a Buffer table and a Distributed table that is written pass their rows on. A read of one returns all rows of the table behind it, so that table has an edge straight to the reader: "through" names the object that the definition of the reader mentions. returnsRowsOf lists these tables for the traced materialized view or Buffer table itself, if something reads them through it. A materialized view that runs on inserts into such an object gets only the inserted rows, so it has no such edge.';
 
 const unresolvedReferences =
-	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing. computedNames lists expressions that give the name of a dictionary or a Join table, such as concat(\'shop\', \'.countries\'). The name is known only when the query runs, so the link to that table is missing: say so when you present the lineage.';
+	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing. computedNames lists expressions that give the name of a dictionary or a table, such as concat(\'shop\', \'.countries\'). The name is known only when the query runs, so the link to that table is missing: say so when you present the lineage.';
+
+const possibleReaders =
+	'possibleReaders lists objects downstream that may read a traced table, but have no edge, because ch-flow cannot tell which table they read: a view with merge(), remote() or cluster(), or a Merge, Alias or Remote table. mayRead lists the traced tables that match, and through what reads them. They are not followed further: say so when you present the result, and trace such an object itself to see what depends on it.';
 
 const columnLineage =
 	'With "column", one column is traced instead: edges then lead from column to column. transform is "copy" (the value as it is), "derive" (computed from it) or "aggregate" (computed from many rows). expressions is how the column "to" is computed, one per SELECT of a UNION. via is "query", "write" (passed on by name to another table), "distributed" (the same column of a Distributed table and its local table), "computed" (a MATERIALIZED or ALIAS column) or "default" (only when an insert leaves the column out). Columns that filter, join, multiply (ARRAY JOIN), group or sort rows give no value, so they are not in edges: rowsAffectedBy lists those that decide which rows the traced column is made from, affectsRowsOf the objects whose rows are chosen by the traced column or by one made from it. "through" means the same there as in edges. Changing a column can break those too. namesInExpressions explains aliases used in expressions and conditions. mayBeIncomplete lists what could not be followed: say so when you present the result. unresolvedReferences and the paging work as without a column, but totalColumns is counted.';
@@ -436,19 +448,25 @@ function describeWalk(
 	result: Walk,
 	direction: UnresolvedReference['direction'],
 	{ limit, offset }: Page,
+	maxDepth = Infinity,
 ): LineageSide {
 	const page = result.tables.slice(offset, offset + limit);
-	const onPage: Set<string> = new Set(page.map((reached) => reached.table));
-
-	if (offset === 0) {
-		onPage.add(start);
-	}
+	const onPage: Set<string> = new Set([...(offset === 0 ? [start] : []), ...page.map((reached) => reached.table)]);
 
 	const names: string[] = [...onPage].filter((name) => !result.waitedOn.has(name));
 	const traced: Set<string> = new Set([start, ...result.tables.map((reached) => reached.table)]);
 	const unresolved: DescribedReference[] = findUnresolved(schema, names, direction, traced);
 	const partlyRead: string[] = findPartlyRead(schema, [...onPage]);
 	const computedNames: ComputedNames[] = direction === 'reads' ? findComputedNames(schema, names) : [];
+	const depths: ReadonlyMap<string, number> = new Map(result.tables.map((reached) => [reached.table, reached.depth]));
+	const possibleReaders: PossibleReader[] =
+		direction === 'writes'
+			? findPossibleReaders(
+					schema,
+					names.filter((name) => (depths.get(name) ?? 0) < maxDepth),
+					traced,
+				)
+			: [];
 
 	const far: 'from' | 'to' = direction === 'writes' ? 'to' : 'from';
 	const next: number = offset + page.length;
@@ -472,6 +490,7 @@ function describeWalk(
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
 		...(partlyRead.length > 0 && { partlyRead }),
 		...(computedNames.length > 0 && { computedNames }),
+		...(possibleReaders.length > 0 && { possibleReaders }),
 	};
 }
 
@@ -599,6 +618,7 @@ function describeTableLineage(
 					walk(schema.edges, fullName, direction, depth),
 					direction === 'upstream' ? 'reads' : 'writes',
 					page,
+					depth,
 				),
 			]),
 		),
@@ -1265,7 +1285,7 @@ export function createChFlowMcpServer(): McpServer {
 	server.registerTool(
 		'get_lineage',
 		{
-			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). ${columnLineage} Without a column: a large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. cyclic is true when a traced table, the start table included, is on a cycle: tables that feed each other, such as a Distributed table and a materialized view that copies its local table into it, or a dictionary and the view that fills its source table. cycles then lists each such group in full, even the members the depth limit or paging left out. A table on a cycle is both upstream and downstream of itself: the start table is not repeated in tables, but the edges that lead back to it are listed. ${edgeTypes} ${unresolvedReferences}`,
+			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). ${columnLineage} Without a column: a large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. cyclic is true when a traced table, the start table included, is on a cycle: tables that feed each other, such as a Distributed table and a materialized view that copies its local table into it, or a dictionary and the view that fills its source table. cycles then lists each such group in full, even the members the depth limit or paging left out. A table on a cycle is both upstream and downstream of itself: the start table is not repeated in tables, but the edges that lead back to it are listed. ${edgeTypes} ${unresolvedReferences} ${possibleReaders}`,
 			inputSchema: z.object({
 				connection,
 				table,

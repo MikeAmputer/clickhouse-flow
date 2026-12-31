@@ -7,13 +7,20 @@
  *   remote('host', shop.orders), loop(shop.orders), Alias('shop', 'orders')   this table, if it is loaded
  *   remote('host', merge('shop', '^orders'))                      a function in the arguments is read in the same way
  *
- * If a name is computed, any table is possible.
+ * If a name is computed, any table is possible: remote('host', currentDatabase(), 'orders') reads `orders` in the database of
+ * the object itself, and remote('host', concat('sh', 'op'), 'orders') an `orders` in any database.
  */
 import type { Expression, FunctionCall } from '@/app/schema/parser';
 import { createRegexTest, type TextTest } from '@/app/schema/patterns';
 import { findEngineRule } from './engines';
 import { findFunctionRule } from './functions';
-import { readArgumentText, readTableArgument, type TableArgument, type TableArgumentRule } from './tableArguments';
+import {
+	listNameParts,
+	readArgumentText,
+	readTableArgument,
+	type TableArgument,
+	type TableArgumentRule,
+} from './tableArguments';
 
 export type TableTest = (database: string, table: string) => boolean;
 
@@ -36,7 +43,20 @@ export function readPossibleTables(call: FunctionCall, ownDatabase: string): Tab
 function readTable(call: FunctionCall, rule: TableArgumentRule, ownDatabase: string): TableTest | null {
 	const argument: TableArgument | null = readTableArgument(call, rule);
 
-	return argument && ((database, table) => database === (argument.database ?? ownDatabase) && table === argument.table);
+	if (argument && argument.table !== null) {
+		return (database, table) => database === (argument.database ?? ownDatabase) && table === argument.table;
+	}
+
+	const [first, second]: Expression[] = listNameParts(call, rule);
+
+	if (!first || !second) {
+		return null;
+	}
+
+	const isDatabase: TextTest = readDatabase(first, (database) => database === ownDatabase);
+	const name: string | undefined = readArgumentText(second)?.text;
+
+	return (database, table) => isDatabase(database) && (name === undefined || table === name);
 }
 
 function readPattern({ arguments: args }: FunctionCall, ownDatabase: string): TableTest {

@@ -114,9 +114,21 @@ The parser does not know what a function means: `dictGet(d, 'title', id)` is onl
 | `functionColumns.ts` | The columns that a table function returns: always the same ones, or those written in the call |
 | `expressions.ts` | Lambdas, `AND`, tuples and arguments with names, which the parser also returns as calls. Also positions, as in `ORDER BY 1` |
 | `tableArguments.ts` | All ways to write the name of a table in an argument |
+| `possibleTables.ts` | The tables that `merge()`, `remote()` or `ENGINE = Alias` may read without a link |
 | `aggregates.ts` | The list of aggregate functions |
 
 To support a new function or engine, add one line to the list in `functions.ts` or `engines.ts`. The lists of those that take a table follow `src/Databases/DDLDependencyVisitor.cpp`, and the tests take their cases from them.
+
+Some table functions read a table that they name, and get a link only if we know that it is this one:
+
+| Function | Link | Why |
+|---|---|---|
+| `loop(shop.orders)`, `mergeTreeIndex('shop', 'orders')`, `timeSeriesData(shop.metrics)` | Yes | Always one table of the same server |
+| `loop(view(SELECT ...))`, `viewIfPermitted(SELECT ... ELSE loop(...))` | To the tables inside | `rowsFrom` in `functions.ts` says which argument the rows come from |
+| `remote('host', shop.orders)`, `cluster(...)` | No | The table may be on another server |
+| `merge('shop', '^orders')` | No | It may read many tables, and others later |
+
+`listPossibleReads` in `possibleReads.ts` finds the objects without a link that may read a table. MCP lists them as `possibleReaders`.
 
 The name of a dictionary may also be an alias. `names.ts` follows it once, for links, comparison, the sandbox and column lineage.
 
@@ -128,7 +140,7 @@ The parameters themselves, as in `{days:UInt32}`, are in `parameters` of the def
 
 A name after `IN` may be a table, a column or an alias. `setNames.ts` asks column lineage which one it is, so links and the sandbox follow the same order as ClickHouse.
 
-The name of a dictionary or a `Join` table may also be computed: `dictGet(concat('shop', '.countries'), ...)`. It is known only when the query runs, so there is no link. `computedNames` of the definition lists such expressions: the canvas and MCP warn about them, and the sandbox does not create such a view, unless `allowComputedNames` allows it.
+The name of a dictionary or a table may also be computed: `dictGet(concat('shop', '.countries'), ...)`, `loop(currentDatabase(), 'orders')`. It is known only when the query runs, so there is no link. `computedNames` of the definition lists such expressions: the canvas and MCP warn about them, and the sandbox does not create such a view, unless `allowComputedNames` allows it.
 
 A function can also reach data without naming a table, such as `file('secret.txt')` or a script. `names.ts` finds all calls, also `* APPLY(file)` and `arrayMap(file, paths)`, where only the name is written. `app/sandbox/functions.ts` decides which of them the sandbox may create.
 

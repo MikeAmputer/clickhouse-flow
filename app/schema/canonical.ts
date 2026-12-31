@@ -272,6 +272,7 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 			}
 			case 'dictionary':
 			case 'dictionary-table':
+			case 'function-table':
 			case 'join-table':
 			case 'other-argument':
 				return editTableArgument(use.node, context);

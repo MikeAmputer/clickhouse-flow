@@ -176,7 +176,7 @@ An edge between two tables exists only if the schema model has an edge between t
 | `unknown-columns` | `SELECT * FROM s3('https://example.com/a.csv')`, without a list of columns |
 | `external-source` | `SELECT id FROM remote(...)`, also if it only filters or joins the rows. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server. |
 | `other-server` | A dictionary with `HOST`, `ENGINE = Remote` |
-| `unresolved-name` | A name that is not a known column |
+| `unresolved-name` | A name that is not a known column, or that may come from several table functions |
 | `unmatched-column` | A column of a view that its query does not return |
 | `unsupported` | `untuple(...)`, pipes, `dictGet(concat('shop', '.countries'), ...)`, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries`, `ENGINE = Merge` and `ENGINE = Alias` |
 | `unreadable` | Text that the parser could not read |
@@ -188,13 +188,23 @@ A gap may hide the use of any column of the tables that the object reads. Someti
 
 ### Columns that may be read
 
-Some objects read a loaded table without a link: `merge('shop', '^orders')`, `remote('host', shop.orders)`, `loop(shop.orders)`, `ENGINE = Alias`, a dictionary from another server. A gap at the object itself is not enough. Someone who wants to drop `orders.amount` looks at `orders` and must see it there.
+Some objects read a loaded table without a link: `merge('shop', '^orders')`, `remote('host', shop.orders)`, `ENGINE = Alias`, a dictionary from another server. A gap at the object itself is not enough. Someone who wants to drop `orders.amount` looks at `orders` and must see it there.
 
 So such a gap has `mayRead`, a test for one column. A column passes if its table is possible and the object reads this name. If a view writes to such a table, the gap has the same test as `mayWrite`. These are not edges, because the table may be another one, or one of many.
 
 It is a test and not a list, because `merge('shop', '')` may read every table. A trace only tests the columns on its path.
 
 The resolver returns `outsideReads`: each table function that the query reads, with the columns that it takes from it. Two calls of the same function are kept apart. In `merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r`, a column of `o` cannot be one of `refunds`.
+
+Three cases need more care:
+
+| Query | What counts |
+|---|---|
+| `SELECT amount FROM merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r ON ...` | `amount` of both tables. We do not know which one it is, so the gap has the reads of both functions |
+| `remote('host', view(SELECT amount FROM shop.orders WHERE status = 'paid'))` | `amount` and `status`. The query is resolved on its own, and everything that it reads counts, also if the outer query only counts the rows. It has no edges, because it runs on another server |
+| `mergeTreeIndex('shop', 'orders')` | The table has a link, but the function returns other columns. So the columns with the same names count, and there are no edges |
+
+`loop(shop.orders)` returns the columns of the table, so it has normal edges. `loop(view(SELECT ...))` is read as the query inside, and in `viewIfPermitted(SELECT ... ELSE loop(shop.orders))` a column may come from both parts.
 
 ## How much work
 

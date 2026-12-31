@@ -1152,6 +1152,40 @@ describe('an engine and a dictionary that read other objects', () => {
 	});
 });
 
+describe('a table function that reads one table', () => {
+	const planView = (asSelect: string): SandboxPlan => plan([table('t'), view('v', asSelect)], 't');
+
+	test('reads the copy', () => {
+		expect(statementOf(planView('SELECT id FROM loop(d.t) LIMIT 3'), 'view', 'v')).toContain(
+			`SELECT id FROM loop('box', 'chflow_sandbox_${id}_table_d:t') LIMIT 3`,
+		);
+	});
+
+	test('is checked in both parts of viewIfPermitted', () => {
+		const planElse = (other: string): SandboxPlan =>
+			planView(`SELECT id FROM viewIfPermitted(SELECT id FROM d.t ELSE ${other})`);
+
+		expect(planElse("null('id UInt64')").problems.size).toBe(0);
+		expect(planElse("merge('priv', '')").problems.get('d.v')).toContain('the table function merge()');
+	});
+
+	test.each([
+		[
+			'SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(priv.t))',
+			'It reads priv.t, which is not part of the sandbox.',
+		],
+		[
+			"SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(merge('priv', '')))",
+			'It reads from the table function merge(), which can reach data outside the sandbox.',
+		],
+	])('is refused if it reaches outside: %s', (asSelect, problem) => {
+		const result: SandboxPlan = planView(asSelect);
+
+		expect(statementOf(result, 'view', 'v')).toBeUndefined();
+		expect(result.problems.get('d.v')).toBe(problem);
+	});
+});
+
 describe('the name of a dictionary that is not a plain string', () => {
 	const planView = (asSelect: string): SandboxPlan =>
 		plan([table('t'), dictionary, table('feed'), view('v', asSelect)], 't');
@@ -1168,12 +1202,13 @@ describe('the name of a dictionary that is not a plain string', () => {
 		["SELECT dictGet(concat('d.', 'dict'), 'id', id) AS id FROM d.t", "concat('d.', 'dict')"],
 		["WITH concat('d.', 'dict') AS n SELECT dictHas(n, id) AS id FROM d.t", 'n'],
 		["SELECT id FROM d.t WHERE id IN (SELECT id FROM dictionary(concat('d.', 'dict')))", "concat('d.', 'dict')"],
+		["SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(currentDatabase(), 'feed'))", 'currentDatabase()'],
 	])('a view with a computed name is not created: %s', (asSelect, name) => {
 		const result: SandboxPlan = planView(asSelect);
 
 		expect(statementOf(result, 'view', 'v')).toBeUndefined();
 		expect(result.problems.get('d.v')).toBe(
-			`It takes the name of a dictionary or a Join table from ${name}, which ch-flow cannot read, so it may use one outside the sandbox. To allow it, turn on allowComputedNames in sandboxConfig.`,
+			`It takes the name of a dictionary or a table from ${name}, which ch-flow cannot read, so it may use one outside the sandbox. To allow it, turn on allowComputedNames in sandboxConfig.`,
 		);
 	});
 
@@ -1190,9 +1225,7 @@ describe('the name of a dictionary that is not a plain string', () => {
 		const result = plan([table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')], 't');
 
 		expect(statementOf(result, 'table', 't')).toContain("`x` String DEFAULT defaultValueOfTypeName('String')");
-		expect(result.warnings.get('d.t')).toContain(
-			"takes the name of a dictionary or a Join table from concat('d.', 'dict')",
-		);
+		expect(result.warnings.get('d.t')).toContain("takes the name of a dictionary or a table from concat('d.', 'dict')");
 	});
 });
 

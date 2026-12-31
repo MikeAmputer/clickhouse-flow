@@ -14,6 +14,7 @@
  *   `columns` of a gap are the only columns that it may hide, if they are known. Without them it may hide any column of the
  *   tables that the object reads
  *   `mayRead` and `mayWrite` of a gap say if the table may use a loaded column without a link, see possibleReads.ts
+ *   `from` of an unresolved name are the table functions that may have this column
  *
  * `expressions` of an edge compute the target column. A UNION has one for each of its SELECTs, but the same one only
  * once.
@@ -63,15 +64,17 @@ import {
 	type NameDatabases,
 	type NameUse,
 	type OutputColumn,
+	type OutsideRead,
 	type QueryLineage,
 	type Transform,
 } from './columnLineage';
 import { createCatalog, findQueryDatabases, loadingDatabases } from './catalog';
 import { listUnreadable, type DictionaryLoading, type LoadingQuery, type ObjectDefinition } from './definition';
 import { parseExpressions, textOf, type Expression, type FunctionCall, type Query } from './parser';
-import { createReadTest, type ColumnTest } from './possibleReads';
+import { createReadTest, uniteTests, type ColumnTest } from './possibleReads';
 import { findJoinGetDatabases, resolveArgument } from './references';
 import { readUnlinkedTable, type UnlinkedTable } from './rules/engines';
+import { readTableFunction } from './rules/functions';
 import type { SchemaModel, StorageRead, TableEdge, TableEntry } from './SchemaModel';
 
 export type ColumnEdgeVia = 'query' | 'write' | 'distributed' | 'default' | 'computed';
@@ -128,6 +131,7 @@ export type TableGap = {
 	kind: TableGapKind;
 	name: string;
 	columns?: ColumnRef[];
+	from?: string[];
 	mayRead?: ColumnTest;
 	mayWrite?: ColumnTest;
 };
@@ -313,11 +317,9 @@ function listLoadingQueries({ table, query }: DictionaryLoading): QuerySource[] 
 	];
 }
 
-function resolveQuery(
-	entry: TableEntry,
-	{ sql, query, databases, matchesByPosition, computedColumns }: QuerySource,
-	{ entries, catalog, maxSteps }: Tables,
-): LineagePart {
+function resolveQuery(entry: TableEntry, source: QuerySource, tables: Tables): LineagePart {
+	const { sql, query, databases, matchesByPosition, computedColumns }: QuerySource = source;
+	const { entries, catalog, maxSteps }: Tables = tables;
 	const { fullName, columns: targets }: TableEntry = entry;
 	const { columns, influences, ...unfollowed }: QueryLineage = resolveQueryColumns(
 		sql,
@@ -364,7 +366,7 @@ function resolveQuery(
 		edges: composeEdges(composed, entries),
 		influences: composeInfluences(influences, sql, fullName, entries),
 		gaps: [
-			...composeGaps(unfollowed, entry, databases, entries),
+			...composeGaps(unfollowed, entry, source, tables),
 			...listUnmatchedColumns(
 				fullName,
 				matched.filter(({ output }) => !output).map(({ name }) => name),
@@ -391,27 +393,59 @@ function listUnmatchedColumns(
 
 function composeGaps(
 	{ gaps, outsideReads }: Pick<QueryLineage, 'gaps' | 'outsideReads'>,
-	{ fullName, table }: TableEntry,
-	databases: NameDatabases,
-	entries: ReadonlyMap<string, TableEntry>,
+	entry: TableEntry,
+	source: Pick<QuerySource, 'sql' | 'databases'>,
+	tables: Tables,
 ): TableGap[] {
-	const place = { reader: fullName, database: databases.table ?? table.database };
+	const { fullName, table }: TableEntry = entry;
+	const place = { reader: fullName, database: source.databases.table ?? table.database };
 	const compose = (
-		gap: Pick<TableGap, 'kind' | 'name' | 'columns'>,
-		call: FunctionCall | undefined,
-		columns: ReadonlySet<string> | null,
+		gap: Pick<TableGap, 'kind' | 'name' | 'columns' | 'from'>,
+		reads: readonly OutsideRead[],
 	): TableGap => {
-		const mayRead: ColumnTest | null = call ? createReadTest(call, columns, place, entries) : null;
+		const mayRead: ColumnTest | null = uniteTests(
+			reads.flatMap(({ call, columns }) => [
+				createReadTest(call, columns, place, tables.entries),
+				...(gap.from ? [] : readTableFunction(call).remoteQueries).map((query) =>
+					createQueryTest(entry, { ...source, query }, tables),
+				),
+			]),
+		);
 
 		return { table: fullName, ...gap, ...(mayRead && { mayRead }) };
 	};
 
 	return [
-		...gaps.map(({ call, ...gap }) => compose(gap, call, null)),
-		...outsideReads.map(({ call, columns }) =>
-			compose({ kind: 'external-source', name: `${call.name}()` }, call, columns),
+		...gaps.map(({ reads = [], ...gap }) =>
+			compose(
+				gap.kind === 'unresolved-name' && reads.length > 0
+					? { ...gap, from: [...new Set(reads.map(({ call }) => `${call.name}()`))] }
+					: gap,
+				reads,
+			),
 		),
+		...outsideReads.map((read) => compose({ kind: 'external-source', name: `${read.call.name}()` }, [read])),
 	];
+}
+
+function createQueryTest(
+	entry: TableEntry,
+	source: Pick<QuerySource, 'sql' | 'query' | 'databases'>,
+	tables: Tables,
+): ColumnTest | null {
+	const { columns, influences, ...unfollowed }: QueryLineage = resolveQueryColumns(
+		source.sql,
+		source.query,
+		tables.catalog,
+		source.databases,
+		tables.maxSteps,
+	);
+	const reads: ColumnRef[] = [...columns.flatMap(({ sources }) => sources), ...influences];
+
+	return uniteTests([
+		({ table, column }) => reads.some((read) => read.table === table && read.column === column),
+		...composeGaps(unfollowed, entry, source, tables).map(({ mayRead }) => mayRead ?? null),
+	]);
 }
 
 function resolveRemoteDictionary(entry: TableEntry, tables: Tables): LineagePart {
@@ -422,14 +456,9 @@ function resolveRemoteDictionary(entry: TableEntry, tables: Tables): LineagePart
 		return { edges: [], influences: [], gaps: [] };
 	}
 
-	const parts: LineagePart[] = listLoadingQueries(loading).map((source) => resolveQuery(entry, source, tables));
-	const reads: ColumnRef[] = parts
-		.flatMap(({ edges, influences }) => [...edges, ...influences])
-		.map(({ source }) => source);
-	const tests: ColumnTest[] = [
-		({ table, column }) => reads.some((read) => read.table === table && read.column === column),
-		...parts.flatMap(({ gaps }) => gaps.flatMap(({ mayRead }) => mayRead ?? [])),
-	];
+	const mayRead: ColumnTest | null = uniteTests(
+		listLoadingQueries(loading).map((source) => createQueryTest(entry, source, tables)),
+	);
 
 	return {
 		edges: [],
@@ -439,7 +468,7 @@ function resolveRemoteDictionary(entry: TableEntry, tables: Tables): LineagePart
 				table: fullName,
 				kind: 'other-server',
 				name: loading.table ?? '',
-				mayRead: (column) => tests.some((test) => test(column)),
+				...(mayRead && { mayRead }),
 			},
 		],
 	};
@@ -497,7 +526,8 @@ function toExplainedPart(sql: string, { range, explanations }: NameUse, offset: 
 	};
 }
 
-function resolveDefaults(entry: TableEntry, { entries, catalog, maxSteps }: Tables): LineagePart {
+function resolveDefaults(entry: TableEntry, tables: Tables): LineagePart {
+	const { entries, catalog, maxSteps }: Tables = tables;
 	const { fullName, table, columns }: TableEntry = entry;
 	const databases: NameDatabases = {
 		table: table.database,
@@ -534,7 +564,7 @@ function resolveDefaults(entry: TableEntry, { entries, catalog, maxSteps }: Tabl
 			{
 				edges: composeEdges([column], entries),
 				influences: [],
-				gaps: composeGaps(unfollowed, entry, databases, entries),
+				gaps: composeGaps(unfollowed, entry, { sql: defaultExpression, databases }, tables),
 			},
 		];
 	});
@@ -566,7 +596,8 @@ function findUnlinkedTables(
 	entries: ReadonlyMap<string, TableEntry>,
 ): TableGap[] {
 	const { fullName, table, columns, definition }: TableEntry = entry;
-	const { storage, dictionarySource, mayBeInConfig }: ObjectDefinition = definition;
+	const { statement, storage, dictionarySource, mayBeInConfig }: ObjectDefinition = definition;
+	const asFunction: FunctionCall | null = statement?.asFunction ?? null;
 	const engine: FunctionCall | null = storage?.engine ?? null;
 	const unlinked: UnlinkedTable | null = engine && readUnlinkedTable(engine);
 
@@ -574,12 +605,19 @@ function findUnlinkedTables(
 		return [{ table: fullName, kind: 'missing-table', name: dictionarySource.slice(table.database.length + 1) }];
 	}
 
+	const names: ReadonlySet<string> = new Set(columns.map(({ name }) => name));
+	const place = { reader: fullName, database: table.database };
+
+	if (asFunction) {
+		const mayRead: ColumnTest | null = createReadTest(asFunction, names, place, entries);
+
+		return mayRead ? [{ table: fullName, kind: 'external-source', name: `${asFunction.name}()`, mayRead }] : [];
+	}
+
 	if (!engine || !unlinked) {
 		return [];
 	}
 
-	const names: ReadonlySet<string> = new Set(columns.map(({ name }) => name));
-	const place = { reader: fullName, database: table.database };
 	const test: ColumnTest | null = createReadTest(engine, names, place, entries);
 	const remoteTable: string = unlinked.table ? resolveArgument(unlinked.table, table.database) : '';
 

@@ -4,7 +4,8 @@
  *   ColumnSource   a column whose value gets into an output column. `copy` takes it as it is, `derive` computes from
  *                  it, `aggregate` computes from many rows. A column of a table function has its `call`, because a query
  *                  may read merge() twice, with other tables each time
- *   OutsideRead    a table function and the columns of it that get into the result
+ *   OutsideRead    a table function and the columns of it that get into the result, or null if they are not known. A function
+ *                  with a query for another server is returned also without columns, because that query reads some
  *   Influence      a column that chooses, joins, multiplies, groups or sorts rows. It counts for the whole result
  *   Condition      where the query uses it so: a clause and the text after it. NATURAL JOIN has no text,
  *                  arrayJoin(tags) has no clause
@@ -21,8 +22,9 @@
  * Kinds of gaps, and what `name` is:
  *
  *   missing-table     a table that is not loaded
- *   unknown-columns   a table function read with `*`, whose columns are not known: s3(). `call` is that function
- *   unresolved-name   a name in the query that is not a known column
+ *   unknown-columns   a table function read with `*`, whose columns are not known: s3(). `reads` has that function
+ *   unresolved-name   a name in the query that is not a known column. `reads` has the table functions that may have it, if
+ *                     there are more than one
  *   unsupported       text that the resolver does not follow, or an engine
  *   unmatched-column  a column of a view that its query does not return
  *   unreadable        text that the parser could not read
@@ -62,7 +64,7 @@ export type ColumnSource = ReadColumn & {
 
 export type OutsideRead = {
 	call: FunctionCall;
-	columns: ReadonlySet<string>;
+	columns: ReadonlySet<string> | null;
 };
 
 export type GapKind =
@@ -77,7 +79,7 @@ export type GapKind =
 export type LineageGap = {
 	kind: GapKind;
 	name: string;
-	call?: FunctionCall;
+	reads?: OutsideRead[];
 	columns?: ColumnRef[];
 };
 

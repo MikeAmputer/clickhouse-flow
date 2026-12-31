@@ -1031,6 +1031,49 @@ describe('SchemaModel views with parameters', () => {
 	});
 });
 
+describe('SchemaModel table functions that read one table', () => {
+	const orders: ChTable = makeTable('d', 'orders');
+	const defineReader = (query: string): ChTable => makeView('d', 'v', `CREATE VIEW d.v AS ${query}`);
+
+	test.each<[string, EdgeType]>([
+		["SELECT * FROM loop('d', 'orders')", 'data'],
+		['SELECT * FROM loop(d.orders)', 'data'],
+		['SELECT * FROM loop(orders)', 'data'],
+		['SELECT * FROM loop(loop(d.orders))', 'data'],
+		['SELECT * FROM loop(view(SELECT id FROM d.orders))', 'data'],
+		["SELECT * FROM mergeTreeIndex('d', 'orders')", 'data'],
+		["SELECT * FROM timeSeriesSelector(d.orders, 'up', now() - 60, now())", 'data'],
+		['SELECT * FROM viewIfPermitted(SELECT 1 AS id ELSE loop(d.orders))', 'data'],
+		['SELECT number FROM numbers(3) AS n JOIN loop(d.orders) AS o ON o.id = n.number', 'join'],
+	])('are linked to it: %s', (query, type) => {
+		const model = new SchemaModel([orders, defineReader(query)], []);
+
+		expect(model.getEdges()).toEqual([{ source: 'd.orders', target: 'd.v', type }]);
+		expect(model.getUnresolvedReferences()).toEqual([]);
+	});
+
+	test.each([
+		["SELECT * FROM remote('h', d.orders)", []],
+		["SELECT * FROM remote('h', loop(d.orders))", []],
+		["SELECT * FROM merge('d', '^orders')", []],
+		["SELECT * FROM loop(currentDatabase(), 'orders')", ['currentDatabase()']],
+		["SELECT * FROM mergeTreeIndex('d', concat('ord', 'ers'))", ["concat('ord', 'ers')"]],
+		['SELECT * FROM loop(d.orders.id)', ['d.orders.id']],
+	])('are not linked if the table is not certain: %s', (query, computedNames) => {
+		const model = new SchemaModel([orders, defineReader(query)], []);
+
+		expect(model.getEdges()).toEqual([]);
+		expect(model.getUnresolvedReferences()).toEqual([]);
+		expect(model.getEntries().get('d.v')?.definition.computedNames).toEqual(computedNames);
+	});
+
+	test('report a table that does not exist', () => {
+		expect(new SchemaModel([defineReader('SELECT * FROM loop(d.lost)')], []).getUnresolvedReferences()).toEqual([
+			{ table: 'd.v', reference: 'd.lost', direction: 'reads', type: 'data' },
+		]);
+	});
+});
+
 describe('SchemaModel references by joinGet and in()', () => {
 	const own = makeTable('d', 'j');
 	const inDefault = makeTable('default', 'j');

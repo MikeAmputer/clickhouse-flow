@@ -42,7 +42,7 @@ const composeCases = (rule: TableArgumentRule, name: string): Case[] => {
 				rule,
 				call: (database, table = 'item') => wrap(write(database, table)),
 				readable: wrap(readable),
-				copied: wrap("'box.copy'"),
+				copied: wrap(rule.kind === 'table' ? "'box', 'copy'" : "'box.copy'"),
 			};
 		});
 	const separate: Case[] = compose(separateNames, 1);

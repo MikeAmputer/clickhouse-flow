@@ -667,10 +667,29 @@ describe('influences in the panel', () => {
 test('a gap is listed once per table', () => {
 	const gap: TableGap = { table: 'report', kind: 'missing-table', name: 'lost' };
 
-	expect(summarizeGaps([gap, { ...gap }, { ...gap, table: 'pivot' }])).toEqual([
+	expect(summarizeGaps([gap, { ...gap }, { ...gap, table: 'pivot' }], 'upstream')).toEqual([
 		{ table: 'report', reason: 'reads lost, which is not loaded' },
 		{ table: 'pivot', reason: 'reads lost, which is not loaded' },
 	]);
+});
+
+test('a function that may read a loaded table is not called outside of the schema', () => {
+	const describe = (gap: Omit<TableGap, 'table'>): string[] =>
+		(['downstream', 'upstream'] as const).map(
+			(direction) => summarizeGaps([{ table: 'v', ...gap }], direction)[0].reason,
+		);
+	const mayRead = (): boolean => true;
+
+	expect(describe({ kind: 'external-source', name: 'merge()', mayRead })).toEqual([
+		'may read it through merge()',
+		'reads merge(), which may read loaded tables',
+	]);
+	expect(describe({ kind: 'external-source', name: 's3()' })[1]).toBe(
+		'reads s3(), which is outside of the loaded schema',
+	);
+	expect(describe({ kind: 'unresolved-name', name: 'amount', from: ['merge()', 's3()'], mayRead })[0]).toBe(
+		'uses amount, which may come from merge() or s3()',
+	);
 });
 
 test('names in expressions are listed once per view', () => {

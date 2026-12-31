@@ -154,7 +154,9 @@ function chooseColumns(
 
 	relations
 		.filter(({ hasUnknownColumns }) => hasUnknownColumns)
-		.forEach(({ table, names, call }) => addGap(context, 'unknown-columns', table ?? names[0] ?? '*', { call }));
+		.forEach(({ table, names, call }) =>
+			addGap(context, 'unknown-columns', table ?? names[0] ?? '*', { reads: call && [{ call, columns: null }] }),
+		);
 
 	const listColumns: ListColumns = regex !== null || like ? listPatternColumns : listAsteriskColumns;
 	const matched: MatchedColumn[] = source

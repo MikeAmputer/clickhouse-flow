@@ -111,7 +111,7 @@ export function describeColumnPath(
 		direction === 'upstream' ? newTables.has(target) : keysOnPage.has(keyOfColumn(source)),
 	);
 	const described: DescribedInfluence[] = describeInfluences(influences);
-	const incomplete: GapSummary[] = summarizeGaps(path.gaps);
+	const incomplete: GapSummary[] = summarizeGaps(path.gaps, direction);
 	const names: NamedText[] = listNames({ edges, influences });
 	const next: number = offset + page.length;
 
@@ -161,21 +161,22 @@ function listNames(path: Pick<ColumnPath, 'edges' | 'influences'>): NamedText[] 
 }
 
 export function findPossibleUses(flow: ColumnFlow, columns: readonly ColumnRef[]): Map<string, string[]> {
-	const gaps: TableGap[] = columns.flatMap((column) => {
-		const { upstream, downstream }: ColumnTrace = traceColumn(flow, column, 0);
-
-		return [...upstream.gaps.filter(({ table }) => table !== column.table), ...downstream.gaps];
-	});
+	const traces: ColumnTrace[] = columns.map((column) => traceColumn(flow, column, 0));
+	const gaps: Record<TraceDirection, TableGap[]> = {
+		upstream: traces.flatMap(({ start, upstream }) => upstream.gaps.filter(({ table }) => table !== start.table)),
+		downstream: traces.flatMap(({ downstream }) => downstream.gaps),
+	};
 	const explained: ReadonlySet<string> = new Set(
-		gaps.filter(({ kind }) => kind !== 'unmatched-column').map(({ table }) => table),
+		[...gaps.upstream, ...gaps.downstream].filter(({ kind }) => kind !== 'unmatched-column').map(({ table }) => table),
 	);
-	const reasons: Map<string, string[]> = new Map();
+	const isNeeded = ({ table, kind }: TableGap): boolean => kind !== 'unmatched-column' || !explained.has(table);
+	const reasons: Map<string, Set<string>> = new Map();
 
-	summarizeGaps(gaps.filter(({ table, kind }) => kind !== 'unmatched-column' || !explained.has(table))).forEach(
-		({ table, reason }) => reasons.set(table, [...(reasons.get(table) ?? []), reason]),
-	);
+	(['downstream', 'upstream'] as const)
+		.flatMap((direction) => summarizeGaps(gaps[direction].filter(isNeeded), direction))
+		.forEach(({ table, reason }) => reasons.set(table, (reasons.get(table) ?? new Set<string>()).add(reason)));
 
-	return reasons;
+	return new Map([...reasons].map(([table, all]) => [table, [...all]]));
 }
 
 export function findColumnUses(lineage: ColumnLineage, columns: readonly ColumnRef[]): Map<string, ColumnUse> {

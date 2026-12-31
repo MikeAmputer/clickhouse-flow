@@ -29,7 +29,8 @@
  * name. A table in front of it is not in the quotes: e.`payload.user`.
  *
  * A name that is not found may still belong to a table: `_file` is a virtual column, and the columns of a table
- * function are not known. If two tables are possible, the name stays unresolved.
+ * function are not known. If two tables are possible, the name stays unresolved, and its gap names the
+ * functions that may have it.
  */
 import type { Expression, Identifier } from '@/app/schema/parser';
 import {
@@ -47,8 +48,8 @@ import {
 } from './context';
 import { evaluate } from './expressions';
 import { leaveLambdas } from './lambdas';
-import { createSource, mergeSources, strengthen } from './sources';
-import type { ColumnSource } from './types';
+import { createSource, listOutsideReads, mergeSources, strengthen } from './sources';
+import type { ColumnSource, OutsideRead } from './types';
 
 export type UsedColumn = {
 	name: string;
@@ -102,16 +103,17 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 		addTableMention(context, identifier, relation, countOwnQualifiers(relation, parts)),
 	);
 
-	for (const scope of owner ? [owner] : scopes) {
-		const found: ColumnSource | null = guessTable(scope, parts);
+	const guesses: ColumnSource[][] = (owner ? [owner] : scopes).map((scope) => listPossibleSources(scope, parts));
+	const found: ColumnSource[] | undefined = guesses.find(({ length }) => length === 1);
 
-		if (found) {
-			return [found];
-		}
+	if (found) {
+		return found;
 	}
 
 	if (!environment.outerArguments.has(parts[0])) {
-		addGap(context, 'unresolved-name', parts.join('.'));
+		const reads: OutsideRead[] = listOutsideReads(guesses.flat());
+
+		addGap(context, 'unresolved-name', parts.join('.'), reads.length > 0 ? { reads } : {});
 	}
 
 	return [];
@@ -317,7 +319,7 @@ function createSharedColumn(relation: Relation, name: string): FoundColumns | nu
 	return { sources: column.sources, columns: [{ name, column }], relation, qualifiers: 0 };
 }
 
-function guessTable({ relations }: Scope, parts: readonly string[]): ColumnSource | null {
+function listPossibleSources({ relations }: Scope, parts: readonly string[]): ColumnSource[] {
 	const tables: Relation[] = relations.map(({ relation }) => relation).filter(({ table }) => table !== null);
 	const owner: Relation | undefined = tables.find((relation) => countOwnQualifiers(relation, parts) > 0);
 	const column: string[] = parts.slice(owner ? countOwnQualifiers(owner, parts) : 0);
@@ -326,9 +328,9 @@ function guessTable({ relations }: Scope, parts: readonly string[]): ColumnSourc
 		({ hasUnknownColumns }) => hasUnknownColumns || isVirtual,
 	);
 
-	return possible.length === 1 || (possible.length > 1 && isVirtual)
-		? createSource(possible[0], column.join('.'))
-		: null;
+	return (isVirtual ? possible.slice(0, 1) : possible)
+		.map((relation) => createSource(relation, column.join('.')))
+		.filter((source) => source !== null);
 }
 
 function findExact(columns: readonly RelationColumn[], parts: readonly string[]): RelationColumn | undefined {

@@ -1,3 +1,4 @@
+import { listPossibleReads } from '@/app/schema/possibleReads';
 import type { SchemaModel, EdgeType, TableEntry } from '@/app/schema/SchemaModel';
 
 export type LineageEdgeType = EdgeType | 'refresh';
@@ -14,6 +15,12 @@ export type Direction = 'upstream' | 'downstream';
 export type ReachedTable = {
 	table: string;
 	depth: number;
+};
+
+export type PossibleReader = {
+	table: string;
+	through: string[];
+	mayRead: string[];
 };
 
 export type Walk = {
@@ -43,6 +50,40 @@ export function getEdges(model: SchemaModel): Edge[] {
 	});
 
 	return [...edges.values()];
+}
+
+export function findPossibleReaders(
+	{ model, edges }: { model: SchemaModel; edges: readonly Edge[] },
+	names: readonly string[],
+	known: ReadonlySet<string>,
+): PossibleReader[] {
+	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
+	const linked: ReadonlySet<string> = new Set(edges.map(({ from, to }) => JSON.stringify([from, to])));
+	const read: TableEntry[] = names.flatMap((name) => entries.get(name) ?? []);
+
+	return [...entries.values()]
+		.filter(({ fullName }) => !known.has(fullName))
+		.flatMap((entry): PossibleReader[] => {
+			const candidates: TableEntry[] = read.filter(
+				({ fullName }) => !linked.has(JSON.stringify([fullName, entry.fullName])),
+			);
+			const found = listPossibleReads(entry)
+				.map(({ through, isPossible }) => ({
+					through,
+					tables: candidates.filter(({ table }) => isPossible(table.database, table.name)),
+				}))
+				.filter(({ tables }) => tables.length > 0);
+
+			return found.length > 0
+				? [
+						{
+							table: entry.fullName,
+							through: [...new Set(found.map(({ through }) => through))],
+							mayRead: [...new Set(found.flatMap(({ tables }) => tables.map(({ fullName }) => fullName)))],
+						},
+					]
+				: [];
+		});
 }
 
 export function walk(edges: Edge[], start: string, direction: Direction, maxDepth = Infinity): Walk {

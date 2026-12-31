@@ -3,12 +3,13 @@
  *
  *   InfluenceSummary   one column and one table that it influences, with all kinds and conditions. It has `through` only if
  *                      the table never reads the column directly
- *   GapSummary         a table and why its lineage may be incomplete, each only once
+ *   GapSummary         a table and why its lineage may be incomplete, each only once. Downstream, a function that may read a
+ *                      loaded table counts only because it may read a column of the path, so the reason says this
  *   ExplainedTable     what the names in the expressions of one view stand for, each only once
  */
 import type { Explanation, InfluenceCondition, TableGap, TableInfluence } from './columnEdges';
 import type { ColumnRef, InfluenceKind } from './columnLineage';
-import type { ColumnPath } from './columnTrace';
+import type { ColumnPath, TraceDirection } from './columnTrace';
 
 export type InfluenceSummary = {
 	source: ColumnRef;
@@ -78,13 +79,17 @@ export function listExplanations(paths: readonly Pick<ColumnPath, 'edges' | 'inf
 	return [...byTable].map(([table, known]) => ({ table, explanations: [...known.values()] }));
 }
 
-export function summarizeGaps(gaps: readonly TableGap[]): GapSummary[] {
-	const summaries: GapSummary[] = gaps.map((gap) => ({ table: gap.table, reason: describeGap(gap) }));
+export function summarizeGaps(gaps: readonly TableGap[], direction: TraceDirection): GapSummary[] {
+	const summaries: GapSummary[] = gaps.map((gap) => ({ table: gap.table, reason: describeGap(gap, direction) }));
 
 	return [...new Map(summaries.map((summary) => [JSON.stringify(summary), summary])).values()];
 }
 
-function describeGap({ kind, name }: TableGap): string {
+function describeGap({ kind, name, from, mayRead }: TableGap, direction: TraceDirection): string {
+	if (mayRead && (kind === 'external-source' || kind === 'unknown-columns')) {
+		return direction === 'downstream' ? `may read it through ${name}` : `reads ${name}, which may read loaded tables`;
+	}
+
 	switch (kind) {
 		case 'missing-table':
 			return `reads ${name}, which is not loaded`;
@@ -99,7 +104,9 @@ function describeGap({ kind, name }: TableGap): string {
 		case 'other-server':
 			return `reads ${name ? `${name} on another server` : 'another server'}, which is outside of the loaded schema`;
 		case 'unresolved-name':
-			return `uses ${name}, which is not a known column`;
+			return from
+				? `uses ${name}, which may come from ${new Intl.ListFormat('en', { type: 'disjunction' }).format(from)}`
+				: `uses ${name}, which is not a known column`;
 		case 'unmatched-column':
 			return `has the column ${name}, which was not found in its query`;
 		case 'unsupported':

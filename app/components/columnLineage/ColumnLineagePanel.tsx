@@ -209,7 +209,7 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 	const steps: TraceStep[] = listSteps(trace, direction);
 	const influences: InfluenceSummary[] = listInfluences(trace, direction);
 	const { nameOf } = table;
-	const gaps: GapSummary[] = summarizeGaps(trace[direction].gaps);
+	const gaps: GapSummary[] = summarizeGaps(trace[direction].gaps, direction);
 
 	return (
 		<>

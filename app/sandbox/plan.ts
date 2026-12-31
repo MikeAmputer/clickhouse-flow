@@ -837,7 +837,7 @@ function checkIsolation(
 			? [
 					describeOutsideUse(
 						{
-							reason: `takes the name of a dictionary or a Join table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox`,
+							reason: `takes the name of a dictionary or a table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox`,
 							setting: 'allowComputedNames',
 						},
 						target.permissions,

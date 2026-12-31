@@ -10,8 +10,12 @@
  * Only a subquery or a name from WITH takes new names for its columns: (SELECT id FROM t) AS s(a). ClickHouse ignores such
  * a list after a table or a function.
  *
- * Only dictionary('shop.countries') is the same as the dictionary itself. As in SchemaModel, remote and cluster are not
- * linked to the table in their arguments, because it may be on another server.
+ * dictionary('shop.countries') is the same as the dictionary itself, and loop(shop.orders) the same as the table. loop also
+ * takes another function: loop(view(SELECT ...)). After viewIfPermitted(SELECT ... ELSE merge(...)), a column may come from
+ * both parts.
+ *
+ * As in SchemaModel, remote and cluster are not linked to the table in their arguments, because it may be on another
+ * server. The same goes for remote('host', view(SELECT ...)).
  */
 import {
 	textOf,
@@ -41,7 +45,7 @@ import { explainColumn } from './explanations';
 import { findInRelation, findShared, readParts, shortenName, type FoundColumns } from './identifiers';
 import { addCondition, addInfluences } from './influences';
 import { resolveQuery } from './queries';
-import { createSource, strengthen } from './sources';
+import { createSource, mergeSources, strengthen } from './sources';
 import type { CatalogColumn, Condition, NameDatabases, OutputColumn } from './types';
 import { listAsteriskColumns, readComputedKind } from './visibleColumns';
 
@@ -285,17 +289,25 @@ function createNamedRelation(
 }
 
 function createFunctionRelation(context: Context, call: FunctionCall, alias: string | null, scope: Scope): Relation {
-	const { columns, generatesRows }: TableFunctionReading = readTableFunction(call);
+	const { columns, generatesRows, returnedTable, returnedCall }: TableFunctionReading = readTableFunction(call);
 	const first: Expression | undefined = call.arguments?.[0];
 
 	if (first?.kind === 'subquery' && !columns) {
-		return createQueryRelation(resolveQuery(context, first.query, scope), alias, []);
+		const relation: Relation = createQueryRelation(resolveQuery(context, first.query, scope), alias, []);
+
+		return returnedCall
+			? addOtherSources(relation, createFunctionRelation(context, returnedCall, null, scope))
+			: relation;
 	}
 
-	const use: ArgumentUse | null = findArgumentUse(context, readCall(call).tableName);
+	if (returnedCall) {
+		return createFunctionRelation(context, returnedCall, alias, scope);
+	}
+
+	const use: ArgumentUse | null = findArgumentUse(context, returnedTable ?? readCall(call).tableName);
 	const { dictionary: database }: NameDatabases = context.databases;
 
-	if (use?.kind === 'dictionary-table' && database) {
+	if ((use?.kind === 'dictionary-table' || use?.kind === 'function-table') && database) {
 		return createTableRelation(context, resolveArgument(use.node, database), alias);
 	}
 
@@ -322,6 +334,19 @@ function createFunctionRelation(context: Context, call: FunctionCall, alias: str
 				hasUnknownColumns: false,
 			}
 		: relation;
+}
+
+function addOtherSources(relation: Relation, other: Relation): Relation {
+	return {
+		...relation,
+		columns: relation.columns.map((column) => ({
+			...column,
+			sources: mergeSources([
+				...column.sources,
+				...(findShared([{ relation: other, side: 'left', using: [] }], column.name)?.sources ?? []),
+			]),
+		})),
+	};
 }
 
 function createUnknownRelation(alias: string | null, call: FunctionCall | null): Relation {
