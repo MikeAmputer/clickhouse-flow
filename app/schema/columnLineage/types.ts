@@ -3,7 +3,8 @@
  *
  *   ColumnSource   a column whose value gets into an output column. `copy` takes it as it is, `derive` computes from
  *                  it, `aggregate` computes from many rows. A column of a table function has its `call`, because a query
- *                  may read merge() twice, with other tables each time
+ *                  may read merge() twice, with other tables each time. `onlyChooses` means that the value itself never
+ *                  gets there, it only decides which one does: `paid` in if(paid, price, 0)
  *   OutsideRead    a table function and the columns of it that get into the result, or null if they are not known. A function
  *                  with a query for another server is returned also without columns, because that query reads some
  *   Influence      a column that chooses, joins, multiplies, groups or sorts rows. It counts for the whole result
@@ -60,6 +61,7 @@ export type ReadColumn = ColumnRef & {
 
 export type ColumnSource = ReadColumn & {
 	transform: Transform;
+	onlyChooses?: boolean;
 };
 
 export type OutsideRead = {

@@ -82,8 +82,14 @@ const branchTop = 12;
 const branchWidth = 9;
 
 const pathTexts: Record<TraceDirection, SectionText> = {
-	upstream: { title: 'Made from', hint: 'Columns whose values end up in the picked column' },
-	downstream: { title: 'Used in', hint: 'Columns that get their value from the picked column' },
+	upstream: {
+		title: 'Made from',
+		hint: 'Columns whose values end up in the picked column, or choose the value that it gets',
+	},
+	downstream: {
+		title: 'Used in',
+		hint: 'Columns that get their value from the picked column, or whose value it chooses',
+	},
 };
 
 const influenceTexts: Record<TraceDirection, SectionText> = {
@@ -218,7 +224,7 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 					{steps.length === 0 && <div style={{ ...plainRowStyle, color: '#777' }}>{emptyTexts[direction]}</div>}
 					{steps.map((step, index) => {
 						const { column, depth, origin, isRepeated, hasNext, openLevels }: TraceStep = step;
-						const note: string | null = describeStep(step, direction, nameOf);
+						const notes: string[] = describeStep(step, direction, nameOf);
 
 						return (
 							<ColumnButton key={index} column={column} depth={depth} openLevels={openLevels} isStep {...table}>
@@ -226,7 +232,7 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 								{isRepeated && keyOfColumn(column) === keyOfColumn(trace.start) && (
 									<span style={{ marginLeft: 6, color: '#777' }}>(self)</span>
 								)}
-								{note && (
+								{notes.length > 0 && (
 									<div style={noteStyle}>
 										{hasNext && (
 											<span
@@ -234,7 +240,9 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 												style={{ ...levelLineStyle, top: 0, bottom: -4, left: levelLineOffset }}
 											/>
 										)}
-										{note}
+										{notes.map((note) => (
+											<div key={note}>{note}</div>
+										))}
 									</div>
 								)}
 								{!isRepeated && <Expression origin={origin} hasNext={hasNext} />}

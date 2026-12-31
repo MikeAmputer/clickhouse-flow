@@ -18,7 +18,6 @@ const ignoredFunctions = new Set([
 const sameFunctions = {
 	between: ['and', 'greaterorequals', 'lessorequals'],
 	notbetween: ['or', 'less', 'greater'],
-	casewithexpression: ['case'],
 	multiif: ['case'],
 	ltrim: ['trim'],
 	rtrim: ['trim'],

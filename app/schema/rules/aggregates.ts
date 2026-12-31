@@ -2,6 +2,18 @@
  * Aggregate functions of ClickHouse 26.12, from system.functions. A name may end with combinators, which follow
  * src/AggregateFunctions/Combinators: sumIf, uniqState, quantilesMergeState. If a new function is missing here, its
  * columns are still found, only their transform is `derive`.
+ *
+ * `isAggregateChooser` says by position which arguments only choose the rows or the value, and never get into the result.
+ * The last combinator takes the last argument:
+ *
+ *   sumIf(amount, paid)               paid
+ *   argMax(price, day)                day
+ *   argMaxIf(price, day, paid)        day and paid
+ *   sumMergeIf(state, paid)           paid
+ *   sumIfMerge(state)                 none: the condition is already in the state
+ *   topKWeighted(3)(item, count)      count, but not with 'counts' in the parameters, which returns the sum of it
+ *
+ * Weights that are a part of a calculation, as in avgWeighted or quantileInterpolatedWeighted, are not choosers.
  */
 const names: ReadonlySet<string> = new Set(
 	`
@@ -54,6 +66,36 @@ const names: ReadonlySet<string> = new Set(
 );
 const combinatorRegex =
 	/(?:If|Array|Map|Tuple|SimpleState|State|Merge|MergeState|ForEach|Distinct|OrDefault|OrNull|Resample|ArgMin|ArgMax|Null)$/;
+
+const mergeRegex = /^Merge/;
+const choosingCombinators: ReadonlySet<string> = new Set(['If', 'ArgMin', 'ArgMax', 'Resample']);
+const secondChoosesRegex =
+	/^(?:argmin|argmax|min_by|max_by|grouparrayinsertat|topkweighted|(?:quantiles?|median)(?:deterministic|(?:exact|bfloat16|timing)weighted))$/;
+
+export function isAggregateChooser(name: string, position: number, count: number, parameterCount: number): boolean {
+	if (!isAggregateFunction(name)) {
+		return false;
+	}
+
+	const known: string = name.toLowerCase();
+	const combinator: string | undefined = names.has(known) ? undefined : combinatorRegex.exec(name)?.[0];
+
+	if (!combinator) {
+		return known === 'sequencenextnode'
+			? position !== 1
+			: position === 1 && secondChoosesRegex.test(known) && !(known === 'topkweighted' && parameterCount > 2);
+	}
+
+	if (mergeRegex.test(combinator)) {
+		return false;
+	}
+
+	const inner: string = name.slice(0, -combinator.length);
+
+	return choosingCombinators.has(combinator)
+		? position === count - 1 || isAggregateChooser(inner, position, count - 1, parameterCount)
+		: isAggregateChooser(inner, position, count, parameterCount);
+}
 
 export function isAggregateFunction(name: string): boolean {
 	return (

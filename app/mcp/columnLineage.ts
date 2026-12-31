@@ -44,6 +44,7 @@ export type DescribedColumnEdge = {
 	transform: Transform;
 	via: ColumnEdgeVia;
 	through?: string;
+	onlyChooses?: true;
 	expressions?: string[];
 };
 
@@ -129,12 +130,15 @@ export function describeColumnPath(
 	};
 }
 
-function describeEdge({ source, target, transform, via, expressions, through }: ColumnEdge): DescribedColumnEdge {
+function describeEdge(edge: ColumnEdge): DescribedColumnEdge {
+	const { source, target, transform, via, expressions, through, onlyChooses }: ColumnEdge = edge;
+
 	return {
 		from: composeName(source),
 		to: composeName(target),
 		transform,
 		via,
+		...(onlyChooses && { onlyChooses }),
 		...(through && { through }),
 		...(transform !== 'copy' && expressions.length > 0 && { expressions: expressions.map(({ text }) => text) }),
 	};

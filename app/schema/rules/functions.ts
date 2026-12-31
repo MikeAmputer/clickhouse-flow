@@ -10,6 +10,9 @@
  *   multipliesRows    arrayJoin(tags) returns a row for every tag
  *   isStreamTime      without arguments, it reads the column of the WATERMARK of a STREAM. We do not follow it
  *   hasManyColumns    untuple(t) is several output columns. We do not know their names
+ *   isChooser         says by position which arguments only choose the value of the call, and never get into it: `paid` in
+ *                     if(paid, price, 0), the key of dictGet, and the lambda in arrayFilter(x -> x > limit, prices). An
+ *                     argument that is a part of a calculation is not one of them. For aggregate functions, see aggregates.ts
  *   takesLambda       the first argument is a lambda, or only the name of a function: arrayMap(lower, names)
  *   columns           the columns that a table function returns, see functionColumns.ts
  *   rowsFrom          a table function that returns the rows and columns of this argument: a table or another function, as in
@@ -19,11 +22,13 @@
  *   reach             what the function uses outside of tables: files of the server, a service on the internet, a counter
  *                     in Keeper. The sandbox does not run such a function by default
  *
- * `dictGet*` stands for every name that starts with dictGet. The first rule that matches is used, so the rule for
- * dictGetHierarchy stands before it. Names are compared as ClickHouse does: with the case, unless `ignoresCase` is true.
+ * `dictGet*` stands for every name that starts with dictGet, and `dictGet*OrDefault` for those that also end so. The
+ * first rule that matches is used, so the rule for dictGetHierarchy stands before it. Names are compared as ClickHouse
+ * does: with the case, unless `ignoresCase` is true.
  *
  * `readCall` applies the rule to a call, and all features use its result. `values` are the arguments that are only values.
- * An argument that is the name of a table without quotes is not one of them, because it is never a column.
+ * An argument that is the name of a table without quotes is not one of them, because it is never a column. `choosers` are
+ * those of them that only choose the value.
  *
  * `readTableFunction` does the same for a function after FROM. `listTableFunctions` returns it with the functions whose rows
  * it returns.
@@ -35,6 +40,7 @@
  * To support a new function, add it here. The tests of tables in arguments take their cases from this list.
  */
 import type { Expression, FunctionCall, Identifier, Name, Query, TableName } from '@/app/schema/parser';
+import { isAggregateChooser } from './aggregates';
 import { isNamedArgument, readStrings } from './expressions';
 import { readFunctionColumns, type FunctionColumn, type FunctionColumnsRule } from './functionColumns';
 import { findNameArgument, type TableArgumentRule } from './tableArguments';
@@ -54,6 +60,7 @@ export type FunctionRule = {
 	multipliesRows?: boolean;
 	isStreamTime?: boolean;
 	hasManyColumns?: boolean;
+	isChooser?: (position: number, count: number) => boolean;
 	takesLambda?: boolean;
 	columns?: FunctionColumnsRule;
 	rowsFrom?: number;
@@ -64,6 +71,7 @@ export type FunctionRule = {
 
 export type CallReading = {
 	values: Expression[];
+	choosers: Expression[];
 	tableName: Expression | null;
 	tableColumns: string[] | null;
 	set: Identifier | null;
@@ -85,21 +93,24 @@ const dictionaryName: TableArgumentRule = { kind: 'dictionary', position: 0, for
 
 export const functionRules: readonly FunctionRule[] = [
 	{
-		names: [
-			'dictHas',
-			'dictIsIn',
-			'dictGetHierarchy',
-			'dictGetRoot',
-			'dictGetChildren',
-			'dictGetDescendants',
-			'naiveBayesClassifier*',
-			'predictXGBoost',
-		],
+		names: ['dictHas', 'dictIsIn', 'dictGetHierarchy', 'dictGetRoot', 'naiveBayesClassifier*', 'predictXGBoost'],
 		table: dictionaryName,
 	},
-	{ names: ['dictGet*'], table: dictionaryName, columnsAt: 1 },
+	{ names: ['dictGetChildren', 'dictGetDescendants'], table: dictionaryName, isChooser: () => true },
+	{
+		names: ['dictGet*OrDefault'],
+		table: dictionaryName,
+		columnsAt: 1,
+		isChooser: (position, count) => position < count - 1,
+	},
+	{ names: ['dictGet*'], table: dictionaryName, columnsAt: 1, isChooser: () => true },
 	{ names: ['assignCentroid'], table: { ...dictionaryName, position: 1, mayBeArray: true } },
-	{ names: ['joinGet*'], table: { kind: 'join-table', position: 0, form: 'full-name' }, columnsAt: 1 },
+	{
+		names: ['joinGet*'],
+		table: { kind: 'join-table', position: 0, form: 'full-name' },
+		columnsAt: 1,
+		isChooser: () => true,
+	},
 	{ names: ['dictionary'], table: { kind: 'dictionary-table', position: 0, form: 'full-name' } },
 	{
 		names: ['merge'],
@@ -168,42 +179,92 @@ export const functionRules: readonly FunctionRule[] = [
 	{ names: ['unnest'], ignoresCase: true, multipliesRows: true },
 	{ names: ['timeAttribute', 'rowTime', 'windowStart', 'windowEnd'], isStreamTime: true },
 	{ names: ['untuple'], hasManyColumns: true },
+	{ names: ['if'], ignoresCase: true, isChooser: (position) => position === 0 },
+	{ names: ['nullif'], ignoresCase: true, isChooser: (position) => position === 1 },
+	{
+		names: ['case', 'multiIf', 'caseWithoutExpression', 'caseWithoutExpr'],
+		isChooser: (position, count) => position % 2 === 0 && position < count - 1,
+	},
+	{
+		names: ['caseWithExpression', 'caseWithExpr'],
+		isChooser: (position, count) => position === 0 || (position % 2 === 1 && position < count - 1),
+	},
+	{ names: ['transform'], isChooser: (position, count) => position === 1 || (position === 0 && count > 3) },
+	{
+		names: [
+			'arrayElement',
+			'arrayElementOrNull',
+			'arrayExcept',
+			'arrayPartialShuffle',
+			'arrayRandomSample',
+			'arrayRemove',
+			'arrayRemoveAt',
+			'arrayRotate*',
+			'arraySlice',
+			'array_remove',
+			'mapExtractKeyLike',
+			'mapExtractValueLike',
+			'mapRemove',
+			'slice',
+		],
+		isChooser: (position) => position > 0,
+	},
+	{ names: ['arrayResize', 'arrayShift*', 'lagInFrame', 'leadInFrame'], isChooser: (position) => position === 1 },
+	{ names: ['lag', 'lead', 'nth_value'], ignoresCase: true, isChooser: (position) => position === 1 },
+	{
+		names: [
+			'arrayFill',
+			'arrayFilter',
+			'arrayFirst',
+			'arrayFirstOrNull',
+			'arrayLast',
+			'arrayLastOrNull',
+			'arrayReverseFill',
+			'arrayReverseSort',
+			'arrayReverseSplit',
+			'arraySort',
+			'arraySplit',
+			'mapFilter',
+			'mapReverseSort',
+			'mapSort',
+		],
+		takesLambda: true,
+		isChooser: (position, count) => position !== Math.min(count - 1, 1),
+	},
+	{
+		names: [
+			'arrayBottomK',
+			'arrayPartialReverseSort',
+			'arrayPartialSort',
+			'arrayTopK',
+			'mapPartialReverseSort',
+			'mapPartialSort',
+		],
+		takesLambda: true,
+		isChooser: (position, count) => position !== Math.min(count - 1, 2),
+	},
 	{
 		names: [
 			'arrayAll',
 			'arrayAvg',
-			'arrayBottomK',
 			'arrayCompact',
 			'arrayCount',
 			'arrayCumSum',
 			'arrayCumSumNonNegative',
 			'arrayDifference',
 			'arrayExists',
-			'arrayFill',
-			'arrayFilter',
-			'arrayFirst*',
+			'arrayFirstIndex',
 			'arrayFold',
-			'arrayLast*',
+			'arrayLastIndex',
 			'arrayMap',
 			'arrayMax*',
 			'arrayMin*',
 			'arrayPack*',
-			'arrayPartial*',
 			'arrayProduct',
-			'arrayReverseFill',
-			'arrayReverseSort',
-			'arrayReverseSplit',
-			'arraySort',
-			'arraySplit',
 			'arraySum',
-			'arrayTopK',
 			'mapAll',
 			'mapApply',
 			'mapExists',
-			'mapFilter',
-			'mapPartial*',
-			'mapReverseSort',
-			'mapSort',
 		],
 		takesLambda: true,
 	},
@@ -274,6 +335,10 @@ export function readCall(call: FunctionCall): CallReading {
 	const tableName: Expression | null = findNameArgument(call, rule?.table ?? null);
 	const set: Identifier | null = findSet(args, rule);
 	const counted: Expression | undefined = rule?.countsRows ? args[0] : undefined;
+	const isChooser = (position: number): boolean =>
+		rule?.isChooser
+			? rule.isChooser(position, args.length)
+			: isAggregateChooser(call.name, position, args.length, call.parameters?.length ?? 0);
 	const isValue = (argument: Expression): boolean =>
 		!(rule?.ignoresAsterisk && !call.isDistinct && argument.kind === 'columns') &&
 		!(argument === tableName && argument.kind === 'identifier') &&
@@ -281,6 +346,7 @@ export function readCall(call: FunctionCall): CallReading {
 
 	return {
 		values: args.filter(isValue),
+		choosers: args.filter((argument, position) => isValue(argument) && isChooser(position)),
 		tableName,
 		tableColumns: rule?.columnsAt === undefined ? null : readStrings(args[rule.columnsAt]),
 		set,
@@ -349,8 +415,10 @@ function splitName(name: Name): Name[] {
 }
 
 function matches({ ignoresCase }: FunctionRule, pattern: string, name: string): boolean {
-	if (pattern.endsWith('*')) {
-		return name.startsWith(pattern.slice(0, -1));
+	const [start, end]: string[] = pattern.split('*');
+
+	if (end !== undefined) {
+		return name.startsWith(start) && name.endsWith(end);
 	}
 
 	return name === pattern || (ignoresCase === true && name.toLowerCase() === pattern);

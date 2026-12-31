@@ -707,7 +707,8 @@ function parseCase(cursor: Cursor, start: number, nameRange: SourceRange): Expre
 
 	const parsePart = (): Expression =>
 		parseExpression(cursor, 'any', 0, () => cursor.isAnyKeyword(['WHEN', 'THEN', 'ELSE', 'END']));
-	const args: Expression[] = cursor.isKeyword('WHEN') ? [] : [parsePart()];
+	const name: string = cursor.isKeyword('WHEN') ? 'case' : 'caseWithExpression';
+	const args: Expression[] = name === 'case' ? [] : [parsePart()];
 
 	while (cursor.takeKeyword('WHEN')) {
 		args.push(parsePart());
@@ -725,7 +726,7 @@ function parseCase(cursor: Cursor, start: number, nameRange: SourceRange): Expre
 
 	cursor.expectKeyword('END');
 
-	return createCall('case', nameRange, args, cursor.rangeFrom(start), true);
+	return createCall(name, nameRange, args, cursor.rangeFrom(start), true);
 }
 
 function parseMatcher(cursor: Cursor, source: Expression | null, start: number): Expression {

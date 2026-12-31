@@ -1804,6 +1804,34 @@ describe('get_lineage with a column', () => {
 		});
 	});
 
+	test('a column that only chooses the value is marked in both directions', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('orders', 'MergeTree', 'CREATE TABLE flow.orders (amount String) ENGINE = MergeTree'),
+				makeTable(
+					'paid',
+					'View',
+					"CREATE VIEW flow.paid AS SELECT if(status = 'paid', amount, 0) AS sum FROM flow.orders",
+				),
+			]);
+		jest
+			.mocked(getColumns)
+			.mockResolvedValue([...makeColumns('orders', 'amount status'), ...makeColumns('paid', 'sum')]);
+
+		const edge = { to: 'flow.paid.sum', transform: 'derive', via: 'query' };
+		const chooser = { ...edge, from: 'flow.orders.status', onlyChooses: true };
+		const { upstream } = (await trace({ table: 'paid', column: 'sum' })) as { upstream: { edges: object[] } };
+
+		expect(upstream.edges).toHaveLength(2);
+		expect(upstream.edges).toContainEqual(expect.objectContaining(chooser));
+		expect(upstream.edges.find((item) => !('onlyChooses' in item))).toMatchObject({
+			...edge,
+			from: 'flow.orders.amount',
+		});
+		expect(await trace({ table: 'orders', column: 'status' })).toMatchObject({ downstream: { edges: [chooser] } });
+	});
+
 	test('a table that is not loaded is listed once, as an unresolved reference', async () => {
 		const { upstream } = (await trace({ table: 'mixed', column: 'title' })) as { upstream: object };
 

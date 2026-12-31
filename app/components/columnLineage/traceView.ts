@@ -4,11 +4,13 @@
  *   ColumnOrigin   how a column gets its value. It decides the mark: ƒ for `derive`, Σ for `aggregate`. DEFAULT counts
  *                  only if nothing else fills the column. A UNION has several expressions
  *   CanvasTrace    the columns to color, by table, and the lines between them. A table without colored columns is only
- *                  influenced by the path. A line to `column: null` ends at the header of the table
+ *                  influenced by the path. A line to `column: null` ends at the header of the table. A line with
+ *                  `onlyChooses` is dashed: its column decides which value the other one gets, as in if(paid, price, 0)
  *   TraceStep      a row in the tree of the panel. A column that is used twice is opened only once: `isRepeated` marks
  *                  the other places. `openLevels` are the levels with more columns below this row. `through` is the
  *                  object that the definition names, if ClickHouse reads the table behind it. `pair` is the other table,
- *                  if this one is a Distributed table and that one is its local table, or the other way round
+ *                  if this one is a Distributed table and that one is its local table, or the other way round.
+ *                  Columns that only choose the value come last
  *   ExpressionPart a piece of an expression. A name that needs an explanation is a piece of its own
  *
  * A Distributed table and its local table are shown as one step, a link without an arrow. `linkDistributed` replaces an
@@ -70,6 +72,7 @@ export type TraceLine = {
 	kind: TraceDirection | 'influence';
 	isDefault: boolean;
 	isLink: boolean;
+	onlyChooses: boolean;
 };
 
 export type CanvasTrace = {
@@ -88,6 +91,7 @@ export type TraceStep = {
 	origin: ColumnOrigin | null;
 	through: string | null;
 	pair: DistributedPair | null;
+	onlyChooses: boolean;
 	isRepeated: boolean;
 	hasNext: boolean;
 	openLevels: readonly number[];
@@ -102,6 +106,11 @@ const strengths: Record<Transform, number> = { copy: 0, derive: 1, aggregate: 2 
 const throughTexts: Record<TraceDirection, string> = {
 	upstream: 'Read through',
 	downstream: 'Reads it through',
+};
+
+const chooserTexts: Record<TraceDirection, string> = {
+	upstream: 'Chooses the value',
+	downstream: 'It chooses the value',
 };
 
 const influenceVerbs: Record<InfluenceKind, string> = {
@@ -263,13 +272,14 @@ export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean)
 		}
 	};
 
-	const addLine = ({ source, target, kind, isDefault, isLink }: Omit<TraceLine, 'id'>): void => {
+	const addLine = (line: Omit<TraceLine, 'id'>): void => {
+		const { source, target, isDefault, isLink, onlyChooses }: typeof line = line;
 		const ends: LineEnd[] = isLink && target.table < source.table ? [target, source] : [source, target];
 		const id = `column:${JSON.stringify(ends.flatMap(({ table, column }) => [table, column]))}`;
 		const known: TraceLine | undefined = lines.get(id);
 
-		if (!known || (known.isDefault && !isDefault)) {
-			lines.set(id, { id, source, target, kind, isDefault, isLink });
+		if (!known || (known.isDefault && !isDefault) || (known.onlyChooses && !onlyChooses && !isDefault)) {
+			lines.set(id, { id, ...line });
 		}
 	};
 
@@ -277,10 +287,17 @@ export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean)
 
 	paths.forEach(([direction, { edges }]) => {
 		edges.forEach((edge) => {
-			const { source, target, via }: ColumnEdge = edge;
+			const { source, target, via, onlyChooses = false }: ColumnEdge = edge;
 
 			markColumn(edge[farEnds[direction]], direction, edges);
-			addLine({ source, target, kind: direction, isDefault: via === 'default', isLink: via === 'distributed' });
+			addLine({
+				source,
+				target,
+				kind: direction,
+				isDefault: via === 'default',
+				isLink: via === 'distributed',
+				onlyChooses,
+			});
 		});
 	});
 
@@ -296,6 +313,7 @@ export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean)
 					kind: 'influence',
 					isDefault: false,
 					isLink: false,
+					onlyChooses: false,
 				});
 			});
 	}
@@ -314,27 +332,31 @@ export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceS
 	const opened: Set<string> = new Set();
 	const steps: TraceStep[] = [];
 
-	const listNext = (column: ColumnRef): ColumnRef[] => {
+	const listNext = (column: ColumnRef): ColumnEdge[] => {
 		const key: string = keyOfColumn(column);
+		const next: Map<string, ColumnEdge> = new Map();
 
-		return [
-			...new Map(
-				edges.filter((edge) => keyOfColumn(edge[near]) === key).map((edge) => [keyOfColumn(edge[far]), edge[far]]),
-			).values(),
-		];
+		edges
+			.filter((edge) => keyOfColumn(edge[near]) === key)
+			.toSorted((left, right) => Number(left.onlyChooses ?? false) - Number(right.onlyChooses ?? false))
+			.forEach((edge) => {
+				const farKey: string = keyOfColumn(edge[far]);
+
+				next.set(farKey, next.get(farKey) ?? edge);
+			});
+
+		return [...next.values()];
 	};
 
 	const open = (column: ColumnRef, depth: number, outerLevels: readonly number[]): void => {
 		opened.add(keyOfColumn(column));
 
-		listNext(column).forEach((next, index, columns) => {
+		listNext(column).forEach((edge, index, columns) => {
+			const next: ColumnRef = edge[far];
 			const isOpened: boolean = opened.has(keyOfColumn(next));
 			const hasColumns: boolean = listNext(next).length > 0;
 			const isLast: boolean = index === columns.length - 1;
-			const { through, localTable }: Partial<ColumnEdge> =
-				edges.find(
-					(edge) => keyOfColumn(edge[near]) === keyOfColumn(column) && keyOfColumn(edge[far]) === keyOfColumn(next),
-				) ?? {};
+			const { through, localTable, onlyChooses = false }: ColumnEdge = edge;
 			const openLevels: readonly number[] = depth === 0 || isLast ? outerLevels : [...outerLevels, depth - 1];
 
 			steps.push({
@@ -343,6 +365,7 @@ export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceS
 				origin: findOrigin(edges, next),
 				through: through ?? null,
 				pair: localTable ? { table: column.table, isLocal: localTable === column.table } : null,
+				onlyChooses,
 				isRepeated: isOpened && hasColumns,
 				hasNext: !isOpened && hasColumns,
 				openLevels,
@@ -368,19 +391,22 @@ export function countColumns(steps: readonly TraceStep[], start: ColumnRef): num
 }
 
 export function describeStep(
-	{ through, pair }: Pick<TraceStep, 'through' | 'pair'>,
+	{ through, pair, onlyChooses }: Pick<TraceStep, 'through' | 'pair' | 'onlyChooses'>,
 	direction: TraceDirection,
 	nameOf: (table: string) => string,
-): string | null {
+): string[] {
 	if (pair) {
-		return `${pair.isLocal ? 'Distributed over' : 'Local table of'} ${nameOf(pair.table)}`;
+		return [`${pair.isLocal ? 'Distributed over' : 'Local table of'} ${nameOf(pair.table)}`];
 	}
 
-	return through ? `${throughTexts[direction]} ${nameOf(through)}` : null;
+	return [
+		...(onlyChooses ? [chooserTexts[direction]] : []),
+		...(through ? [`${throughTexts[direction]} ${nameOf(through)}`] : []),
+	];
 }
 
 export function describeInfluence(kinds: readonly InfluenceKind[]): string {
 	const verbs: string[] = kinds.map((kind) => influenceVerbs[kind]);
 
-	return verbs.length > 1 ? `${verbs.slice(0, -1).join(', ')} and ${verbs.at(-1)}` : verbs.join('');
+	return `${[verbs.slice(0, -1).join(', '), ...verbs.slice(-1)].filter(Boolean).join(' and ')} rows in`;
 }

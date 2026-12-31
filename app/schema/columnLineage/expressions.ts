@@ -13,6 +13,9 @@
  *
  * timeAttribute() and windowStart() of a STREAM come from the column of its WATERMARK. We do not follow them: a gap.
  *
+ * Some arguments only choose the value, such as `paid` in if(paid, price, 0), the key of dictGet, a FILTER or the ORDER BY of
+ * a window. They are sources with `onlyChooses`, unless the same column also gives the value: if(price > 0, price, 0).
+ *
  * arrayJoin(tags) repeats the row for every tag, so `tags` is also an influence. unnest is another name for it.
  *
  * A result is kept in the SELECT or the lambda where the expression is resolved. Without that, the work doubles with
@@ -55,7 +58,7 @@ import { addInfluences } from './influences';
 import { expandMatcher } from './items';
 import { enterLambda, findNamedLambda } from './lambdas';
 import { resolveQuery } from './queries';
-import { mergeSources, strengthen } from './sources';
+import { mergeSources, strengthen, toChoosing } from './sources';
 import type { CatalogColumn, ColumnSource, OutputColumn } from './types';
 import { listAsteriskColumns } from './visibleColumns';
 
@@ -192,15 +195,20 @@ function evaluateCall(context: Context, call: FunctionCall, environment: Environ
 			context,
 			[
 				...(call.parameters ?? []),
-				...reading.values,
+				...reading.values.filter((value) => !reading.choosers.includes(value)),
 				...(reading.set && !setSources ? [reading.set] : []),
-				...(call.filter ? [call.filter] : []),
-				...listWindowExpressions(call.window, scope),
 			],
 			environment,
 		),
 		...findLookupSources(context, call, reading),
 		...(setSources ?? []),
+		...toChoosing(
+			evaluateAll(
+				context,
+				[...reading.choosers, ...(call.filter ? [call.filter] : []), ...listWindowExpressions(call.window, scope)],
+				environment,
+			),
+		),
 	];
 
 	if (reading.multipliesRows) {

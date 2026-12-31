@@ -109,7 +109,7 @@ The parser does not know what a function means: `dictGet(d, 'title', id)` is onl
 
 | File | Rules for |
 |---|---|
-| `functions.ts` | Functions: which argument is a table, which names columns, what multiplies rows, what reaches files or services outside. `readCall` applies them to a call |
+| `functions.ts` | Functions: which argument is a table, which names columns, what multiplies rows, which arguments only choose the value, what reaches files or services outside. `readCall` applies them to a call |
 | `engines.ts` | Engines: which argument is a table, a cluster, a path, a host or a password. Also how to remove replication |
 | `functionColumns.ts` | The columns that a table function returns: always the same ones, or those written in the call |
 | `expressions.ts` | Lambdas, `AND`, tuples and arguments with names, which the parser also returns as calls. Also positions, as in `ORDER BY 1` |

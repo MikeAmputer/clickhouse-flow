@@ -70,7 +70,11 @@ function resolveRecursive(
 }
 
 function countOrigins(columns: readonly OutputColumn[]): number {
-	return columns.reduce((count, { sources, expressions }) => count + sources.length + expressions.length, 0);
+	return columns.reduce(
+		(count, { sources, expressions }) =>
+			count + sources.length + sources.filter(({ onlyChooses }) => !onlyChooses).length + expressions.length,
+		0,
+	);
 }
 
 function renameColumns(columns: readonly OutputColumn[], { columnNames }: CommonTable): OutputColumn[] {

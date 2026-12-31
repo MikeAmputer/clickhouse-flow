@@ -490,9 +490,7 @@ describe('listSteps', () => {
 			['other.id', 'downstream', 'all: Distributed over db.local'],
 		])('says how the two tables belong together: %s %s', (start, direction, expected) => {
 			const notes: string[] = listSteps(traceColumn(flow, toRef(start)), direction).flatMap((step) => {
-				const note: string | null = describeStep(step, direction, (table) => `db.${table}`);
-
-				return note === null ? [] : [`${step.column.table}: ${note}`];
+				return describeStep(step, direction, (table) => `db.${table}`).map((note) => `${step.column.table}: ${note}`);
 			});
 
 			expect(notes).toEqual([expected]);
@@ -575,14 +573,67 @@ describe('listSteps', () => {
 		const describeThrough = (start: string, direction: 'upstream' | 'downstream'): unknown[] =>
 			listSteps(traceColumn(composeFlow(edges), toRef(start)), direction).map((step) => [
 				step.column.table,
-				describeStep(step, direction, (table) => table),
+				...describeStep(step, direction, (table) => table),
 			]);
 
-		expect(describeThrough('report.id', 'upstream')).toEqual([
-			['mv', null],
-			['orders', 'Read through mv'],
-		]);
+		expect(describeThrough('report.id', 'upstream')).toEqual([['mv'], ['orders', 'Read through mv']]);
 		expect(describeThrough('orders.id', 'downstream')).toEqual([['report', 'Reads it through mv']]);
+	});
+
+	describe('a column that only chooses the value', () => {
+		const edges = [
+			link('orders.paid', 'totals.total', { onlyChooses: true }),
+			link('orders.price', 'totals.total'),
+			link('raw.flag', 'orders.paid'),
+			link('totals.total', 'report.total'),
+		];
+		const notesOf = (all: ColumnEdge[], start: string, direction: 'upstream' | 'downstream'): string[] =>
+			listSteps(traceColumn(composeFlow(all), toRef(start)), direction).map((step) =>
+				[toText(step.column), ...describeStep(step, direction, (table) => table)].join(', '),
+			);
+		const describeLines = (all: ColumnEdge[]): string[] =>
+			composeCanvasTrace(traceColumn(composeFlow(all), toRef('totals.total')), false).lines.map(
+				({ source, onlyChooses }) => `${toText(source)} ${onlyChooses ? 'chooses' : 'gives'}`,
+			);
+
+		test('comes after the others, says so, and is followed further', () => {
+			expect(notesOf(edges, 'totals.total', 'upstream')).toEqual([
+				'orders.price',
+				'orders.paid, Chooses the value',
+				'raw.flag',
+			]);
+			expect(notesOf(edges, 'raw.flag', 'downstream')).toEqual([
+				'orders.paid',
+				'totals.total, It chooses the value',
+				'report.total',
+			]);
+		});
+
+		test('has a line of its own kind', () => {
+			expect(describeLines(edges).sort()).toEqual([
+				'orders.paid chooses',
+				'orders.price gives',
+				'raw.flag gives',
+				'totals.total gives',
+			]);
+		});
+
+		test.each([[false], [true]])('is a normal source if it also gives the value', (isReversed) => {
+			const both = [
+				link('orders.paid', 'totals.total', { onlyChooses: true }),
+				link('orders.paid', 'totals.total', { via: 'computed' }),
+			];
+			const all: ColumnEdge[] = isReversed ? both.toReversed() : both;
+
+			expect(describeLines(all)).toEqual(['orders.paid gives']);
+			expect(notesOf(all, 'totals.total', 'upstream')).toEqual(['orders.paid']);
+		});
+
+		test('names the object that it is read through too', () => {
+			const read = link('orders.paid', 'report.total', { onlyChooses: true, through: 'mv' });
+
+			expect(notesOf([read], 'report.total', 'upstream')).toEqual(['orders.paid, Chooses the value, Read through mv']);
+		});
 	});
 
 	test('a cycle ends at the start', () => {
@@ -659,8 +710,8 @@ describe('influences in the panel', () => {
 	});
 
 	test('kinds are joined into a phrase', () => {
-		expect(describeInfluence(['join'])).toBe('joins');
-		expect(describeInfluence(['filter', 'group', 'sort'])).toBe('filters, groups and sorts');
+		expect(describeInfluence(['join'])).toBe('joins rows in');
+		expect(describeInfluence(['filter', 'group', 'sort'])).toBe('filters, groups and sorts rows in');
 	});
 });
 

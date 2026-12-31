@@ -126,7 +126,7 @@ describe('expressions', () => {
 		['a::Nullable(String)', 'cast(a, Nullable(String))'],
 		['CAST(a AS Array(UInt8))', 'cast(a, Array(UInt8))'],
 		["CAST(a, 'UInt8')", "CAST(a, 'UInt8')"],
-		['CASE a WHEN 1 THEN 2 ELSE 3 END', 'case(a, 1, 2, 3)'],
+		['CASE a WHEN 1 THEN 2 ELSE 3 END', 'caseWithExpression(a, 1, 2, 3)'],
 		['INTERVAL 1 DAY', 'interval(1)'],
 		['extract(DAY FROM d.src)', 'extract(DAY, d.src)'],
 		["trim(BOTH ' ' FROM a)", "trim(' ', a)"],

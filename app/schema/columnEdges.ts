@@ -1,7 +1,7 @@
 /**
  * Column lineage of the whole schema, in the direction of the data.
  *
- *   edges        a value of the source column gets into the target column
+ *   edges        a value of the source column gets into the target column, or only chooses its value: `onlyChooses`
  *   influences   the source column filters, joins, multiplies, groups or sorts the rows of the target table.
  *                `conditions` say how: WHERE status = 'paid'
  *   gaps         what could not be followed, by table. See columnLineage/types.ts. Two kinds are only about tables:
@@ -102,6 +102,7 @@ export type ColumnEdge = {
 	via: ColumnEdgeVia;
 	expressions: ExplainedText[];
 	explanations: Explanation[];
+	onlyChooses?: boolean;
 	through?: string;
 	distributed?: string;
 	localTable?: string;
@@ -229,8 +230,8 @@ function resolveDistributedReads(model: SchemaModel, tables: Tables): Distribute
 
 function addStorageReads({ edges, influences }: StorageLineage, model: SchemaModel): StorageLineage {
 	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
-	const keyOf = ({ source, target, transform }: ColumnEdge): string =>
-		JSON.stringify([source.table, source.column, target.table, target.column, transform]);
+	const keyOf = ({ source, target, transform, onlyChooses }: ColumnEdge): string =>
+		JSON.stringify([source.table, source.column, target.table, target.column, transform, onlyChooses]);
 	const known: ReadonlySet<string> = new Set(edges.map(keyOf));
 
 	const listReads = ({ table: name, column }: ColumnRef, reader: string): StorageRead[] => {
@@ -580,7 +581,12 @@ function composeEdges(columns: readonly TargetColumn[], entries: ReadonlyMap<str
 	return columns.flatMap(({ sources, ...edge }) =>
 		sources
 			.filter(({ table }) => entries.has(table))
-			.map(({ table, column, transform }) => ({ source: { table, column }, transform, ...edge })),
+			.map(({ table, column, transform, onlyChooses }) => ({
+				source: { table, column },
+				transform,
+				...(onlyChooses && { onlyChooses }),
+				...edge,
+			})),
 	);
 }
 

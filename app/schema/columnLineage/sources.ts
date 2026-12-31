@@ -35,6 +35,10 @@ export function strengthen(sources: readonly ColumnSource[], transform: Transfor
 	);
 }
 
+export function toChoosing(sources: readonly ColumnSource[]): ColumnSource[] {
+	return sources.map((source) => ({ ...source, onlyChooses: true }));
+}
+
 export function mergeSources(sources: readonly ColumnSource[]): ColumnSource[] {
 	const merged: Map<string, ColumnSource> = new Map();
 
@@ -42,10 +46,16 @@ export function mergeSources(sources: readonly ColumnSource[]): ColumnSource[] {
 		const key: string = keyOfSource(source);
 		const known: ColumnSource | undefined = merged.get(key);
 
-		if (!known || strengths[source.transform] > strengths[known.transform]) {
-			merged.set(key, source);
-		}
+		merged.set(key, known ? mergeSource(known, source) : source);
 	});
 
 	return [...merged.values()];
+}
+
+function mergeSource({ onlyChooses, ...known }: ColumnSource, source: ColumnSource): ColumnSource {
+	return {
+		...known,
+		transform: strengths[source.transform] > strengths[known.transform] ? source.transform : known.transform,
+		...(onlyChooses && source.onlyChooses && { onlyChooses }),
+	};
 }

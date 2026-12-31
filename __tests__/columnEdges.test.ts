@@ -243,6 +243,18 @@ describe('tables', () => {
 		]);
 	});
 
+	test('a column that only chooses the value is marked', () => {
+		const { edges }: ColumnLineage = resolve(
+			orders,
+			defineView('v', 'x', "SELECT if(status = 'paid', amount, 0) AS x FROM shop.orders"),
+		);
+
+		expect(edges.map(({ source, onlyChooses }) => [source.column, onlyChooses])).toEqual([
+			['amount', undefined],
+			['status', true],
+		]);
+	});
+
 	test('a dictionary in a default', () => {
 		expect(
 			describeEdges(
@@ -251,7 +263,7 @@ describe('tables', () => {
 					defineDictionary('countries', 'id; title', "TABLE 'lost'"),
 				),
 			),
-		).toEqual(['t.id > t.title derive default', 'countries.title > t.title derive default']);
+		).toEqual(['countries.title > t.title derive default', 't.id > t.title derive default']);
 	});
 
 	test('a Buffer writes to its table', () => {

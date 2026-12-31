@@ -125,7 +125,9 @@ describe('sources of an expression', () => {
 		"SELECT dictGet(status, 'title', id) AS t FROM orders",
 		"SELECT dictGet(orders.status, 'title', id) AS t FROM orders",
 	])('the name of a dictionary is never a column: %s', (sql) => {
-		expect(resolve(sql).columns[0].sources).toEqual([{ table: 'shop.orders', column: 'id', transform: 'derive' }]);
+		expect(resolve(sql).columns[0].sources).toEqual([
+			{ table: 'shop.orders', column: 'id', transform: 'derive', onlyChooses: true },
+		]);
 	});
 
 	it.each([
@@ -246,6 +248,122 @@ describe('sources of an expression', () => {
 			describeColumns('SELECT `payload.user.name` AS n, e.`payload.user` AS u, `items.sku` AS s FROM events AS e'),
 		).toEqual(['n: derive events.payload', 'u: derive events.payload', 's: copy events.items.sku']);
 		expect(describeGaps('SELECT `e.id` FROM events AS e')).toEqual(['unresolved-name e.id']);
+	});
+});
+
+describe('columns that only choose the value', () => {
+	const listSources = (sql: string, chooses: boolean): string =>
+		resolve(sql)
+			.columns[0].sources.filter(({ onlyChooses = false }) => onlyChooses === chooses)
+			.map(({ table, column }) => `${shorten(table)}.${column}`.replace('orders.', ''))
+			.sort()
+			.join(' ');
+
+	test.each([
+		['if(status, amount, id)', 'amount id', 'status'],
+		['status ? amount : id', 'amount id', 'status'],
+		['IF(status, amount, id)', 'amount id', 'status'],
+		['multiIf(status, amount, id > 1, customer_id, 0)', 'amount customer_id', 'id status'],
+		['CASE WHEN status THEN amount END', 'amount', 'status'],
+		['CASE WHEN status THEN amount ELSE id END', 'amount id', 'status'],
+		['CASE WHEN status THEN amount WHEN id THEN customer_id END', 'amount customer_id', 'id status'],
+		['CASE status WHEN id THEN amount END', 'amount', 'id status'],
+		['CASE status WHEN id THEN amount ELSE customer_id END', 'amount customer_id', 'id status'],
+		['nullIf(amount, status)', 'amount', 'status'],
+		["transform(status, ['a'], [amount], id)", 'amount id', 'status'],
+		["transform(status, ['a'], [amount])", 'amount status', ''],
+		["sumIf(amount, status = 'paid')", 'amount', 'status'],
+		["countIf(status = 'paid')", '', 'status'],
+		["sumIfState(amount, status = 'paid')", 'amount', 'status'],
+		['sumIfMerge(amount)', 'amount', ''],
+		['sumMergeIf(amount, status)', 'amount', 'status'],
+		['uniqIf(amount, id, status)', 'amount id', 'status'],
+		["sum(amount) FILTER (WHERE status = 'paid')", 'amount', 'status'],
+		['argMax(amount, created_at)', 'amount', 'created_at'],
+		['argMaxIf(amount, created_at, status)', 'amount', 'created_at status'],
+		['sumArgMin(amount, created_at)', 'amount', 'created_at'],
+		['argAndMax(amount, created_at)', 'amount created_at', ''],
+		["dictGet('shop.countries', 'title', id)", 'countries.title', 'id'],
+		["dictGetOrDefault('shop.countries', 'title', id, status)", 'countries.title status', 'id'],
+		['sum(amount) OVER (PARTITION BY customer_id ORDER BY created_at)', 'amount', 'created_at customer_id'],
+		['row_number() OVER (ORDER BY created_at)', '', 'created_at'],
+		['amount * if(status, 1, 2)', 'amount', 'status'],
+		['if(amount > 0, amount, 0)', 'amount', ''],
+		['if(amount > 0, id, 0) + amount', 'amount id', ''],
+		['if(status, if(id, amount, 0), 0)', 'amount', 'id status'],
+		['amount > 5', 'amount', ''],
+		['coalesce(amount, id)', 'amount id', ''],
+	])('%s', (item, gives, chooses) => {
+		const sql = `SELECT ${item} AS x FROM orders`;
+
+		expect([listSources(sql, false), listSources(sql, true)]).toEqual([gives, chooses]);
+	});
+
+	test.each([
+		['amount[id]', 'amount', 'id'],
+		['arrayElementOrNull(amount, id)', 'amount', 'id'],
+		['[amount, status][id]', 'amount status', 'id'],
+		['arrayExcept(amount, id)', 'amount', 'id'],
+		['arraySlice(amount, id, status)', 'amount', 'id status'],
+		['arrayResize(amount, id, status)', 'amount status', 'id'],
+		['mapRemove(amount, id)', 'amount', 'id'],
+		['substring(amount, id)', 'amount id', ''],
+		['arrayFilter(x -> x > id, amount)', 'amount', 'id'],
+		['arrayFilter((x, y) -> y = status, amount, id)', 'amount', 'id status'],
+		['arrayFilter(x -> x > amount[1], amount)', 'amount', ''],
+		['arrayFirstOrNull((x, y) -> y, amount, id)', 'amount', 'id'],
+		['arrayFirstIndex((x, y) -> y, amount, id)', 'amount id', ''],
+		['arraySort(amount)', 'amount', ''],
+		['arraySort((x, y) -> y, amount, id)', 'amount', 'id'],
+		['arrayPartialSort(id, amount)', 'amount', 'id'],
+		['arrayPartialSort((x, y) -> y, id, amount, status)', 'amount', 'id status'],
+		['mapSort(amount)', 'amount', ''],
+		['mapFilter((k, v) -> v > id, amount)', 'amount', 'id'],
+		['arrayMap((x, y) -> x + y, amount, id)', 'amount id', ''],
+	])('an item of an array or a map: %s', (item, gives, chooses) => {
+		const sql = `SELECT ${item} AS x FROM orders`;
+
+		expect([listSources(sql, false), listSources(sql, true)]).toEqual([gives, chooses]);
+	});
+
+	test.each([
+		['topKWeighted(3)(amount, id)', 'amount', 'id'],
+		['topKWeightedIf(3)(amount, id, status)', 'amount', 'id status'],
+		["topKWeighted(3, 3, 'counts')(amount, id)", 'amount id', ''],
+		['quantileExactWeighted(0.5)(amount, id)', 'amount', 'id'],
+		['medianDeterministic(amount, id)', 'amount', 'id'],
+		['quantileInterpolatedWeighted(0.5)(amount, id)', 'amount id', ''],
+		['avgWeighted(amount, id)', 'amount id', ''],
+		['groupArrayInsertAt(amount, id)', 'amount', 'id'],
+		["sequenceNextNode('forward', 'head')(created_at, amount, id, status)", 'amount', 'created_at id status'],
+		['lagInFrame(amount, id, status) OVER ()', 'amount status', 'id'],
+		['LEAD(amount, id) OVER ()', 'amount', 'id'],
+		['nth_value(amount, id) OVER (ORDER BY created_at)', 'amount', 'created_at id'],
+		["dictGetChildren('shop.countries', id)", '', 'id'],
+		["dictGetHierarchy('shop.countries', id)", 'id', ''],
+	])('a row, a weight or a key: %s', (item, gives, chooses) => {
+		const sql = `SELECT ${item} AS x FROM orders`;
+
+		expect([listSources(sql, false), listSources(sql, true)]).toEqual([gives, chooses]);
+	});
+
+	test.each([
+		['throwIf(id)', 'id'],
+		['timeSeriesThrowDuplicateSeriesIf(status, id)', 'id status'],
+		['priceIf(id)', 'id'],
+	])('a name that only looks like an aggregate function with a combinator: %s', (item, gives) => {
+		const sql = `SELECT ${item} AS x FROM orders`;
+
+		expect([listSources(sql, false), listSources(sql, true)]).toEqual([gives, '']);
+	});
+
+	test.each([
+		['WITH status AS s SELECT if(s, amount, 0) AS x FROM orders', 'amount', 'status'],
+		['SELECT x + 1 FROM (SELECT if(status, amount, 0) AS x FROM orders)', 'amount', 'status'],
+		['SELECT if(status, amount, 0) AS x FROM orders UNION ALL SELECT status FROM orders', 'amount status', ''],
+		['SELECT if((SELECT max(id) FROM orders) > 1, amount, 0) AS x FROM orders', 'amount', 'id'],
+	])('through the names of a query: %s', (sql, gives, chooses) => {
+		expect([listSources(sql, false), listSources(sql, true)]).toEqual([gives, chooses]);
 	});
 });
 
@@ -514,7 +632,7 @@ describe('nested queries', () => {
 			],
 			[
 				"SELECT status = 'paid' ? amount : (SELECT max(amount) FROM s3(1)) AS m FROM orders",
-				['orders.status', 'orders.amount', 's3().amount'],
+				['orders.amount', 's3().amount', 'orders.status'],
 			],
 		])('has the names that it uses: %s', (sql, expected) => {
 			expect(describeSources(sql)).toEqual(expected);

@@ -14,7 +14,7 @@ People ask questions about columns: where does `total` come from, and what break
 ## Decision
 
 1. **We resolve names ourselves**, from the syntax tree of our parser and the columns that are already loaded. This needs no more requests, rights or settings, and it works in the browser.
-2. **Sources and influences are separate.** A source gives its value to one column. An influence chooses, joins, multiplies, groups or sorts rows, and belongs to the whole table.
+2. **Sources and influences are separate.** A source gives its value to one column, or chooses this value. An influence chooses, joins, multiplies, groups or sorts rows, and belongs to the whole table.
 3. **What we cannot follow is a gap.** We never guess, and a result without gaps is complete.
 4. **It is not a part of `SchemaModel`.** `resolveColumnLineage(model)` is called only by a feature that needs it.
 5. **A real server checks it**, with a script for developers. The app never asks the server.
@@ -82,6 +82,30 @@ A source has one of three transforms:
 | `aggregate` | `sum(amount)`, `rank() OVER (ORDER BY amount)` |
 
 If a value goes through several steps, the strongest transform wins: `round(sum(amount))` is `aggregate`.
+
+Some sources only choose the value, and their own value never gets into the result. They have `onlyChooses`:
+
+| Expression | Only chooses | Gives the value |
+|---|---|---|
+| `if(paid, price, 0)`, `paid ? price : 0`, `multiIf`, `CASE` | `paid` | `price` |
+| `sumIf(price, paid)`, `sum(price) FILTER (WHERE paid)` | `paid` | `price` |
+| `argMax(price, day)` | `day` | `price` |
+| `dictGet('shop.countries', 'title', id)`, `joinGet` | `id` | `title` of the dictionary |
+| `sum(price) OVER (PARTITION BY shop ORDER BY day)` | `shop`, `day` | `price` |
+| `nullIf(price, limit)`, `transform(id, [1], [price], 0)` | `limit`, `id` | `price` |
+| `prices[n]`, `arraySlice(prices, n)`, `arrayExcept(prices, n)`, `mapRemove(prices, n)` | `n` | `prices` |
+| `arrayFilter(x -> x > n, prices)`, `arrayFirst`, `arraySort`, `mapFilter` | `n` | `prices` |
+| `topKWeighted(3)(price, n)`, `quantileExactWeighted(0.5)(price, n)`, `groupArrayInsertAt(price, n)` | `n` | `price` |
+| `lagInFrame(price, n) OVER ()`, `nth_value(price, n) OVER ()` | `n` | `price` |
+| `dictGetChildren('shop.regions', id)`, `dictGetDescendants` | `id` | Keys of the dictionary. They are not followed |
+
+- They are not influences: they change one column, and every row stays.
+- A column that does both is a normal source: `price` in `if(price > 0, price, 0)`.
+- In `price > 5 AS is_big`, the condition is the value itself, so `price` is a normal source.
+- Through several steps, a source only chooses if it does so in one of them: `paid` in `round(sumIf(price, paid))`.
+- A column that is a part of a calculation is a normal source, also if it is a weight or a length: `n` in `avgWeighted(price, n)`, `quantileInterpolatedWeighted(0.5)(price, n)` and `substring(title, n)`.
+- A function that ch-flow does not know has only normal sources.
+- The arguments of a lambda with a name are normal sources too: `flag` in `WITH (x -> if(x, price, 0)) AS f SELECT f(flag)`.
 
 An expression is kept as it is written, so it may use names that mean nothing without the rest of the query. Each output column and each condition has `explanations` for them:
 
@@ -224,7 +248,7 @@ The default is 100,000 steps for one query or one default expression, which take
 
 ## One column
 
-`traceColumn` follows the edges of one column to its sources and to its uses. All columns at once would be hundreds of lines, so the canvas shows only this path. The panel always lists the influences. The canvas draws them only if `influenceEdgeStyle` says so, because they are many and say less about the column.
+`traceColumn` follows the edges of one column to its sources and to its uses. All columns at once would be hundreds of lines, so the canvas shows only this path. The panel always lists the influences. The canvas draws them only if `influenceEdgeStyle` says so, because they are many and say less about the column. A source that only chooses the value has a dashed line. In the panel it is below the sources that give one.
 
 | | To the sources | To the uses |
 |---|---|---|
@@ -283,7 +307,7 @@ The results, and the reasons for the known differences, are in the [README of th
 | Sources of an expression, and which results are kept | `app/schema/columnLineage/expressions.ts` |
 | Lambdas, and which names are visible in them | `app/schema/columnLineage/lambdas.ts` |
 | What the names in an expression stand for | `app/schema/columnLineage/explanations.ts` |
-| How to read a function: `dictGet`, `IN`, `arrayJoin`, aggregate functions | `app/schema/rules/functions.ts` |
+| How to read a function: `dictGet`, `IN`, `arrayJoin`, aggregate functions, which arguments only choose the value | `app/schema/rules/functions.ts`, `app/schema/rules/aggregates.ts` |
 | Edges for the whole schema | `app/schema/columnEdges.ts` |
 | The query of a dictionary with a `TABLE` | `app/schema/definition.ts` |
 | Which columns an object may read without a link | `app/schema/possibleReads.ts`, `app/schema/rules/possibleTables.ts` |

@@ -15,9 +15,13 @@ export type ColumnLineStyles = {
 };
 
 export function toColumnEdges(lines: readonly TraceLine[], { influence, distributed }: ColumnLineStyles): Edge[] {
-	const composeStroke = ({ kind, isDefault, isLink }: TraceLine): CSSProperties => {
+	const composeStroke = ({ kind, isDefault, isLink, onlyChooses }: TraceLine): CSSProperties => {
 		if (isDefault) {
 			return defaultStroke;
+		}
+
+		if (onlyChooses) {
+			return lineStrokes.DASHED;
 		}
 
 		return isLink ? lineStrokes[distributed] : kind === 'influence' ? lineStrokes[influence] : {};
