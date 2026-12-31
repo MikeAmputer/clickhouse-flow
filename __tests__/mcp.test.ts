@@ -976,6 +976,89 @@ describe('get_lineage through a materialized view with TO', () => {
 	});
 });
 
+describe('a table that is read through another object', () => {
+	const distributed = "Distributed('cluster', 'flow', 'paid')";
+	const makeWriter = (name: string, target: string): ChTable =>
+		makeTable(
+			name,
+			'MaterializedView',
+			`CREATE MATERIALIZED VIEW flow.${name} TO flow.${target} AS SELECT id FROM flow.online`,
+		);
+	const makeReader = (from: string): ChTable =>
+		makeTable('total', 'View', `CREATE VIEW flow.total AS SELECT id FROM ${from}`);
+	const load = (objects: ChTable[]): void => {
+		const loaded: ChTable[] = [
+			...['online', 'paid'].map((name) =>
+				makeTable(name, 'MergeTree', `CREATE TABLE flow.${name} (id String) ENGINE = MergeTree`),
+			),
+			...objects,
+		];
+
+		jest.mocked(getTables).mockResolvedValue(loaded);
+		jest.mocked(getColumns).mockResolvedValue(loaded.map(({ name }) => makeColumn(name, 'id')));
+	};
+	const getTable = (table: string): Promise<unknown> => callJson('get_table', { connection: 'flow', table });
+	const findUse = async (identifier: string): Promise<object | undefined> => {
+		const { matches } = (await callJson('find_usages', { connection: 'flow', identifier })) as {
+			matches: { table: string }[];
+		};
+
+		return matches.find(({ table }) => table === 'flow.total');
+	};
+
+	const viaView: ChTable[] = [makeWriter('door', 'paid')];
+	const viaBuffer: ChTable[] = [
+		makeTable(
+			'door',
+			'Buffer',
+			"CREATE TABLE flow.door (id String) ENGINE = Buffer('flow', 'paid', 1, 10, 100, 10000, 1000000, 10000000, 100000000)",
+		),
+	];
+	const viaDistributed: ChTable[] = [
+		{
+			...makeTable('door', 'Distributed', `CREATE TABLE flow.door (id String) ENGINE = ${distributed}`),
+			engineFull: distributed,
+		},
+		makeWriter('door_mv', 'door'),
+	];
+
+	test.each([
+		['a materialized view with TO', viaView],
+		['a Buffer table', viaBuffer],
+		['a Distributed table that is written', viaDistributed],
+	])('%s is named by get_table on both sides, and by find_usages', async (_, door) => {
+		load([...door, makeReader('flow.door')]);
+
+		expect(await getTable('total')).toMatchObject({
+			readsFrom: [
+				{ table: 'flow.door', type: 'data' },
+				{ table: 'flow.paid', type: 'data', through: 'flow.door' },
+			],
+		});
+		expect(await getTable('paid')).toMatchObject({
+			feeds: [{ table: 'flow.total', type: 'data', through: 'flow.door' }],
+		});
+		expect(await findUse('paid.id')).toMatchObject({ madeFromIt: ['id'], through: ['flow.door'] });
+		expect(await findUse('door.id')).not.toHaveProperty('through');
+	});
+
+	test('a table that is also read directly has no through', async () => {
+		load([...viaView, makeReader('flow.door UNION ALL SELECT id FROM flow.paid')]);
+
+		expect(await getTable('total')).toHaveProperty('readsFrom', [
+			{ table: 'flow.door', type: 'data' },
+			{ table: 'flow.paid', type: 'data' },
+		]);
+		expect(await findUse('paid.id')).not.toHaveProperty('through');
+	});
+
+	test('find_usages names every object that returns the rows of the table', async () => {
+		load([...viaView, makeWriter('gate', 'paid'), makeReader('flow.door UNION ALL SELECT id FROM flow.gate')]);
+
+		expect(await findUse('paid.id')).toMatchObject({ through: ['flow.door', 'flow.gate'] });
+	});
+});
+
 describe('get_lineage on a cycle', () => {
 	const ordersLocal = makeTable(
 		'orders_local',

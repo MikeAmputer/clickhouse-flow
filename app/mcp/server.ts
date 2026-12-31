@@ -15,7 +15,13 @@ import {
 import { getTables, type ChTable } from '@/app/db/tables';
 import { getColumns, type ChColumn } from '@/app/db/columns';
 import { loadRemoteClusters } from '@/app/db/clusters';
-import { listReturnedTables, SchemaModel, type TableEntry, type UnresolvedReference } from '@/app/schema/SchemaModel';
+import {
+	listReturnedTables,
+	SchemaModel,
+	type TableEntry,
+	type UnresolvedReference,
+	type FlowEdge,
+} from '@/app/schema/SchemaModel';
 import { findColumnSpans, type ColumnSpan } from '@/app/schema/columnList';
 import { parseEnumType } from '@/app/schema/enumType';
 import { listUnreadable } from '@/app/schema/definition';
@@ -25,15 +31,7 @@ import { formatSql } from '@/app/schema/format';
 import { listFields, type NestedField } from '@/app/schema/nestedType';
 import { compareSchemas, type ObjectDiff, type SchemaDiffResult, type SchemaSide } from '@/app/schema/diff';
 import { detailDiff, findObject, summarizeDiff } from './compare';
-import {
-	findPossibleReaders,
-	getEdges,
-	walk,
-	type Edge,
-	type LineageEdgeType,
-	type PossibleReader,
-	type Walk,
-} from './lineage';
+import { findPossibleReaders, getEdges, walk, type Edge, type PossibleReader, type Walk } from './lineage';
 import { findCycles } from '@/app/schema/cycles';
 import type { TableGap } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
@@ -73,9 +71,8 @@ type DescribedReference = {
 	reason: 'not_found' | 'database_not_covered';
 };
 
-type Neighbor = {
+type Neighbor = Omit<Edge, 'from' | 'to'> & {
 	table: string;
-	type: LineageEdgeType;
 };
 
 type LineageTable = {
@@ -127,6 +124,7 @@ type UsageMatch = Creation &
 	ColumnUse & {
 		table: string;
 		engine: string;
+		through?: string[];
 		uncertain?: boolean;
 		mayBeIncomplete?: string[];
 		lines: UsageLine[];
@@ -143,6 +141,7 @@ type UsageSearch = {
 	note?: string;
 	matches: TableEntry[];
 	uses?: ReadonlyMap<string, ColumnUse>;
+	reads?: FlowEdge[];
 	uncertain?: ReadonlySet<string>;
 	possible?: ReadonlyMap<string, string[]>;
 	otherMentions?: string[];
@@ -211,7 +210,10 @@ ClickHouse creates some tables itself, to keep the rows of a materialized view o
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
 
 const edgeTypes =
-	'Edge types: "data" is a main source, a materialized view or a Buffer table writing to its target, or a TimeSeries table writing to its inner tables, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (from the Distributed table when data is written through it), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources. A materialized view with TO, a Buffer table and a Distributed table that is written pass their rows on. A read of one returns all rows of the table behind it, so that table has an edge straight to the reader: "through" names the object that the definition of the reader mentions. returnsRowsOf lists these tables for the traced materialized view or Buffer table itself, if something reads them through it. A materialized view that runs on inserts into such an object gets only the inserted rows, so it has no such edge.';
+	'Edge types: "data" is a main source, a materialized view or a Buffer table writing to its target, or a TimeSeries table writing to its inner tables, "join" is read through JOIN, IN or a dictionary lookup, "distributed" links a Distributed table and its local table (from the Distributed table when data is written through it), "refresh" means a refreshable materialized view waits for another one through DEPENDS ON. No data flows along a refresh edge, so upstream lists the view that is waited for but does not continue into its sources. A materialized view with TO, a Buffer table and a Distributed table that is written pass their rows on. A read of one returns all rows of the table behind it, so that table has an edge straight to the reader: "through" names the object that the definition of the reader mentions. A materialized view that runs on inserts into such an object gets only the inserted rows, so it has no such edge.';
+
+const returnedTables =
+	'returnsRowsOf lists the tables behind the traced materialized view or Buffer table itself, if something reads them through it.';
 
 const unresolvedReferences =
 	'unresolvedReferences lists objects that a definition refers to but that could not be linked: "not_found" means it is missing from a covered database (dropped, or not visible to the database user), "database_not_covered" means it is in a database outside this connection. partlyRead marks definitions with syntax that ch-flow does not know, so some of their references may be missing. computedNames lists expressions that give the name of a dictionary or a table, such as concat(\'shop\', \'.countries\'). The name is known only when the query runs, so the link to that table is missing: say so when you present the lineage.';
@@ -430,11 +432,11 @@ function describeTable(schema: Schema, entry: TableEntry): object {
 		})),
 		createQuery: formatSql(info.createCommand),
 		readsFrom: schema.edges
-			.filter((edge) => edge.to === fullName)
-			.map((edge): Neighbor => ({ table: edge.from, type: edge.type })),
+			.filter(({ to }) => to === fullName)
+			.map(({ from, to, ...link }): Neighbor => ({ table: from, ...link })),
 		feeds: schema.edges
-			.filter((edge) => edge.from === fullName)
-			.map((edge): Neighbor => ({ table: edge.to, type: edge.type })),
+			.filter(({ from }) => from === fullName)
+			.map(({ from, to, ...link }): Neighbor => ({ table: to, ...link })),
 		...(unresolved.length > 0 && { unresolvedReferences: unresolved }),
 		...(listUnreadable(entry.definition).length > 0 && { partlyRead: true }),
 		...(entry.definition.computedNames.length > 0 && { computedNames: entry.definition.computedNames }),
@@ -674,14 +676,22 @@ function findUsages(schema: Schema, name: string): TableEntry[] {
 		.sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
 
-function describeUsage(entry: TableEntry, { name, uses, uncertain, possible }: UsageSearch): UsageMatch {
+function listThrough(reads: FlowEdge[], reader: string): string[] {
+	const names: (string | undefined)[] = reads.filter(({ target }) => target === reader).map(({ through }) => through);
+
+	return names.includes(undefined) ? [] : [...new Set(names.flatMap((name) => name ?? []))];
+}
+
+function describeUsage(entry: TableEntry, { name, uses, reads, uncertain, possible }: UsageSearch): UsageMatch {
 	const reasons: string[] | undefined = possible?.get(entry.fullName);
+	const through: string[] = listThrough(reads ?? [], entry.fullName);
 
 	return {
 		table: entry.fullName,
 		engine: entry.table.engine,
 		...describeCreation(entry),
 		...uses?.get(entry.fullName),
+		...(through.length > 0 && { through }),
 		...(uncertain?.has(entry.fullName) && { uncertain: true }),
 		...(reasons && { mayBeIncomplete: reasons }),
 		lines: describeUsageLines(entry, composeUsageRegex(name)),
@@ -736,14 +746,12 @@ function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string):
 			.filter((entry) => owners.has(entry.fullName) && entry.kind === 'table')
 			.map((entry) => entry.fullName),
 	);
-	const linked: ReadonlySet<string> = new Set(
-		schema.model
-			.getDataFlow()
-			.flatMap(({ source, target }) => [
-				...(owners.has(source) ? [target] : []),
-				...(written.has(target) ? [source] : []),
-			]),
-	);
+	const edges: FlowEdge[] = schema.model.getDataFlow();
+	const reads: FlowEdge[] = edges.filter(({ source }) => owners.has(source));
+	const linked: ReadonlySet<string> = new Set([
+		...reads.map(({ target }) => target),
+		...edges.filter(({ target }) => written.has(target)).map(({ source }) => source),
+	]);
 	const isCertain = ({ fullName }: TableEntry): boolean => owners.has(fullName) || uses.has(fullName);
 	const isLinked = ({ fullName, definition }: TableEntry): boolean =>
 		linked.has(fullName) || listUnreadable(definition).length > 0 || definition.computedNames.length > 0;
@@ -760,6 +768,7 @@ function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string):
 		note: `Followed the column ${columns.map((column) => `${column.table}.${column.column}`).join(', ')} itself, one step in each direction. For everything further away, use get_lineage with this column. The lines are those that contain "${name}": an object that reads the column with SELECT * can have none.`,
 		matches: [...sorted.filter(isCertain), ...uncertain],
 		uses,
+		reads,
 		uncertain: new Set(uncertain.map((entry) => entry.fullName)),
 		possible,
 		otherMentions: others.map((entry) => entry.fullName),
@@ -1243,7 +1252,7 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. uncertain also marks an object that may use the column in a way that ch-flow cannot follow, such as a view with untuple() or merge(), a Merge or Alias table, or a dictionary that loads from another server. mayBeIncomplete of a match then says why, and its lines can be empty. A match without uncertain can have it too: it uses the column, and may use it in more places. Not found and not reported: a column that only SELECT * inside a UNION in a subquery reads, as in SELECT id FROM (SELECT * FROM a UNION ALL SELECT * FROM b), although dropping it from one of the tables breaks that query. otherMentions names objects that contain the name, but have no link to the table and no way to use it that ch-flow knows. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). through marks an object whose definition does not read the table itself, but names these materialized views, Buffer or Distributed tables, which return its rows. uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. uncertain also marks an object that may use the column in a way that ch-flow cannot follow, such as a view with untuple() or merge(), a Merge or Alias table, or a dictionary that loads from another server. mayBeIncomplete of a match then says why, and its lines can be empty. A match without uncertain can have it too: it uses the column, and may use it in more places. Not found and not reported: a column that only SELECT * inside a UNION in a subquery reads, as in SELECT id FROM (SELECT * FROM a UNION ALL SELECT * FROM b), although dropping it from one of the tables breaks that query. otherMentions names objects that contain the name, but have no link to the table and no way to use it that ch-flow knows. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
 				identifier: z.string().trim().min(1).describe('Column, table or other name, or an Enum value, to look for'),
@@ -1285,7 +1294,7 @@ export function createChFlowMcpServer(): McpServer {
 	server.registerTool(
 		'get_lineage',
 		{
-			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). ${columnLineage} Without a column: a large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. cyclic is true when a traced table, the start table included, is on a cycle: tables that feed each other, such as a Distributed table and a materialized view that copies its local table into it, or a dictionary and the view that fills its source table. cycles then lists each such group in full, even the members the depth limit or paging left out. A table on a cycle is both upstream and downstream of itself: the start table is not repeated in tables, but the edges that lead back to it are listed. ${edgeTypes} ${unresolvedReferences} ${possibleReaders}`,
+			description: `Trace the data lineage of a table transitively: upstream is where its data comes from, downstream is what depends on it (use downstream for impact analysis before changing or dropping a table or column). ${columnLineage} Without a column: a large result is paged: totalTables is the full count and nextOffset is present when there is more. truncated means the depth limit cut the trace short. cyclic is true when a traced table, the start table included, is on a cycle: tables that feed each other, such as a Distributed table and a materialized view that copies its local table into it, or a dictionary and the view that fills its source table. cycles then lists each such group in full, even the members the depth limit or paging left out. A table on a cycle is both upstream and downstream of itself: the start table is not repeated in tables, but the edges that lead back to it are listed. ${edgeTypes} ${returnedTables} ${unresolvedReferences} ${possibleReaders}`,
 			inputSchema: z.object({
 				connection,
 				table,
