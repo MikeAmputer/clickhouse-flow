@@ -672,14 +672,12 @@ describe('dependencies that are not plain reads', () => {
 		callJson('get_lineage', { connection: 'flow', table: name, direction });
 
 	test.each([
-		['only read from', [local, distributed, reader]],
-		['written through by a materialized view', [local, distributed, reader, writer]],
-	])('a local table has its Distributed table and its readers downstream when %s', async (_, extra) => {
+		['only read from', [local, distributed, reader], ['flow.per_user', 'flow.requests']],
+		['written through by a materialized view', [local, distributed, reader, writer], ['flow.per_user']],
+	])('a local table has the readers of its Distributed table downstream when it is %s', async (_, extra, expected) => {
 		jest.mocked(getTables).mockResolvedValue([...tables, ...extra]);
 
-		expect(names(await lineage('requests_local', 'downstream'), 'downstream')).toEqual(
-			expect.arrayContaining(['flow.per_user', 'flow.requests']),
-		);
+		expect(names(await lineage('requests_local', 'downstream'), 'downstream')).toEqual(expected);
 	});
 
 	test('data written through a Distributed table still flows into the local table', async () => {
@@ -768,6 +766,170 @@ describe('dependencies that are not plain reads', () => {
 		expect(await callJson('get_table', { connection: 'flow', table: 'second_mv' })).toMatchObject({
 			unresolvedReferences: [{ name: 'flow.gone_mv', direction: 'reads', type: 'refresh', reason: 'not_found' }],
 		});
+	});
+});
+
+describe('get_lineage through a Buffer table', () => {
+	const buffer = makeTable(
+		'queue',
+		'Buffer',
+		"CREATE TABLE flow.queue (id String) ENGINE = Buffer('flow', 'daily', 1, 10, 100, 10000, 1000000, 10000000, 100000000)",
+	);
+	const reader = makeTable('reader', 'View', 'CREATE VIEW flow.reader AS SELECT id FROM flow.queue');
+	const makeWriter = (options: string, target: string): ChTable =>
+		makeTable(
+			'w',
+			'MaterializedView',
+			`CREATE MATERIALIZED VIEW flow.w ${options} TO flow.${target} AS SELECT id FROM flow.queue`,
+		);
+
+	type Side = { tables: { table: string }[]; edges: object[]; cyclic: boolean; cycles?: string[][] };
+
+	const trace = async (table: string, objects: ChTable[], args: object = {}): Promise<Record<string, Side>> => {
+		jest.mocked(getTables).mockResolvedValue(objects);
+		jest
+			.mocked(getColumns)
+			.mockResolvedValue(
+				['users', 'daily', 'daily_mv', 'queue', 'reader', 'w', 'log'].map((name) => makeColumn(name, 'id')),
+			);
+
+		return (await callJson('get_lineage', { connection: 'flow', table, ...args })) as Record<string, Side>;
+	};
+	const namesOf = ({ tables: reached }: Side): string[] => reached.map(({ table }) => table).sort();
+	const log = makeTable('log', 'MergeTree', 'CREATE TABLE flow.log (id String) ENGINE = MergeTree');
+
+	test('a view gets the rows of its target, which is not a cycle', async () => {
+		const { upstream } = await trace('reader', [...tables, buffer, reader]);
+
+		expect(namesOf(upstream)).toEqual(['flow.daily', 'flow.daily_mv', 'flow.events', 'flow.queue', 'flow.users']);
+		expect(upstream.cyclic).toBe(false);
+		expect(upstream.edges).toContainEqual({
+			from: 'flow.daily',
+			to: 'flow.reader',
+			type: 'data',
+			through: 'flow.queue',
+		});
+	});
+
+	test.each([{}, { column: 'id' }])('the table itself names its target if something reads it: %j', async (args) => {
+		expect(await trace('queue', [...tables, buffer, reader], args)).toMatchObject({ returnsRowsOf: ['flow.daily'] });
+		expect(await trace('queue', [...tables, buffer], args)).not.toHaveProperty('returnsRowsOf');
+		expect(await trace('daily', [...tables, buffer, reader], args)).not.toHaveProperty('returnsRowsOf');
+	});
+
+	test('a column of the target names the table through which it affects rows', async () => {
+		const filtered = makeTable('reader', 'View', "CREATE VIEW flow.reader AS SELECT 1 FROM flow.queue WHERE id = 'a'");
+		const use = { table: 'flow.reader', kinds: ['filter'], conditions: ["WHERE id = 'a'"] };
+		const objects: ChTable[] = [...tables, buffer, filtered];
+
+		expect((await trace('daily', objects, { column: 'id' })).downstream).toMatchObject({
+			affectsRowsOf: [{ ...use, column: 'flow.daily.id', through: 'flow.queue' }],
+		});
+		expect((await trace('queue', objects, { column: 'id' })).downstream).toHaveProperty('affectsRowsOf', [
+			{ ...use, column: 'flow.queue.id' },
+		]);
+	});
+
+	test('a materialized view gets only the rows that are inserted into it', async () => {
+		const objects: ChTable[] = [...tables, buffer, makeWriter('', 'log'), log];
+
+		expect(namesOf((await trace('log', objects)).upstream)).toEqual(['flow.queue', 'flow.w']);
+		expect(namesOf((await trace('daily_mv', objects)).downstream)).toEqual(['flow.daily', 'flow.report']);
+		expect(namesOf((await trace('queue', objects)).downstream)).toContain('flow.log');
+	});
+
+	test.each([
+		['', false],
+		['REFRESH EVERY 1 DAY', true],
+	])(
+		'a materialized view that writes into the target closes a cycle only if it reads all rows: %s',
+		async (options, cyclic) => {
+			const { downstream } = await trace('queue', [...tables, buffer, makeWriter(options, 'daily')]);
+
+			expect(downstream.cyclic).toBe(cyclic);
+			expect(downstream.cycles).toEqual(cyclic ? [['flow.daily', 'flow.w']] : undefined);
+		},
+	);
+
+	test('a target that is not loaded is named in both directions', async () => {
+		const missing = { referencedBy: 'flow.queue', name: 'flow.daily', direction: 'writes', reason: 'not_found' };
+		const result = await trace('reader', [buffer, reader]);
+
+		expect(result.upstream).toMatchObject({ unresolvedReferences: [missing] });
+		expect((await trace('queue', [buffer, reader])).downstream).toMatchObject({ unresolvedReferences: [missing] });
+		expect((await trace('reader', [buffer, reader], { column: 'id' })).upstream).toMatchObject({
+			unresolvedReferences: [missing],
+		});
+	});
+
+	test('a target that is not loaded is no source of a view that only inserts run', async () => {
+		const objects: ChTable[] = [buffer, reader, makeWriter('', 'log'), log];
+
+		expect((await trace('log', objects)).upstream).not.toHaveProperty('unresolvedReferences');
+		expect((await trace('log', objects, { column: 'id' })).upstream).not.toHaveProperty('unresolvedReferences');
+	});
+});
+
+describe('get_lineage through a materialized view with TO', () => {
+	const makeMergeTree = (name: string): ChTable =>
+		makeTable(name, 'MergeTree', `CREATE TABLE flow.${name} (id String) ENGINE = MergeTree`);
+	const makeWriter = (name: string, source: string, target: string): ChTable =>
+		makeTable(
+			name,
+			'MaterializedView',
+			`CREATE MATERIALIZED VIEW flow.${name} TO flow.${target} AS SELECT id FROM flow.${source}`,
+		);
+	const online = makeWriter('online_mv', 'online', 'paid');
+	const total = makeTable('total', 'View', 'CREATE VIEW flow.total AS SELECT id FROM flow.online_mv');
+	const objects: ChTable[] = [
+		...['online', 'store', 'paid'].map(makeMergeTree),
+		online,
+		makeWriter('store_mv', 'store', 'paid'),
+		total,
+	];
+
+	type Side = { tables: { table: string }[]; edges: object[]; cyclic: boolean };
+
+	const traceUp = async (loaded: ChTable[], args: object = {}): Promise<Side> => {
+		jest.mocked(getTables).mockResolvedValue(loaded);
+		jest.mocked(getColumns).mockResolvedValue(loaded.map(({ name }) => makeColumn(name, 'id')));
+
+		const result = (await callJson('get_lineage', { connection: 'flow', table: 'total', ...args })) as {
+			upstream: Side;
+		};
+
+		return result.upstream;
+	};
+
+	test.each([
+		['tables', {}, { from: 'flow.paid', to: 'flow.total', type: 'data', through: 'flow.online_mv' }],
+		[
+			'columns',
+			{ column: 'id' },
+			{ from: 'flow.paid.id', to: 'flow.total.id', transform: 'copy', via: 'query', through: 'flow.online_mv' },
+		],
+	])('the target is a source of the reader, with everything that writes into it: %s', async (_, args, edge) => {
+		const { tables: reached, edges, cyclic } = await traceUp(objects, args);
+
+		expect(reached.map(({ table }) => table).sort()).toEqual([
+			'flow.online',
+			'flow.online_mv',
+			'flow.paid',
+			'flow.store',
+			'flow.store_mv',
+		]);
+		expect(edges).toContainEqual(edge);
+		expect(cyclic).toBeFalsy();
+	});
+
+	test.each([
+		['tables', {}],
+		['columns', { column: 'id' }],
+	])('a target that is not loaded is named once: %s', async (_, args) => {
+		const upstream = await traceUp([makeMergeTree('online'), online, total], args);
+
+		expect(upstream).toMatchObject({ unresolvedReferences: [{ referencedBy: 'flow.online_mv', name: 'flow.paid' }] });
+		expect(upstream).not.toHaveProperty('mayBeIncomplete');
 	});
 });
 
@@ -863,6 +1025,37 @@ describe('get_lineage on a cycle', () => {
 			cyclic: true,
 			cycles: [['flow.countries', 'flow.country_dict', 'flow.signups_mv']],
 		});
+	});
+
+	test('a Distributed table and its local table are not a cycle on their own', async () => {
+		const writer = makeTable(
+			'writer_mv',
+			'MaterializedView',
+			'CREATE MATERIALIZED VIEW flow.writer_mv TO flow.orders_dist AS SELECT user_agent AS id FROM flow.events',
+		);
+
+		jest.mocked(getTables).mockResolvedValue([...tables, ordersLocal, ordersDist, writer]);
+
+		const { downstream } = await lineage('writer_mv', { direction: 'downstream' });
+
+		expect(downstream.tables.map(({ table }) => table)).toEqual(['flow.orders_dist', 'flow.orders_local']);
+		expect(downstream.cyclic).toBe(false);
+	});
+
+	test('a materialized view gets no rows of the local table through a Distributed table', async () => {
+		const copy = makeTable(
+			'copy_mv',
+			'MaterializedView',
+			'CREATE MATERIALIZED VIEW flow.copy_mv TO flow.orders_local AS SELECT id FROM flow.orders_dist',
+		);
+
+		jest.mocked(getTables).mockResolvedValue([...tables, ordersLocal, ordersDist, feeder, copy]);
+
+		const { upstream, downstream } = await lineage('copy_mv', { direction: 'both' });
+
+		expect(upstream.tables.map(({ table }) => table)).toEqual(['flow.orders_dist']);
+		expect(downstream.tables.map(({ table }) => table)).toEqual(['flow.orders_local']);
+		expect(downstream.cyclic).toBe(false);
 	});
 
 	test('is not cyclic for a table whose lineage has no cycle', async () => {
@@ -1161,6 +1354,23 @@ describe('find_usages with a qualified name', () => {
 			expect(result).not.toHaveProperty('otherMentions');
 		},
 	);
+
+	test('finds a view that reads the column through a materialized view with TO', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				...tables,
+				agents,
+				makeTable('known', 'View', "CREATE VIEW flow.known AS SELECT id FROM flow.agents_mv WHERE id != ''"),
+			]);
+		jest.mocked(getColumns).mockResolvedValue([...agentColumns, makeColumn('known', 'id')]);
+
+		expect(await find('agents_mv.id')).toMatchObject({
+			matches: expect.arrayContaining([
+				expect.objectContaining({ table: 'flow.known', madeFromIt: ['id'], affectsRows: ['filter'] }),
+			]),
+		});
+	});
 
 	test('lists the views that write into a column, and those that only use its rows', async () => {
 		jest

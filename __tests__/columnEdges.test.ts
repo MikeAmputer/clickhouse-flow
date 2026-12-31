@@ -1,5 +1,5 @@
 import { SchemaModel } from '@/app/schema/SchemaModel';
-import { resolveColumnLineage, type ColumnLineage, type TableGap } from '@/app/schema/columnEdges';
+import { type ColumnEdge, resolveColumnLineage, type ColumnLineage, type TableGap } from '@/app/schema/columnEdges';
 import type { ChColumn } from '@/app/db/columns';
 import type { ChTable } from '@/app/db/tables';
 
@@ -252,34 +252,132 @@ describe('tables', () => {
 		]);
 	});
 
-	test('a Distributed table reads from its local table, and also writes to it if something writes there', () => {
+	test('who reads a materialized view with TO gets the columns of its target, with the same expression', () => {
+		const lineage: ColumnLineage = resolve(
+			defineTable('raw', 'id'),
+			defineTable('stored', "id; day MATERIALIZED 'x'; label ALIAS 'y'"),
+			defineMaterializedView('stored_mv', 'id; day; label', 'TO shop.stored', 'SELECT id FROM shop.raw'),
+			defineView(
+				'report',
+				'n; day; label',
+				'SELECT sum(id) AS n, day, label FROM shop.stored_mv WHERE id > 1 GROUP BY day, label',
+			),
+		);
+		const read: ColumnEdge[] = lineage.edges.filter(({ through }) => through);
+
+		expect(describeEdges(lineage).filter((edge) => edge.startsWith('stored_mv.') && edge.includes('report'))).toEqual([
+			'stored_mv.label > report.label copy query',
+		]);
+		expect(describeEdges({ ...lineage, edges: read })).toEqual([
+			'stored.id > report.n aggregate query',
+			'stored.day > report.day copy query',
+		]);
+		expect(read.map(({ through }) => through)).toEqual(['shop.stored_mv', 'shop.stored_mv']);
+		expect(read[0].expressions).toMatchObject([{ text: 'sum(id)' }]);
+		expect(
+			lineage.influences
+				.filter(({ source }) => source.table === 'shop.stored')
+				.map(({ source, kind }) => [source.column, kind]),
+		).toEqual([
+			['id', 'filter'],
+			['day', 'group'],
+		]);
+	});
+
+	test.each([
+		['a Buffer', "Buffer('shop', 'stored', 1, 10, 60, 100, 10000, 100000, 10000000)", undefined],
+		['a Distributed table', "Distributed('main', 'shop', 'stored')", 'shop.pass'],
+	])('who reads %s gets its columns and those of the table behind it', (_, engine, distributed) => {
+		const { edges, influences }: ColumnLineage = resolve(
+			defineTable('raw', 'id'),
+			defineTable('stored', 'id'),
+			defineTable('pass', 'id', engine),
+			defineMaterializedView('writer', 'id', 'TO shop.pass', 'SELECT id FROM shop.raw'),
+			defineView('report', 'id', 'SELECT id FROM shop.pass WHERE id > 1'),
+		);
+
+		expect(
+			edges
+				.filter(({ target }) => target.table === 'shop.report')
+				.map((edge) => [edge.source.table, edge.through, edge.distributed]),
+		).toEqual([
+			['shop.pass', undefined, undefined],
+			['shop.stored', 'shop.pass', distributed],
+		]);
+		expect(
+			influences.map((influence) => [
+				influence.source.table,
+				influence.through,
+				influence.distributed,
+				influence.repeats,
+			]),
+		).toEqual([
+			['shop.pass', undefined, undefined, undefined],
+			['shop.stored', 'shop.pass', distributed, 'shop.pass'],
+		]);
+	});
+
+	test('a chain of materialized views is read from the last table', () => {
+		const { edges }: ColumnLineage = resolve(
+			defineTable('raw', 'id'),
+			defineTable('stored', 'id'),
+			defineMaterializedView('second', 'id', 'TO shop.stored', 'SELECT id FROM shop.raw'),
+			defineMaterializedView('first', 'id', 'TO shop.second', 'SELECT id FROM shop.raw'),
+			defineView('report', 'id', 'SELECT id FROM shop.first'),
+		);
+
+		expect(
+			edges.filter(({ target }) => target.table === 'shop.report').map((edge) => [edge.source.table, edge.through]),
+		).toEqual([['shop.stored', 'shop.first']]);
+	});
+
+	test('a Distributed table reads from its local table, or writes to it if something writes there', () => {
 		const distributed: TestObject = defineTable('all_ids', 'id', "Distributed('main', 'shop', 'orders')");
 		const view: TestObject = defineMaterializedView('ids_mv', 'id', 'TO shop.all_ids', 'SELECT id FROM shop.source');
 
-		expect(describeEdges(resolve(orders, distributed))).toEqual(['orders.id > all_ids.id copy write']);
+		expect(describeEdges(resolve(orders, distributed))).toEqual(['orders.id > all_ids.id copy distributed']);
 		expect(describeEdges(resolve(orders, distributed, view, defineTable('source', 'id')))).toEqual([
 			'source.id > ids_mv.id copy query',
 			'ids_mv.id > all_ids.id copy write',
-			'all_ids.id > orders.id copy write',
-			'orders.id > all_ids.id copy write',
+			'all_ids.id > orders.id copy distributed',
 		]);
+	});
+
+	test('a Distributed table and its local table are told apart, whichever is the source', () => {
+		const objects: TestObject[] = [
+			defineTable('stored', 'id'),
+			defineTable('all_ids', 'id', "Distributed('main', 'shop', 'stored')"),
+		];
+		const view: TestObject = defineMaterializedView('ids_mv', 'id', 'TO shop.all_ids', 'SELECT id FROM shop.source');
+		const localTablesOf = (edges: ColumnEdge[]): (string | undefined)[] =>
+			edges.filter(({ via }) => via === 'distributed').map(({ localTable }) => localTable);
+		const written: ColumnLineage = resolve(...objects, view, defineTable('source', 'id'));
+
+		expect(localTablesOf(resolve(...objects).edges)).toEqual(['shop.stored']);
+		expect(localTablesOf(written.edges)).toEqual(['shop.stored']);
+		expect(localTablesOf(written.distributedReads.edges)).toEqual(['shop.stored']);
 	});
 });
 
 test('a Distributed table reads an ALIAS of its local table, but does not write it', () => {
-	const edges: string[] = describeEdges(
-		resolve(
-			defineTable('local', 'id; day ALIAS now()'),
-			defineTable('all', 'id; day', "Distributed('cluster', 'shop', 'local')"),
-			defineTable('input', 'id', "Buffer('shop', 'all', 1, 10, 60, 100, 10000, 100000, 10000000)"),
-		),
+	const local: TestObject = defineTable('local', 'id; day ALIAS now()');
+	const all: TestObject = defineTable('all', 'id; day', "Distributed('cluster', 'shop', 'local')");
+	const input: TestObject = defineTable(
+		'input',
+		'id',
+		"Buffer('shop', 'all', 1, 10, 60, 100, 10000, 100000, 10000000)",
 	);
+	const report: TestObject = defineView('report', 'day', 'SELECT day FROM shop.all');
 
-	expect(edges).toEqual([
+	expect(describeEdges(resolve(local, all))).toEqual([
+		'local.id > all.id copy distributed',
+		'local.day > all.day copy distributed',
+	]);
+	expect(describeEdges(resolve(local, all, input, report))).toEqual([
+		'all.day > report.day copy query',
+		'local.day > report.day copy query',
 		'input.id > all.id copy write',
-		'all.id > local.id copy write',
-		'local.id > all.id copy write',
-		'local.day > all.day copy write',
+		'all.id > local.id copy distributed',
 	]);
 });
 
@@ -399,9 +497,9 @@ describe('dictionaries', () => {
 		["TABLE 'other'", 'shop.other', []],
 	])('a dictionary from another server only may read a table with this name: %s', (source, name, columns) => {
 		const objects: TestObject[] = [orders, defineDictionary('d', 'id', `HOST 'other.example.com' ${source}`)];
-		const { gaps, ...followed }: ColumnLineage = resolve(...objects);
+		const { gaps, edges, influences }: ColumnLineage = resolve(...objects);
 
-		expect(followed).toEqual({ edges: [], influences: [] });
+		expect({ edges, influences }).toEqual({ edges: [], influences: [] });
 		expect(gaps).toMatchObject([{ table: 'shop.d', kind: 'other-server', name }]);
 		expect(listPassed(gaps[0].mayRead, objects)).toEqual(columns);
 	});
@@ -495,15 +593,33 @@ describe('gaps', () => {
 			['mv: missing-target shop.lost'],
 		],
 		[
+			'the target of a materialized view that another view reads',
+			[
+				orders,
+				defineMaterializedView('mv', 'id', 'TO shop.lost', 'SELECT id FROM shop.orders'),
+				defineView('v', 'id', 'SELECT id FROM shop.mv'),
+				defineMaterializedView('on_mv', 'id', 'TO shop.orders', 'SELECT id FROM shop.mv'),
+			],
+			['mv: missing-target shop.lost', 'v: missing-table shop.lost'],
+		],
+		[
 			'the target of a Buffer',
 			[defineTable('b', 'id', "Buffer('shop', 'lost', 1, 10, 60, 100, 10000, 100000, 10000000)")],
 			['b: missing-target shop.lost'],
 		],
+		[
+			'the target of a Buffer that a view reads',
+			[
+				defineTable('b', 'id', "Buffer('shop', 'lost', 1, 10, 60, 100, 10000, 100000, 10000000)"),
+				defineView('v', 'id', 'SELECT id FROM shop.b'),
+			],
+			['b: missing-target shop.lost', 'v: missing-table shop.lost'],
+		],
 		['the local table of a Distributed table', [distributed], ['all: missing-local-table shop.lost']],
 		[
-			'the local table of a Distributed table that a view writes to',
-			[orders, distributed, writer],
-			['all: missing-local-table shop.lost', 'all: missing-target shop.lost'],
+			'the local table of a Distributed table that a view writes to, and another one reads',
+			[orders, distributed, writer, defineView('v', 'id', 'SELECT id FROM shop.all')],
+			['all: missing-target shop.lost', 'v: missing-local-table shop.lost'],
 		],
 		['the table of a dictionary', [defineDictionary('d', 'id', "TABLE 'lost'")], ['d: missing-table shop.lost']],
 		[

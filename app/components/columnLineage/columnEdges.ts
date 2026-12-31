@@ -1,6 +1,7 @@
 import { MarkerType, type Edge } from '@xyflow/react';
 import type { CSSProperties } from 'react';
-import type { InfluenceEdgeStyle } from '@/app/config';
+import type { DistributedEdgeStyle, InfluenceEdgeStyle } from '@/app/config';
+import { lineStrokes } from '@/app/components/edges/lineStrokes';
 import { handleId } from '@/app/components/TableNode';
 import type { ColumnLineEdge } from './ColumnLine';
 import { lineColors } from './colors';
@@ -8,15 +9,22 @@ import type { TraceLine } from './traceView';
 
 const defaultStroke: CSSProperties = { strokeDasharray: '2 4' };
 
-const influenceStrokes: Record<InfluenceEdgeStyle, CSSProperties> = {
-	NONE: {},
-	COMMON: {},
-	DASHED: { strokeDasharray: '6 4' },
-	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round' },
+export type ColumnLineStyles = {
+	influence: InfluenceEdgeStyle;
+	distributed: DistributedEdgeStyle;
 };
 
-export function toColumnEdges(lines: readonly TraceLine[], influenceStyle: InfluenceEdgeStyle): Edge[] {
-	return lines.map(({ id, source, target, kind, isDefault }): ColumnLineEdge => {
+export function toColumnEdges(lines: readonly TraceLine[], { influence, distributed }: ColumnLineStyles): Edge[] {
+	const composeStroke = ({ kind, isDefault, isLink }: TraceLine): CSSProperties => {
+		if (isDefault) {
+			return defaultStroke;
+		}
+
+		return isLink ? lineStrokes[distributed] : kind === 'influence' ? lineStrokes[influence] : {};
+	};
+
+	return lines.map((line): ColumnLineEdge => {
+		const { id, source, target, kind, isLink }: TraceLine = line;
 		const color: string = lineColors[kind];
 
 		return {
@@ -34,9 +42,9 @@ export function toColumnEdges(lines: readonly TraceLine[], influenceStyle: Influ
 			style: {
 				stroke: color,
 				strokeWidth: 2,
-				...(isDefault ? defaultStroke : kind === 'influence' ? influenceStrokes[influenceStyle] : {}),
+				...composeStroke(line),
 			},
-			markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
+			markerEnd: isLink ? undefined : { type: MarkerType.ArrowClosed, width: 14, height: 14, color },
 		};
 	});
 }

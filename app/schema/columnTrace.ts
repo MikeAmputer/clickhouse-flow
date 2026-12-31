@@ -17,6 +17,12 @@
  * `mayRead` and `mayWrite` of a gap say if an object may use a column without a link, as in merge('shop', '^orders'). Such a
  * gap counts if a column of the path passes: downstream if it may be read, and upstream if it may be written.
  *
+ * An influence with `repeats` counts only without the one that it repeats.
+ *
+ * If the picked table is a Distributed table that is written, its local table is upstream too, because a read returns its
+ * rows. No other path may use this step, see `distributedReads` in columnEdges.ts. `returnedTables` are the tables behind a
+ * picked materialized view or Buffer, if something reads their rows through it.
+ *
  * `isTruncated` is true if there are more columns behind the depth limit.
  */
 import {
@@ -28,11 +34,12 @@ import {
 } from './columnEdges';
 import type { ColumnRef } from './columnLineage';
 import type { ColumnTest } from './possibleReads';
-import type { SchemaModel, TableEdge } from './SchemaModel';
+import { listReturnedTables, type FlowEdge, type SchemaModel } from './SchemaModel';
 
 export type ColumnFlow = {
 	lineage: ColumnLineage;
-	tableEdges: TableEdge[];
+	tableEdges: FlowEdge[];
+	rowlessViews: ReadonlySet<string>;
 };
 
 export type TraceDirection = 'upstream' | 'downstream';
@@ -46,6 +53,8 @@ export type ColumnPath = {
 
 export type ColumnTrace = Record<TraceDirection, ColumnPath> & {
 	start: ColumnRef;
+	returnedTables: string[];
+	keepsRows: boolean;
 };
 
 export type EdgeEnd = 'source' | 'target';
@@ -72,11 +81,21 @@ export const farEnds: Record<TraceDirection, EdgeEnd> = { upstream: 'source', do
 export const keyOfColumn = ({ table, column }: ColumnRef): string => JSON.stringify([table, column]);
 
 export function composeColumnFlow(model: SchemaModel, maxSteps: number): ColumnFlow {
-	return { lineage: resolveColumnLineage(model, maxSteps), tableEdges: model.getDataFlow() };
+	return {
+		lineage: resolveColumnLineage(model, maxSteps),
+		tableEdges: model.getDataFlow(),
+		rowlessViews: new Set(
+			[...model.getEntries()].filter(([, { definition }]) => definition.viewTarget).map(([name]) => name),
+		),
+	};
 }
 
-export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRef, maxDepth = Infinity): ColumnTrace {
-	const up: Walk = walk(lineage.edges, start, 'upstream', maxDepth);
+export function traceColumn(
+	{ lineage, tableEdges, rowlessViews }: ColumnFlow,
+	start: ColumnRef,
+	maxDepth = Infinity,
+): ColumnTrace {
+	const up: Walk = walk(addDistributedReads(lineage, start), start, 'upstream', maxDepth);
 	const down: Walk = walk(lineage.edges, start, 'downstream', maxDepth);
 	const mayUse = (test: ColumnTest | undefined, { columns }: Walk): boolean =>
 		test !== undefined && [...columns.values()].some(test);
@@ -86,21 +105,30 @@ export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRe
 
 	return {
 		start,
+		returnedTables: listReturnedTables(tableEdges, start.table),
+		keepsRows: !rowlessViews.has(start.table),
 		upstream: {
 			edges: up.edges,
-			influences: lineage.influences.filter(({ target }) => up.tables.has(target)),
-			gaps: lineage.gaps.filter(
-				({ table, kind, name, mayWrite }) =>
-					(up.tables.has(table) &&
-						kind !== 'missing-target' &&
-						(kind !== 'unmatched-column' || up.columns.has(keyOfColumn({ table, column: name })))) ||
-					mayUse(mayWrite, up),
-			),
+			influences: lineage.influences.filter(({ target, repeats }) => up.tables.has(target) && !repeats),
+			gaps: [
+				...lineage.gaps.filter(
+					({ table, kind, name, mayWrite }) =>
+						(up.tables.has(table) &&
+							kind !== 'missing-target' &&
+							(kind !== 'unmatched-column' || up.columns.has(keyOfColumn({ table, column: name })))) ||
+						mayUse(mayWrite, up),
+				),
+				...lineage.distributedReads.gaps.filter(({ table }) => table === start.table),
+			],
 			isTruncated: up.isTruncated,
 		},
 		downstream: {
 			edges: down.edges,
-			influences: lineage.influences.filter(({ source }) => down.columns.has(keyOfColumn(source))),
+			influences: lineage.influences.filter(
+				({ source, repeats }) =>
+					down.columns.has(keyOfColumn(source)) &&
+					!(repeats && down.columns.has(keyOfColumn({ table: repeats, column: source.column }))),
+			),
 			gaps: lineage.gaps.filter(
 				({ table, kind, columns, mayRead }) =>
 					(kind === 'missing-target'
@@ -112,6 +140,19 @@ export function traceColumn({ lineage, tableEdges }: ColumnFlow, start: ColumnRe
 			isTruncated: down.isTruncated,
 		},
 	};
+}
+
+function addDistributedReads({ edges, distributedReads }: ColumnLineage, start: ColumnRef): ColumnEdge[] {
+	const key: string = keyOfColumn(start);
+	const reads: ColumnEdge[] = distributedReads.edges.filter(({ target }) => keyOfColumn(target) === key);
+	const locals: ReadonlySet<string> = new Set(reads.map(({ source }) => keyOfColumn(source)));
+
+	return reads.length === 0
+		? edges
+		: [
+				...edges.filter(({ source, target }) => keyOfColumn(source) !== key || !locals.has(keyOfColumn(target))),
+				...reads,
+			];
 }
 
 function walk(edges: readonly ColumnEdge[], start: ColumnRef, direction: TraceDirection, maxDepth: number): Walk {

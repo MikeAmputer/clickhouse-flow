@@ -1,7 +1,8 @@
 /**
  * Prepares a trace for people and agents. The panel of the canvas and MCP use it.
  *
- *   InfluenceSummary   one column and one table that it influences, with all kinds and conditions
+ *   InfluenceSummary   one column and one table that it influences, with all kinds and conditions. It has `through` only if
+ *                      the table never reads the column directly
  *   GapSummary         a table and why its lineage may be incomplete, each only once
  *   ExplainedTable     what the names in the expressions of one view stand for, each only once
  */
@@ -14,6 +15,7 @@ export type InfluenceSummary = {
 	target: string;
 	kinds: InfluenceKind[];
 	conditions: InfluenceCondition[];
+	through?: string;
 };
 
 export type GapSummary = {
@@ -29,9 +31,9 @@ export type ExplainedTable = {
 export function summarizeInfluences(influences: readonly TableInfluence[]): InfluenceSummary[] {
 	const summaries: Map<string, InfluenceSummary> = new Map();
 
-	influences.forEach(({ source, target, kind, conditions }) => {
+	influences.forEach(({ source, target, kind, conditions, through }) => {
 		const key: string = JSON.stringify([source.table, source.column, target]);
-		const known: InfluenceSummary = summaries.get(key) ?? { source, target, kinds: [], conditions: [] };
+		const known: InfluenceSummary = summaries.get(key) ?? { source, target, kinds: [], conditions: [], through };
 
 		summaries.set(key, {
 			...known,
@@ -44,6 +46,7 @@ export function summarizeInfluences(influences: readonly TableInfluence[]): Infl
 					]),
 				).values(),
 			],
+			through: known.through === through ? through : undefined,
 		});
 	});
 

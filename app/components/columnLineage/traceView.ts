@@ -6,8 +6,17 @@
  *   CanvasTrace    the columns to color, by table, and the lines between them. A table without colored columns is only
  *                  influenced by the path. A line to `column: null` ends at the header of the table
  *   TraceStep      a row in the tree of the panel. A column that is used twice is opened only once: `isRepeated` marks
- *                  the other places. `openLevels` are the levels with more columns below this row
+ *                  the other places. `openLevels` are the levels with more columns below this row. `through` is the
+ *                  object that the definition names, if ClickHouse reads the table behind it. `pair` is the other table,
+ *                  if this one is a Distributed table and that one is its local table, or the other way round
  *   ExpressionPart a piece of an expression. A name that needs an explanation is a piece of its own
+ *
+ * A Distributed table and its local table are shown as one step, a link without an arrow. `linkDistributed` replaces an
+ * edge from the local table to a reader:
+ *
+ *   visits_local > report    becomes    visits_local - visits > report
+ *
+ * An influence of the local table starts at the Distributed table in the same way.
  */
 import type {
 	ColumnEdge,
@@ -15,8 +24,10 @@ import type {
 	ExplainedText,
 	Explanation,
 	InfluenceCondition,
+	TableInfluence,
 } from '@/app/schema/columnEdges';
 import type { ColumnRef, InfluenceKind, Transform } from '@/app/schema/columnLineage';
+import { summarizeInfluences, type InfluenceSummary } from '@/app/schema/columnSummary';
 import {
 	farEnds,
 	keyOfColumn,
@@ -38,6 +49,8 @@ export type ExpressionPart = {
 	explanations: Explanation[];
 };
 
+type LinkedPath = Pick<ColumnPath, 'edges' | 'influences'>;
+
 export type ColumnRole = 'start' | TraceDirection | 'influence';
 
 export type ColumnMark = {
@@ -56,6 +69,7 @@ export type TraceLine = {
 	target: LineEnd;
 	kind: TraceDirection | 'influence';
 	isDefault: boolean;
+	isLink: boolean;
 };
 
 export type CanvasTrace = {
@@ -63,10 +77,17 @@ export type CanvasTrace = {
 	lines: TraceLine[];
 };
 
+export type DistributedPair = {
+	table: string;
+	isLocal: boolean;
+};
+
 export type TraceStep = {
 	column: ColumnRef;
 	depth: number;
 	origin: ColumnOrigin | null;
+	through: string | null;
+	pair: DistributedPair | null;
 	isRepeated: boolean;
 	hasNext: boolean;
 	openLevels: readonly number[];
@@ -77,6 +98,11 @@ export const traceDirections: readonly TraceDirection[] = ['upstream', 'downstre
 export const transformMarks: Record<Transform, string | null> = { copy: null, derive: 'ƒ', aggregate: 'Σ' };
 
 const strengths: Record<Transform, number> = { copy: 0, derive: 1, aggregate: 2 };
+
+const throughTexts: Record<TraceDirection, string> = {
+	upstream: 'Read through',
+	downstream: 'Reads it through',
+};
 
 const influenceVerbs: Record<InfluenceKind, string> = {
 	filter: 'filters',
@@ -140,9 +166,86 @@ export function findOrigin(edges: readonly ColumnEdge[], column: ColumnRef): Col
 	};
 }
 
+const keyOfEdge = ({ source, target }: Pick<ColumnEdge, 'source' | 'target'>): string =>
+	JSON.stringify([keyOfColumn(source), keyOfColumn(target)]);
+
+export function linkDistributed({ edges, influences }: LinkedPath, direction: TraceDirection): LinkedPath {
+	const known: ReadonlySet<string> = new Set(edges.map(keyOfEdge));
+	const links: Map<string, ColumnEdge> = new Map();
+	const readers: ColumnEdge[] = [];
+
+	const addLink = (source: ColumnRef, linked: ColumnRef): void => {
+		links.set(keyOfColumn(source), {
+			source,
+			target: linked,
+			transform: 'copy',
+			via: 'distributed',
+			expressions: [],
+			explanations: [],
+			localTable: source.table,
+		});
+	};
+	const isKnown = (source: ColumnRef, linked: ColumnRef): boolean =>
+		known.has(keyOfEdge({ source: linked, target: source }));
+
+	edges.forEach(({ distributed, ...edge }) => {
+		if (!distributed) {
+			return;
+		}
+
+		const { source, through }: ColumnEdge = edge;
+		const linked: ColumnRef = { table: distributed, column: source.column };
+		const reader: ColumnEdge = {
+			...edge,
+			source: linked,
+			through: through === distributed ? undefined : through,
+		};
+
+		if (direction === 'upstream' || !isKnown(source, linked)) {
+			addLink(source, linked);
+		}
+
+		if (!known.has(keyOfEdge(reader))) {
+			readers.push(reader);
+		}
+	});
+
+	const linkedInfluences: TableInfluence[] = influences.map(({ distributed, ...influence }) => {
+		if (!distributed) {
+			return influence;
+		}
+
+		const { source }: TableInfluence = influence;
+		const linked: ColumnRef = { table: distributed, column: source.column };
+
+		if (direction === 'downstream' && !isKnown(source, linked)) {
+			addLink(source, linked);
+		}
+
+		return { ...influence, source: linked };
+	});
+
+	const replaced: ReadonlySet<string> = new Set(
+		[...links.values()].map(({ source, target }) => keyOfEdge({ source: target, target: source })),
+	);
+
+	return {
+		edges: [
+			...edges.filter((edge) => !edge.distributed && !replaced.has(keyOfEdge(edge))),
+			...links.values(),
+			...readers,
+		],
+		influences: linkedInfluences,
+	};
+}
+
 export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean): CanvasTrace {
 	const tables: Map<string, Map<string, ColumnMark>> = new Map();
 	const lines: Map<string, TraceLine> = new Map();
+	const paths: [TraceDirection, LinkedPath][] = traceDirections.map((direction) => [
+		direction,
+		linkDistributed(trace[direction], direction),
+	]);
 
 	const markTable = (table: string): Map<string, ColumnMark> => {
 		const columns: Map<string, ColumnMark> = tables.get(table) ?? new Map<string, ColumnMark>();
@@ -160,41 +263,52 @@ export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean)
 		}
 	};
 
-	const addLine = ({ source, target, kind, isDefault }: Omit<TraceLine, 'id'>): void => {
-		const id = `column:${JSON.stringify([source.table, source.column, target.table, target.column])}`;
+	const addLine = ({ source, target, kind, isDefault, isLink }: Omit<TraceLine, 'id'>): void => {
+		const ends: LineEnd[] = isLink && target.table < source.table ? [target, source] : [source, target];
+		const id = `column:${JSON.stringify(ends.flatMap(({ table, column }) => [table, column]))}`;
 		const known: TraceLine | undefined = lines.get(id);
 
 		if (!known || (known.isDefault && !isDefault)) {
-			lines.set(id, { id, source, target, kind, isDefault });
+			lines.set(id, { id, source, target, kind, isDefault, isLink });
 		}
 	};
 
 	markColumn(trace.start, 'start', trace.upstream.edges);
 
-	traceDirections.forEach((direction) => {
-		const { edges }: ColumnPath = trace[direction];
-
+	paths.forEach(([direction, { edges }]) => {
 		edges.forEach((edge) => {
+			const { source, target, via }: ColumnEdge = edge;
+
 			markColumn(edge[farEnds[direction]], direction, edges);
-			addLine({ source: edge.source, target: edge.target, kind: direction, isDefault: edge.via === 'default' });
+			addLine({ source, target, kind: direction, isDefault: via === 'default', isLink: via === 'distributed' });
 		});
 	});
 
 	if (showsInfluences) {
-		traceDirections
-			.flatMap((direction) => trace[direction].influences)
+		paths
+			.flatMap(([, { influences }]) => influences)
 			.forEach(({ source, target }) => {
 				markColumn(source, 'influence', []);
 				markTable(target);
-				addLine({ source, target: { table: target, column: null }, kind: 'influence', isDefault: false });
+				addLine({
+					source,
+					target: { table: target, column: null },
+					kind: 'influence',
+					isDefault: false,
+					isLink: false,
+				});
 			});
 	}
 
 	return { tables, lines: [...lines.values()] };
 }
 
+export function listInfluences(trace: ColumnTrace, direction: TraceDirection): InfluenceSummary[] {
+	return summarizeInfluences(linkDistributed(trace[direction], direction).influences);
+}
+
 export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceStep[] {
-	const { edges }: ColumnPath = trace[direction];
+	const { edges }: LinkedPath = linkDistributed(trace[direction], direction);
 	const near: EdgeEnd = nearEnds[direction];
 	const far: EdgeEnd = farEnds[direction];
 	const opened: Set<string> = new Set();
@@ -217,12 +331,18 @@ export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceS
 			const isOpened: boolean = opened.has(keyOfColumn(next));
 			const hasColumns: boolean = listNext(next).length > 0;
 			const isLast: boolean = index === columns.length - 1;
+			const { through, localTable }: Partial<ColumnEdge> =
+				edges.find(
+					(edge) => keyOfColumn(edge[near]) === keyOfColumn(column) && keyOfColumn(edge[far]) === keyOfColumn(next),
+				) ?? {};
 			const openLevels: readonly number[] = depth === 0 || isLast ? outerLevels : [...outerLevels, depth - 1];
 
 			steps.push({
 				column: next,
 				depth,
 				origin: findOrigin(edges, next),
+				through: through ?? null,
+				pair: localTable ? { table: column.table, isLocal: localTable === column.table } : null,
 				isRepeated: isOpened && hasColumns,
 				hasNext: !isOpened && hasColumns,
 				openLevels,
@@ -237,6 +357,26 @@ export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceS
 	open(trace.start, 0, []);
 
 	return steps;
+}
+
+export function countColumns(steps: readonly TraceStep[], start: ColumnRef): number {
+	const keys: Set<string> = new Set(steps.map(({ column }) => keyOfColumn(column)));
+
+	keys.delete(keyOfColumn(start));
+
+	return keys.size;
+}
+
+export function describeStep(
+	{ through, pair }: Pick<TraceStep, 'through' | 'pair'>,
+	direction: TraceDirection,
+	nameOf: (table: string) => string,
+): string | null {
+	if (pair) {
+		return `${pair.isLocal ? 'Distributed over' : 'Local table of'} ${nameOf(pair.table)}`;
+	}
+
+	return through ? `${throughTexts[direction]} ${nameOf(through)}` : null;
 }
 
 export function describeInfluence(kinds: readonly InfluenceKind[]): string {

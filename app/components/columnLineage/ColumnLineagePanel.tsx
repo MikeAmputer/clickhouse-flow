@@ -1,25 +1,28 @@
-import React, { useRef } from 'react';
+import React, { useContext, useRef } from 'react';
 import { ButtonBase, IconButton, Paper } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import type { ColumnRef } from '@/app/schema/columnLineage';
 import {
 	listExplanations,
 	summarizeGaps,
-	summarizeInfluences,
 	type ExplainedTable,
 	type GapSummary,
 	type InfluenceSummary,
 } from '@/app/schema/columnSummary';
 import { keyOfColumn, type ColumnPath, type ColumnTrace, type TraceDirection } from '@/app/schema/columnTrace';
-import { menuHighlightColor } from '@/app/ui/menuColors';
+import { menuHighlightColor, menuSelectedColor } from '@/app/ui/menuColors';
 import { influenceTextColor, markColor, rowColors } from './colors';
 import ExpressionText, { OriginText } from './ExpressionText';
+import { HoveredColumnContext, HoveredColumnProvider, type HoveredColumnContextValue } from './HoveredColumn';
 import PanelSearchField from './PanelSearchField';
 import PanelSection from './PanelSection';
 import TransformMark from './TransformMark';
 import {
+	countColumns,
 	describeInfluence,
+	describeStep,
 	findOrigin,
+	listInfluences,
 	listSteps,
 	splitCondition,
 	traceDirections,
@@ -42,6 +45,7 @@ type ColumnButtonProps = Pick<ColumnLineagePanelProps, 'nameOf' | 'isOnCanvas' |
 	target?: LineEnd;
 	depth?: number;
 	openLevels?: readonly number[];
+	isStep?: boolean;
 	children?: React.ReactNode;
 };
 
@@ -50,7 +54,10 @@ type ExpressionProps = {
 	hasNext?: boolean;
 };
 
-type PathSectionProps = Omit<ColumnButtonProps, 'column' | 'target' | 'depth' | 'openLevels' | 'children'> & {
+type PathSectionProps = Omit<
+	ColumnButtonProps,
+	'column' | 'target' | 'depth' | 'openLevels' | 'isStep' | 'children'
+> & {
 	trace: ColumnTrace;
 	direction: TraceDirection;
 };
@@ -109,6 +116,14 @@ const codeStyle: React.CSSProperties = {
 	overflowWrap: 'anywhere',
 };
 
+const noteStyle: React.CSSProperties = {
+	position: 'relative',
+	paddingLeft: stepIndent,
+	color: '#777',
+	fontSize: 12,
+	lineHeight: '17px',
+};
+
 const levelLineStyle: React.CSSProperties = { position: 'absolute', width: 1, backgroundColor: '#b3b3b3' };
 
 const leftOfLevel = (level: number): number => stepPadding + level * stepIndent + levelLineOffset;
@@ -129,76 +144,103 @@ const ColumnButton: React.FC<ColumnButtonProps> = ({
 	target = column,
 	depth = 0,
 	openLevels = [],
+	isStep = false,
 	nameOf,
 	isOnCanvas,
 	onShow,
 	children,
-}) => (
-	<ButtonBase
-		disabled={!isOnCanvas(target.table)}
-		onClick={() => onShow(target)}
-		sx={{
-			display: 'block',
-			width: '100%',
-			padding: '3px 12px',
-			paddingLeft: `${stepPadding + depth * stepIndent}px`,
-			textAlign: 'left',
-			fontSize: 13,
-			overflowWrap: 'anywhere',
-			'&:hover, &.Mui-focusVisible': { backgroundColor: menuHighlightColor },
-		}}
-	>
-		{openLevels.map((level) => (
-			<span
-				key={level}
-				aria-hidden="true"
-				style={{ ...levelLineStyle, top: 0, bottom: -1, left: leftOfLevel(level) }}
-			/>
-		))}
-		{depth > 0 && (
-			<>
+}) => {
+	const { hovered, setHovered }: HoveredColumnContextValue = useContext(HoveredColumnContext);
+	const key: string | null = isStep ? keyOfColumn(column) : null;
+	const highlight = (): void => setHovered(key);
+	const clear = (): void => setHovered(null);
+
+	return (
+		<ButtonBase
+			disabled={!isOnCanvas(target.table)}
+			onClick={() => onShow(target)}
+			onMouseEnter={highlight}
+			onMouseLeave={clear}
+			onFocus={highlight}
+			onBlur={clear}
+			sx={{
+				backgroundColor: key !== null && hovered === key ? menuSelectedColor : undefined,
+				display: 'block',
+				width: '100%',
+				padding: '3px 12px',
+				paddingLeft: `${stepPadding + depth * stepIndent}px`,
+				textAlign: 'left',
+				fontSize: 13,
+				overflowWrap: 'anywhere',
+				'&:hover, &.Mui-focusVisible': { backgroundColor: menuHighlightColor },
+			}}
+		>
+			{openLevels.map((level) => (
 				<span
+					key={level}
 					aria-hidden="true"
-					style={{ ...levelLineStyle, top: 0, left: leftOfLevel(depth - 1), height: branchTop + 1 }}
+					style={{ ...levelLineStyle, top: 0, bottom: -1, left: leftOfLevel(level) }}
 				/>
-				<span
-					aria-hidden="true"
-					style={{ ...levelLineStyle, top: branchTop, left: leftOfLevel(depth - 1), width: branchWidth, height: 1 }}
-				/>
-			</>
-		)}
-		<span data-searchable>
-			<span style={{ color: 'rgba(0, 0, 0, 0.6)' }}>{nameOf(column.table)}.</span>
-			<span style={{ fontWeight: 600 }}>{column.column}</span>
-		</span>
-		{children}
-	</ButtonBase>
-);
+			))}
+			{depth > 0 && (
+				<>
+					<span
+						aria-hidden="true"
+						style={{ ...levelLineStyle, top: 0, left: leftOfLevel(depth - 1), height: branchTop + 1 }}
+					/>
+					<span
+						aria-hidden="true"
+						style={{ ...levelLineStyle, top: branchTop, left: leftOfLevel(depth - 1), width: branchWidth, height: 1 }}
+					/>
+				</>
+			)}
+			<span data-searchable>
+				<span style={{ color: 'rgba(0, 0, 0, 0.6)' }}>{nameOf(column.table)}.</span>
+				<span style={{ fontWeight: 600 }}>{column.column}</span>
+			</span>
+			{children}
+		</ButtonBase>
+	);
+};
 
 const isEmptyPath = ({ edges, gaps }: ColumnPath): boolean => edges.length === 0 && gaps.length === 0;
 
 const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }) => {
 	const steps: TraceStep[] = listSteps(trace, direction);
-	const influences: InfluenceSummary[] = summarizeInfluences(trace[direction].influences);
+	const influences: InfluenceSummary[] = listInfluences(trace, direction);
 	const { nameOf } = table;
 	const gaps: GapSummary[] = summarizeGaps(trace[direction].gaps);
 
 	return (
 		<>
 			{(steps.length > 0 || gaps.length > 0) && (
-				<PanelSection
-					kind={direction}
-					{...pathTexts[direction]}
-					count={steps.filter(({ isRepeated }) => !isRepeated).length}
-				>
+				<PanelSection kind={direction} {...pathTexts[direction]} count={countColumns(steps, trace.start)}>
 					{steps.length === 0 && <div style={{ ...plainRowStyle, color: '#777' }}>{emptyTexts[direction]}</div>}
-					{steps.map(({ column, depth, origin, isRepeated, hasNext, openLevels }, index) => (
-						<ColumnButton key={index} column={column} depth={depth} openLevels={openLevels} {...table}>
-							<TransformMark origin={origin} />
-							{isRepeated && <span style={{ marginLeft: 6, color: '#777' }}>(see above)</span>}
-							{!isRepeated && <Expression origin={origin} hasNext={hasNext} />}
-						</ColumnButton>
-					))}
+					{steps.map((step, index) => {
+						const { column, depth, origin, isRepeated, hasNext, openLevels }: TraceStep = step;
+						const note: string | null = describeStep(step, direction, nameOf);
+
+						return (
+							<ColumnButton key={index} column={column} depth={depth} openLevels={openLevels} isStep {...table}>
+								<TransformMark origin={origin} />
+								{isRepeated && keyOfColumn(column) === keyOfColumn(trace.start) && (
+									<span style={{ marginLeft: 6, color: '#777' }}>(self)</span>
+								)}
+								{note && (
+									<div style={noteStyle}>
+										{hasNext && (
+											<span
+												aria-hidden="true"
+												style={{ ...levelLineStyle, top: 0, bottom: -4, left: levelLineOffset }}
+											/>
+										)}
+										{note}
+									</div>
+								)}
+								{!isRepeated && <Expression origin={origin} hasNext={hasNext} />}
+							</ColumnButton>
+						);
+					})}
 				</PanelSection>
 			)}
 
@@ -282,13 +324,19 @@ const TraceContent: React.FC<TraceContentProps> = ({ trace, onClose, ...table })
 	const search: PanelSearch = usePanelSearch(listRef);
 
 	return (
-		<>
+		<HoveredColumnProvider>
 			<PanelSearchField search={search} onClose={onClose} />
 			<div ref={listRef} style={{ minHeight: 0, overflowY: 'auto', userSelect: 'text' }}>
 				<div style={{ backgroundColor: rowColors.start, padding: '6px 0 6px 4px' }}>
 					<ColumnButton column={trace.start} {...table}>
 						<TransformMark origin={findOrigin(trace.upstream.edges, trace.start)} />
 						<Expression origin={findOrigin(trace.upstream.edges, trace.start)} />
+						{trace.returnedTables.length > 0 && (
+							<div style={{ ...noteStyle, color: 'rgba(0, 0, 0, 0.6)' }}>
+								Reading it {trace.keepsRows ? 'also returns' : 'returns'} the rows of{' '}
+								{trace.returnedTables.map(table.nameOf).join(', ')}
+							</div>
+						)}
 					</ColumnButton>
 				</div>
 				{traceDirections.every((direction) => isEmptyPath(trace[direction])) && (
@@ -299,7 +347,7 @@ const TraceContent: React.FC<TraceContentProps> = ({ trace, onClose, ...table })
 				))}
 				<ExplanationSection trace={trace} nameOf={table.nameOf} />
 			</div>
-		</>
+		</HoveredColumnProvider>
 	);
 };
 

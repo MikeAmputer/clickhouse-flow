@@ -1,12 +1,22 @@
-import type { ColumnEdge, ExplainedText, InfluenceCondition, TableGap, TableInfluence } from '@/app/schema/columnEdges';
+import type {
+	ColumnEdge,
+	DistributedReads,
+	ExplainedText,
+	InfluenceCondition,
+	TableGap,
+	TableInfluence,
+} from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
 import { listExplanations, summarizeGaps, summarizeInfluences } from '@/app/schema/columnSummary';
 import { traceColumn, type ColumnFlow, type ColumnTrace } from '@/app/schema/columnTrace';
 import {
 	composeCanvasTrace,
+	countColumns,
 	describeInfluence,
 	describeOrigin,
+	describeStep,
 	findOrigin,
+	listInfluences,
 	listSteps,
 	splitCondition,
 	type CanvasTrace,
@@ -53,10 +63,17 @@ const composeFlow = (
 		influences = [],
 		gaps = [],
 		tables = [],
-	}: { influences?: TableInfluence[]; gaps?: TableGap[]; tables?: [string, string][] } = {},
+		distributedReads = { edges: [], gaps: [] },
+	}: {
+		influences?: TableInfluence[];
+		gaps?: TableGap[];
+		tables?: [string, string][];
+		distributedReads?: DistributedReads;
+	} = {},
 ): ColumnFlow => ({
-	lineage: { edges, influences, gaps },
+	lineage: { edges, influences, gaps, distributedReads },
 	tableEdges: tables.map(([source, target]) => ({ source, target, type: 'data' })),
+	rowlessViews: new Set(),
 });
 
 const describeEdges = (edges: ColumnEdge[]): string[] =>
@@ -188,6 +205,23 @@ describe('traceColumn', () => {
 		expect(traceColumn(flow, toRef('orders.id')).downstream.gaps).toEqual([known]);
 		expect(traceColumn(flow, toRef('orders.amount')).downstream.gaps).toEqual([]);
 		expect(traceColumn(flow, toRef('pivot.a')).upstream.gaps).toEqual([known]);
+	});
+
+	test('a condition counts once if the named object and the table behind it are both on the path', () => {
+		const flow: ColumnFlow = composeFlow(
+			[link('buffer.id', 'orders.id', { via: 'write' }), link('buffer.id', 'view.id')],
+			{
+				influences: [influence('buffer.id', 'view'), { ...influence('orders.id', 'view'), repeats: 'buffer' }],
+			},
+		);
+		const listDown = (start: string): string[] =>
+			traceColumn(flow, toRef(start)).downstream.influences.map(({ source }) => source.table);
+
+		expect(listDown('buffer.id')).toEqual(['buffer']);
+		expect(listDown('orders.id')).toEqual(['orders']);
+		expect(traceColumn(flow, toRef('view.id')).upstream.influences.map(({ source }) => source.table)).toEqual([
+			'buffer',
+		]);
 	});
 
 	test('a table without a link counts for the columns that it may read or write', () => {
@@ -408,6 +442,149 @@ describe('listSteps', () => {
 		]);
 	});
 
+	describe('a Distributed table that is written', () => {
+		const edges = [
+			link('input.id', 'all.id', { via: 'write' }),
+			link('all.id', 'local.id', { via: 'distributed', localTable: 'local' }),
+			link('other.id', 'local.id', { via: 'write' }),
+			link('all.id', 'report.id'),
+			link('local.id', 'report.id', { through: 'all', distributed: 'all' }),
+			link('time.day', 'local.day'),
+			link('all.day', 'report.day'),
+			link('local.day', 'report.day', { through: 'all', distributed: 'all' }),
+		];
+		const flow: ColumnFlow = composeFlow(edges, {
+			distributedReads: {
+				edges: [
+					link('local.id', 'all.id', { via: 'distributed', localTable: 'local' }),
+					link('local.day', 'all.day', { via: 'distributed', localTable: 'local' }),
+				],
+				gaps: [{ table: 'all', kind: 'missing-local-table', name: 'lost' }],
+			},
+		});
+		const stepsOf = (start: string, direction: 'upstream' | 'downstream'): string[] =>
+			listSteps(traceColumn(flow, toRef(start)), direction).map(
+				({ column, depth, through }) => `${depth} ${toText(column)}${through ? ` through ${through}` : ''}`,
+			);
+
+		test.each<[string, 'upstream' | 'downstream', string[]]>([
+			['report.id', 'upstream', ['0 all.id', '1 input.id', '1 local.id', '2 other.id']],
+			['report.day', 'upstream', ['0 all.day', '1 local.day', '2 time.day']],
+			['all.id', 'upstream', ['0 input.id', '0 local.id', '1 other.id']],
+			['all.day', 'upstream', ['0 local.day', '1 time.day']],
+			['local.id', 'upstream', ['0 all.id', '1 input.id', '0 other.id']],
+			['input.id', 'downstream', ['0 all.id', '1 local.id', '1 report.id']],
+			['other.id', 'downstream', ['0 local.id', '1 all.id', '2 report.id']],
+			['all.id', 'downstream', ['0 local.id', '0 report.id']],
+			['local.id', 'downstream', ['0 all.id', '1 report.id']],
+		])('is one step with its local table: %s %s', (start, direction, expected) => {
+			expect(stepsOf(start, direction)).toEqual(expected);
+		});
+
+		test.each<[string, 'upstream' | 'downstream', string]>([
+			['all.id', 'upstream', 'local: Local table of db.all'],
+			['all.id', 'downstream', 'local: Local table of db.all'],
+			['local.id', 'upstream', 'all: Distributed over db.local'],
+			['local.id', 'downstream', 'all: Distributed over db.local'],
+			['report.id', 'upstream', 'local: Local table of db.all'],
+			['other.id', 'downstream', 'all: Distributed over db.local'],
+		])('says how the two tables belong together: %s %s', (start, direction, expected) => {
+			const notes: string[] = listSteps(traceColumn(flow, toRef(start)), direction).flatMap((step) => {
+				const note: string | null = describeStep(step, direction, (table) => `db.${table}`);
+
+				return note === null ? [] : [`${step.column.table}: ${note}`];
+			});
+
+			expect(notes).toEqual([expected]);
+		});
+
+		test('has one link to its local table, and no line from there to a reader', () => {
+			const linesOf = (start: string): string[] =>
+				composeCanvasTrace(traceColumn(flow, toRef(start)), false).lines.map(
+					({ source, target, isLink }) => `${source.table} ${isLink ? '-' : '>'} ${target.table}`,
+				);
+
+			expect(linesOf('report.id').sort()).toEqual(['all > report', 'input > all', 'local - all', 'other > local']);
+			expect(linesOf('all.id').sort()).toEqual(['all > report', 'input > all', 'local - all', 'other > local']);
+		});
+
+		describe('influences', () => {
+			const local = { through: 'all', distributed: 'all', repeats: 'all' };
+			const describeLines = (trace: ColumnTrace): string[] =>
+				composeCanvasTrace(trace, true)
+					.lines.map(({ source, target, isLink }) => `${toText(source)} ${isLink ? '-' : '>'} ${toText(target)}`)
+					.sort();
+			const describeInfluences = (trace: ColumnTrace, direction: 'upstream' | 'downstream'): string[] =>
+				listInfluences(trace, direction).map(({ source, target }) => `${toText(source)} ${target}`);
+
+			test.each<[string, 'upstream' | 'downstream']>([
+				['all.id', 'downstream'],
+				['local.id', 'downstream'],
+				['other.id', 'downstream'],
+				['report.id', 'upstream'],
+			])('start at the Distributed table, once: %s', (start, direction) => {
+				const trace = traceColumn(
+					composeFlow(edges, {
+						influences: [influence('all.id', 'report'), { ...influence('local.id', 'report'), ...local }],
+					}),
+					toRef(start),
+				);
+
+				expect(describeInfluences(trace, direction)).toEqual(['all.id report']);
+				expect(describeLines(trace).filter((line) => line.endsWith('null'))).toEqual(['all.id > report.null']);
+			});
+
+			test('link the local table to the Distributed table if no value is read', () => {
+				const trace = traceColumn(
+					composeFlow([], {
+						influences: [influence('all.id', 'total'), { ...influence('local.id', 'total'), ...local }],
+					}),
+					toRef('local.id'),
+				);
+
+				expect(describeSteps(trace, 'downstream')).toEqual(['all.id']);
+				expect(describeLines(trace)).toEqual(['all.id > total.null', 'local.id - all.id']);
+			});
+
+			test('start at both tables if the reader names both', () => {
+				const trace = traceColumn(
+					composeFlow([], {
+						influences: [
+							influence('local.id', 'pairs', 'join'),
+							influence('all.id', 'pairs', 'join'),
+							{ ...influence('local.id', 'pairs', 'join'), ...local },
+						],
+					}),
+					toRef('local.id'),
+				);
+
+				expect(describeInfluences(trace, 'downstream')).toEqual(['local.id pairs', 'all.id pairs']);
+			});
+		});
+
+		test('has a gap if its local table is not loaded, but a materialized view on its inserts has none', () => {
+			const gapsOf = (start: string): string[] => traceColumn(flow, toRef(start)).upstream.gaps.map(({ kind }) => kind);
+
+			expect(gapsOf('all.id')).toEqual(['missing-local-table']);
+			expect(gapsOf('report.id')).toEqual([]);
+		});
+	});
+
+	test('a table that is read through another object names this object', () => {
+		const edges = [link('mv.id', 'report.id'), link('orders.id', 'report.id', { through: 'mv' })];
+		const describeThrough = (start: string, direction: 'upstream' | 'downstream'): unknown[] =>
+			listSteps(traceColumn(composeFlow(edges), toRef(start)), direction).map((step) => [
+				step.column.table,
+				describeStep(step, direction, (table) => table),
+			]);
+
+		expect(describeThrough('report.id', 'upstream')).toEqual([
+			['mv', null],
+			['orders', 'Read through mv'],
+		]);
+		expect(describeThrough('orders.id', 'downstream')).toEqual([['report', 'Reads it through mv']]);
+	});
+
 	test('a cycle ends at the start', () => {
 		const edges = [link('a.id', 'b.id'), link('b.id', 'a.id')];
 
@@ -415,6 +592,22 @@ describe('listSteps', () => {
 			'b.id',
 			'  a.id (repeated)',
 		]);
+	});
+
+	test('a column that is listed twice counts once, and the picked column does not count', () => {
+		const count = (edges: ColumnEdge[], start: string): number => {
+			const trace: ColumnTrace = traceColumn(composeFlow(edges), toRef(start));
+
+			return countColumns(listSteps(trace, 'downstream'), trace.start);
+		};
+
+		expect(
+			count(
+				[link('buffer.id', 'total.id'), link('buffer.id', 'orders.id'), link('orders.id', 'total.id')],
+				'buffer.id',
+			),
+		).toBe(2);
+		expect(count([link('a.id', 'b.id'), link('b.id', 'a.id')], 'a.id')).toBe(1);
 	});
 });
 
@@ -431,6 +624,17 @@ describe('influences in the panel', () => {
 			['totals', ['filter', 'group']],
 			['report', ['join']],
 		]);
+	});
+
+	test('a table is read through an object only if it is never read directly', () => {
+		const direct = influence('orders.id', 'report');
+		const indirect = { ...influence('orders.id', 'report', 'join'), through: 'queue' };
+		const throughOf = (influences: TableInfluence[]): (string | undefined)[] =>
+			summarizeInfluences(influences).map(({ through }) => through);
+
+		expect(throughOf([indirect, indirect])).toEqual(['queue']);
+		expect(throughOf([direct, indirect])).toEqual([undefined]);
+		expect(throughOf([indirect, direct, indirect])).toEqual([undefined]);
 	});
 
 	test('a condition is listed once, with the names that have an explanation', () => {

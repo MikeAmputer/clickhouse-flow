@@ -18,10 +18,24 @@
  * `expressions` of an edge compute the target column. A UNION has one for each of its SELECTs, but the same one only
  * once.
  *
+ * Some objects pass their rows on, see SchemaModel. The definition of a reader names the object, but ClickHouse reads the
+ * table behind it. An edge from this table has the name of the object in `through`:
+ *
+ *   materialized view with TO    only the edge from its target, because the view keeps no rows
+ *   Buffer                       two edges: it has rows of its own in memory
+ *   Distributed                  two edges: the one from its local table also has `distributed`, for the link on the canvas
+ *
+ * An influence follows the same rule, also with `through` and `distributed`. If the reader has it from both
+ * tables, `repeats` of the second one names the first.
+ *
+ * `distributedReads` are the edges and gaps of a Distributed table that is written: a read of it returns the columns of
+ * the local table. They are not in `edges`, because a materialized view that its inserts run gets only the new rows.
+ *
  * `via` says how the value gets there:
  *
  *   query      a view or a dictionary reads it in its query, or in EXPRESSION of an attribute
- *   write      a materialized view, a Buffer or a Distributed table passes it on, or a dictionary loads a table
+ *   write      a materialized view or a Buffer passes it on, or a dictionary loads a table
+ *   distributed  a Distributed table and its local table have the same column. `localTable` says which one is local
  *   default    DEFAULT of another column of the same table. It is used only if an insert has no value for the column
  *   computed   MATERIALIZED, ALIAS or EPHEMERAL
  *
@@ -58,9 +72,9 @@ import { parseExpressions, textOf, type Expression, type FunctionCall, type Quer
 import { createReadTest, type ColumnTest } from './possibleReads';
 import { findJoinGetDatabases, resolveArgument } from './references';
 import { readUnlinkedTable, type UnlinkedTable } from './rules/engines';
-import type { SchemaModel, TableEdge, TableEntry } from './SchemaModel';
+import type { SchemaModel, StorageRead, TableEdge, TableEntry } from './SchemaModel';
 
-export type ColumnEdgeVia = 'query' | 'write' | 'default' | 'computed';
+export type ColumnEdgeVia = 'query' | 'write' | 'distributed' | 'default' | 'computed';
 
 export type Explanation = {
 	name: string;
@@ -85,6 +99,9 @@ export type ColumnEdge = {
 	via: ColumnEdgeVia;
 	expressions: ExplainedText[];
 	explanations: Explanation[];
+	through?: string;
+	distributed?: string;
+	localTable?: string;
 };
 
 export type InfluenceCondition = {
@@ -99,6 +116,9 @@ export type TableInfluence = {
 	target: string;
 	kind: InfluenceKind;
 	conditions: InfluenceCondition[];
+	through?: string;
+	distributed?: string;
+	repeats?: string;
 };
 
 export type TableGapKind = GapKind | 'missing-target' | 'missing-local-table' | 'external-source' | 'other-server';
@@ -112,10 +132,21 @@ export type TableGap = {
 	mayWrite?: ColumnTest;
 };
 
-export type ColumnLineage = {
+export type DistributedReads = {
+	edges: ColumnEdge[];
+	gaps: TableGap[];
+};
+
+type LineagePart = {
 	edges: ColumnEdge[];
 	influences: TableInfluence[];
 	gaps: TableGap[];
+};
+
+type StorageLineage = Pick<LineagePart, 'edges' | 'influences'>;
+
+export type ColumnLineage = LineagePart & {
+	distributedReads: DistributedReads;
 };
 
 type QuerySource = {
@@ -137,15 +168,18 @@ type Tables = {
 };
 
 const neverWrittenKinds: ReadonlySet<string> = new Set(['MATERIALIZED', 'ALIAS']);
+const aliasKinds: ReadonlySet<string> = new Set(['ALIAS']);
+const ephemeralKinds: ReadonlySet<string> = new Set(['EPHEMERAL']);
+const notStoredKinds: ReadonlySet<string> = new Set(['ALIAS', 'EPHEMERAL']);
 
 export function resolveColumnLineage(model: SchemaModel, maxSteps: number): ColumnLineage {
-	const tableEdges: TableEdge[] = model.getDataFlow();
+	const tableEdges: TableEdge[] = model.getEdges();
 	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
 	const tables: Tables = { entries, catalog: createCatalog(entries), maxSteps };
 	const written: ReadonlySet<string> = new Set(
 		tableEdges.filter(({ type }) => type === 'data').map(({ target }) => target),
 	);
-	const parts: ColumnLineage[] = [
+	const parts: LineagePart[] = [
 		...[...entries.values()].flatMap((entry) => [
 			...listQueries(entry).map((source) => resolveQuery(entry, source, tables)),
 			resolveRemoteDictionary(entry, tables),
@@ -157,13 +191,89 @@ export function resolveColumnLineage(model: SchemaModel, maxSteps: number): Colu
 			},
 		]),
 		...tableEdges.map((edge) => resolveWrite(edge, tables)),
-		{ edges: [], influences: [], gaps: findMissingTables(model, written, entries) },
+		{ edges: [], influences: [], gaps: findMissingTables(model, entries) },
 	];
 
+	const { edges, influences }: StorageLineage = addStorageReads(
+		{ edges: parts.flatMap((part) => part.edges), influences: parts.flatMap((part) => part.influences) },
+		model,
+	);
+
 	return {
-		edges: parts.flatMap(({ edges }) => edges),
-		influences: parts.flatMap(({ influences }) => influences),
+		edges,
+		influences,
 		gaps: parts.flatMap(({ gaps }) => gaps),
+		distributedReads: resolveDistributedReads(model, tables),
+	};
+}
+
+function resolveDistributedReads(model: SchemaModel, tables: Tables): DistributedReads {
+	return {
+		edges: model
+			.getEdges()
+			.filter(
+				({ source, target, type }) =>
+					type === 'distributed' && tables.entries.get(source)?.definition.distributed?.localTable === target,
+			)
+			.flatMap(({ source, target }) => composeSameNames(target, source, aliasKinds, 'distributed', tables)),
+		gaps: model
+			.getUnresolvedReferences()
+			.filter(({ direction, type }) => type === 'distributed' && direction === 'writes')
+			.map(({ table, reference }) => ({ table, kind: 'missing-local-table', name: reference })),
+	};
+}
+
+function addStorageReads({ edges, influences }: StorageLineage, model: SchemaModel): StorageLineage {
+	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
+	const keyOf = ({ source, target, transform }: ColumnEdge): string =>
+		JSON.stringify([source.table, source.column, target.table, target.column, transform]);
+	const known: ReadonlySet<string> = new Set(edges.map(keyOf));
+
+	const listReads = ({ table: name, column }: ColumnRef, reader: string): StorageRead[] => {
+		const unreadable: ReadonlySet<string> = entries.get(name)?.definition.distributed ? ephemeralKinds : notStoredKinds;
+		const reads: StorageRead[] = model
+			.listStorageReads(name, reader)
+			.filter(({ table }) =>
+				entries
+					.get(table)
+					?.columns.some(({ name: stored, defaultKind }) => stored === column && !unreadable.has(defaultKind)),
+			);
+
+		return [{ table: name, distributed: null }, ...reads].filter(
+			({ table }, index) => index === reads.length || !entries.get(table)?.definition.viewTarget,
+		);
+	};
+
+	return {
+		edges: edges.flatMap((edge) =>
+			listReads(edge.source, edge.target.table).flatMap(({ table, distributed }): ColumnEdge[] => {
+				if (table === edge.source.table) {
+					return [edge];
+				}
+
+				const read: ColumnEdge = {
+					...edge,
+					source: { table, column: edge.source.column },
+					through: edge.source.table,
+					...(distributed && { distributed }),
+				};
+
+				return known.has(keyOf(read)) ? [] : [read];
+			}),
+		),
+		influences: influences.flatMap((influence) =>
+			listReads(influence.source, influence.target).map(({ table, distributed }, index, [first]): TableInfluence =>
+				table === influence.source.table
+					? influence
+					: {
+							...influence,
+							source: { table, column: influence.source.column },
+							through: influence.source.table,
+							...(distributed && { distributed }),
+							...(index > 0 && { repeats: first.table }),
+						},
+			),
+		),
 	};
 }
 
@@ -207,7 +317,7 @@ function resolveQuery(
 	entry: TableEntry,
 	{ sql, query, databases, matchesByPosition, computedColumns }: QuerySource,
 	{ entries, catalog, maxSteps }: Tables,
-): ColumnLineage {
+): LineagePart {
 	const { fullName, columns: targets }: TableEntry = entry;
 	const { columns, influences, ...unfollowed }: QueryLineage = resolveQueryColumns(
 		sql,
@@ -304,7 +414,7 @@ function composeGaps(
 	];
 }
 
-function resolveRemoteDictionary(entry: TableEntry, tables: Tables): ColumnLineage {
+function resolveRemoteDictionary(entry: TableEntry, tables: Tables): LineagePart {
 	const { fullName, definition }: TableEntry = entry;
 	const { loading }: ObjectDefinition = definition;
 
@@ -312,7 +422,7 @@ function resolveRemoteDictionary(entry: TableEntry, tables: Tables): ColumnLinea
 		return { edges: [], influences: [], gaps: [] };
 	}
 
-	const parts: ColumnLineage[] = listLoadingQueries(loading).map((source) => resolveQuery(entry, source, tables));
+	const parts: LineagePart[] = listLoadingQueries(loading).map((source) => resolveQuery(entry, source, tables));
 	const reads: ColumnRef[] = parts
 		.flatMap(({ edges, influences }) => [...edges, ...influences])
 		.map(({ source }) => source);
@@ -387,14 +497,14 @@ function toExplainedPart(sql: string, { range, explanations }: NameUse, offset: 
 	};
 }
 
-function resolveDefaults(entry: TableEntry, { entries, catalog, maxSteps }: Tables): ColumnLineage {
+function resolveDefaults(entry: TableEntry, { entries, catalog, maxSteps }: Tables): LineagePart {
 	const { fullName, table, columns }: TableEntry = entry;
 	const databases: NameDatabases = {
 		table: table.database,
 		dictionary: table.database,
 		joinTable: findJoinGetDatabases(table),
 	};
-	const parts: ColumnLineage[] = columns.flatMap(({ name, defaultKind, defaultExpression }) => {
+	const parts: LineagePart[] = columns.flatMap(({ name, defaultKind, defaultExpression }) => {
 		const expression: Expression | undefined = defaultExpression
 			? parseExpressions(defaultExpression)?.value[0]
 			: undefined;
@@ -447,7 +557,7 @@ function composeEdges(columns: readonly TargetColumn[], entries: ReadonlyMap<str
 function listDictionaryEngineEdges({ fullName, definition }: TableEntry, tables: Tables): ColumnEdge[] {
 	const { dictionarySource, loading }: ObjectDefinition = definition;
 
-	return dictionarySource && !loading ? composeSameNames(dictionarySource, fullName, new Set(['ALIAS']), tables) : [];
+	return dictionarySource && !loading ? composeSameNames(dictionarySource, fullName, aliasKinds, 'write', tables) : [];
 }
 
 function findUnlinkedTables(
@@ -485,7 +595,7 @@ function findUnlinkedTables(
 	];
 }
 
-function resolveWrite({ source, target, type }: TableEdge, tables: Tables): ColumnLineage {
+function resolveWrite({ source, target, type }: TableEdge, tables: Tables): LineagePart {
 	const { entries }: Tables = tables;
 	const from: TableEntry | undefined = entries.get(source);
 	const isInner: boolean = entries.get(target)?.createdBy === source;
@@ -507,12 +617,18 @@ function resolveWrite({ source, target, type }: TableEdge, tables: Tables): Colu
 		from.definition.bufferTarget === target ||
 		from.definition.distributed?.localTable === target ||
 		from.definition.viewTarget === target;
-	const isRead: boolean = type === 'distributed' && !isWrite;
+	const isDistributed: boolean = type === 'distributed';
 
 	return {
 		edges:
-			isWrite || isRead
-				? composeSameNames(source, target, isRead ? new Set(['ALIAS']) : neverWrittenKinds, tables)
+			isWrite || isDistributed
+				? composeSameNames(
+						source,
+						target,
+						isWrite ? neverWrittenKinds : aliasKinds,
+						isDistributed ? 'distributed' : 'write',
+						tables,
+					)
 				: [],
 		influences: [],
 		gaps: [],
@@ -523,9 +639,11 @@ function composeSameNames(
 	source: string,
 	target: string,
 	skippedKinds: ReadonlySet<string>,
+	via: ColumnEdgeVia,
 	{ entries }: Tables,
 ): ColumnEdge[] {
 	const names: ReadonlySet<string> = new Set(entries.get(source)?.columns.map(({ name }) => name));
+	const localTable: string = entries.get(source)?.definition.distributed?.localTable === target ? target : source;
 
 	return (entries.get(target)?.columns ?? [])
 		.filter(({ name, defaultKind }) => names.has(name) && !skippedKinds.has(defaultKind))
@@ -533,27 +651,33 @@ function composeSameNames(
 			source: { table: source, column: name },
 			target: { table: target, column: name },
 			transform: 'copy',
-			via: 'write',
+			via,
 			expressions: [],
 			explanations: [],
+			...(via === 'distributed' && { localTable }),
 		}));
 }
 
-function findMissingTables(
-	model: SchemaModel,
-	written: ReadonlySet<string>,
-	entries: ReadonlyMap<string, TableEntry>,
-): TableGap[] {
+function findMissingTables(model: SchemaModel, entries: ReadonlyMap<string, TableEntry>): TableGap[] {
+	const tableEdges: TableEdge[] = model.getEdges();
+
 	return model.getUnresolvedReferences().flatMap(({ table, reference: name, direction, type }): TableGap[] => {
+		const missing: TableGapKind = type === 'distributed' ? 'missing-local-table' : 'missing-table';
+
 		if (direction === 'writes') {
-			return [{ table, kind: 'missing-target', name }];
+			return [
+				{ table, kind: 'missing-target', name },
+				...tableEdges
+					.filter(
+						({ source, target }) =>
+							source === table && model.listStorageReads(table, target).some((storage) => storage.table === name),
+					)
+					.map(({ target }) => ({ table: target, kind: missing, name })),
+			];
 		}
 
 		if (type === 'distributed') {
-			return [
-				{ table, kind: 'missing-local-table', name },
-				...(written.has(table) ? [{ table, kind: 'missing-target' as const, name }] : []),
-			];
+			return [{ table, kind: missing, name }];
 		}
 
 		const { dictionarySource, loading }: Partial<ObjectDefinition> = entries.get(table)?.definition ?? {};

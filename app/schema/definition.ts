@@ -7,6 +7,7 @@
  *   storage           engine, keys, TTL and settings of a table
  *   refresh           when a refreshable materialized view runs, and what it waits for
  *   viewTarget        table after TO, where a materialized view writes. Null if the view has an inner table
+ *   triggerTable      table whose inserts run a materialized view. Null for a refreshable one, see triggerTable.ts
  *   distributed       cluster and local table of ENGINE = Distributed('cluster', 'database', 'table', ...)
  *   bufferTarget      table that ENGINE = Buffer('database', 'table', ...) writes to
  *   dictionarySource  the dictionary of ENGINE = Dictionary('database.name'), or the TABLE that a dictionary loads
@@ -63,6 +64,7 @@ import { findQueryNames, findStatementNames, type NameUse } from './names';
 import { resolveArgument } from './references';
 import { readRefreshStrategy, type RefreshStrategy } from './refresh';
 import { readEngineLink, type EngineLink } from './rules/engines';
+import { findTriggerTable } from './triggerTable';
 
 export type Projection = {
 	name: string;
@@ -117,6 +119,7 @@ export type ObjectDefinition = {
 	storage: Storage | null;
 	refresh: RefreshStrategy | null;
 	viewTarget: string | null;
+	triggerTable: string | null;
 	distributed: { cluster: string; localTable: string } | null;
 	bufferTarget: string | null;
 	loading: DictionaryLoading | null;
@@ -169,6 +172,10 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		storage,
 		refresh: statement?.refresh ? readRefreshStrategy(statement.refresh, database) : null,
 		viewTarget: target ? `${target.database?.text ?? database}.${target.table.text}` : null,
+		triggerTable:
+			statement?.kind === 'materialized-view' && !statement.refresh && statement.query
+				? findTriggerTable(statement.query, database)
+				: null,
 		distributed:
 			link?.kind === 'distributed' && link.cluster && linkedTable
 				? { cluster: link.cluster, localTable: linkedTable }

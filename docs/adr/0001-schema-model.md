@@ -65,7 +65,7 @@ The model has five methods:
 | `getTables(mapper)` | Every object: its kind, its row from `system.tables`, its columns and its `ObjectDefinition` |
 | `getEntries()` | The same objects by their full name, such as `shop.orders` |
 | `getEdges()` | `{ source, target, type }`, where the type is `data`, `join` or `distributed` |
-| `getDataFlow()` | The same, but a `Distributed` table that is written also has the edge from its local table. For following data, not for drawing |
+| `getDataFlow()` | The same, and an edge from the table behind a materialized view with `TO`, a `Buffer` or a written `Distributed` table to the readers of this object. For following data, not for drawing |
 | `getUnresolvedReferences()` | Names that point to tables we did not load. A dictionary without a database is not one of them: it may come from the server config |
 
 The schema is not cached. Each load of the canvas, each opened sandbox and each MCP call that needs the schema reads it again and builds a new model. For the canvas and the comparison, this happens in the browser. For MCP and the sandbox, it happens on the server.

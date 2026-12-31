@@ -1,4 +1,4 @@
-import { SchemaModel, type EdgeType, type TableEntry } from '../app/schema/SchemaModel';
+import { listReturnedTables, SchemaModel, type EdgeType, type TableEntry } from '../app/schema/SchemaModel';
 import type { ChTable } from '../app/db/tables';
 import type { ChColumn } from '../app/db/columns';
 
@@ -1387,10 +1387,7 @@ describe('SchemaModel Distributed links', () => {
 		const model = new SchemaModel([local, distributed, view], [], false);
 
 		expect(pairsOf(model, 'distributed')).toEqual([['d.dist', 'd.local']]);
-		expect(model.getDataFlow()).toEqual([
-			...model.getEdges(),
-			{ source: 'd.local', target: 'd.dist', type: 'distributed' },
-		]);
+		expect(model.getDataFlow()).toEqual(model.getEdges());
 		expect(pairsOf(model)).toEqual([
 			['d.mv', 'd.dist'],
 			['d.dist', 'd.local'],
@@ -1427,6 +1424,7 @@ describe('SchemaModel Buffer links', () => {
 
 		expect(pairsOf(model)).toEqual([['d.buffer', 'd.target']]);
 		expect(pairsOf(model, 'join')).toEqual([]);
+		expect(model.getDataFlow()).toEqual(model.getEdges());
 	});
 
 	test.each([
@@ -1436,6 +1434,7 @@ describe('SchemaModel Buffer links', () => {
 		const model = new SchemaModel([target, buffer(engineFull)], [], false);
 
 		expect(pairsOf(model)).toEqual([]);
+		expect(model.getDataFlow()).toEqual([]);
 		expect(model.getUnresolvedReferences()).toEqual([]);
 	});
 
@@ -1454,6 +1453,128 @@ describe('SchemaModel Buffer links', () => {
 		expect(model.getUnresolvedReferences()).toEqual([
 			{ table: 'd.buffer', reference: 'd.gone', direction: 'writes', type: 'data' },
 		]);
+	});
+});
+
+describe('SchemaModel reads of an object that passes its rows on', () => {
+	const orders = makeTable('d', 'orders');
+	const raw = makeTable('d', 'raw');
+	const view = makeView('d', 'pass', 'CREATE MATERIALIZED VIEW d.pass TO d.orders AS SELECT id FROM d.raw');
+	const buffer = makeTable('d', 'pass', {
+		engine: 'Buffer',
+		engineFull: "Buffer('d', 'orders', 1, 10, 100, 10000, 1000000, 10000000, 100000000)",
+	});
+	const distributed = makeTable('d', 'pass', {
+		engine: 'Distributed',
+		engineFull: "Distributed('default', 'd', 'orders', rand())",
+	});
+	const writer = makeView('d', 'writer', 'CREATE MATERIALIZED VIEW d.writer TO d.pass AS SELECT id FROM d.raw');
+	const makeReader = (createCommand: string): ChTable => makeView('d', 'reader', createCommand);
+	const readsOf = (...tables: ChTable[]): object[] =>
+		new SchemaModel([orders, raw, ...tables], [], true).getDataFlow().filter(({ through }) => through);
+	const passing: [string, ChTable[], object][] = [
+		['a materialized view with TO', [view], {}],
+		['a Buffer', [buffer], {}],
+		['a Distributed table that is written', [distributed, writer], { distributed: 'd.pass' }],
+	];
+
+	describe.each(passing)('%s', (_, objects, link) => {
+		test.each([
+			['a view', 'CREATE VIEW d.reader AS SELECT id FROM d.pass', 'data'],
+			[
+				'a refreshable materialized view',
+				'CREATE MATERIALIZED VIEW d.reader REFRESH EVERY 1 DAY TO d.raw AS SELECT id FROM d.pass',
+				'data',
+			],
+			[
+				'a materialized view that joins it',
+				'CREATE MATERIALIZED VIEW d.reader TO d.other AS SELECT r.id FROM d.raw AS r JOIN d.pass AS o ON r.id = o.id',
+				'join',
+			],
+		])('links its storage to %s', (__, createCommand, type) => {
+			expect(readsOf(...objects, makeReader(createCommand))).toEqual([
+				{ source: 'd.orders', target: 'd.reader', type, through: 'd.pass', ...link },
+			]);
+		});
+
+		test('has no such link without a reader, or to a materialized view that its inserts run', () => {
+			expect(readsOf(...objects)).toEqual([]);
+			expect(
+				readsOf(...objects, makeReader('CREATE MATERIALIZED VIEW d.reader TO d.other AS SELECT id FROM d.pass')),
+			).toEqual([]);
+		});
+	});
+
+	test('a chain of them gives the rows of every table behind', () => {
+		const first = makeView('d', 'first', 'CREATE MATERIALIZED VIEW d.first TO d.pass AS SELECT id FROM d.raw');
+
+		expect(readsOf(first, distributed, makeReader('CREATE VIEW d.reader AS SELECT id FROM d.first'))).toEqual([
+			{ source: 'd.pass', target: 'd.reader', type: 'data', through: 'd.first' },
+			{ source: 'd.orders', target: 'd.reader', type: 'data', through: 'd.first', distributed: 'd.pass' },
+		]);
+	});
+
+	test('a Distributed table without links has no storage', () => {
+		const reader = makeReader('CREATE VIEW d.reader AS SELECT id FROM d.pass');
+
+		expect(
+			new SchemaModel([orders, raw, distributed, writer, reader], [], true, false)
+				.getDataFlow()
+				.filter(({ through }) => through),
+		).toEqual([]);
+	});
+
+	test('the table behind it is returned only if something reads it, and never for a Distributed table', () => {
+		const reader = makeReader('CREATE VIEW d.reader AS SELECT id FROM d.pass');
+		const onInserts = makeReader('CREATE MATERIALIZED VIEW d.reader TO d.other AS SELECT id FROM d.pass');
+		const returned = (...tables: ChTable[]): string[] =>
+			listReturnedTables(new SchemaModel([orders, raw, ...tables], [], true).getDataFlow(), 'd.pass');
+
+		expect(returned(view, reader)).toEqual(['d.orders']);
+		expect(returned(buffer, reader)).toEqual(['d.orders']);
+		expect([returned(view), returned(buffer), returned(buffer, onInserts)]).toEqual([[], [], []]);
+		expect(returned(distributed, writer, reader)).toEqual([]);
+	});
+
+	test('a Distributed table is written if its inserts run a materialized view', () => {
+		const reader = makeReader('CREATE MATERIALIZED VIEW d.reader TO d.other AS SELECT id FROM d.pass');
+
+		expect(pairsOf(new SchemaModel([orders, distributed, reader], [], true), 'distributed')).toEqual([
+			['d.pass', 'd.orders'],
+		]);
+		expect(new SchemaModel([distributed, reader], [], true).getUnresolvedReferences()).toContainEqual({
+			table: 'd.pass',
+			reference: 'd.orders',
+			direction: 'writes',
+			type: 'distributed',
+		});
+	});
+});
+
+describe('SchemaModel table whose inserts run a materialized view', () => {
+	test.each([
+		['the first table', 'SELECT * FROM d.a JOIN d.b USING (id)', 'd.a'],
+		['of a subquery', 'SELECT id FROM (SELECT id FROM (SELECT id FROM d.a))', 'd.a'],
+		['of a query from WITH', 'WITH x AS (SELECT id FROM d.a), y AS (SELECT id FROM x) SELECT id FROM y', 'd.a'],
+		['of a query from WITH that has the name of a table', 'WITH a AS (SELECT id FROM d.a) SELECT id FROM a', 'd.a'],
+		['of the first SELECT of a UNION', 'SELECT id FROM d.a UNION ALL SELECT id FROM d.b', 'd.a'],
+		['of joined tables in parentheses', 'SELECT id FROM (d.a CROSS JOIN d.b)', 'd.a'],
+		['with an alias', 'SELECT b.id FROM d.a AS b', 'd.a'],
+		['none for a table function', 'SELECT id FROM numbers(1)', null],
+	])('is %s', (_, query, expected) => {
+		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv TO d.t AS ${query}`);
+		const model = new SchemaModel([makeTable('d', 'a'), makeTable('d', 'b'), view], [], true);
+
+		expect(model.getEntries().get('d.mv')?.definition.triggerTable).toBe(expected);
+	});
+
+	test.each([
+		'CREATE MATERIALIZED VIEW d.v REFRESH EVERY 1 DAY TO d.t AS SELECT id FROM d.a',
+		'CREATE VIEW d.v AS SELECT id FROM d.a',
+	])('is missing for %s', (createCommand) => {
+		const model = new SchemaModel([makeView('d', 'v', createCommand)], [], true);
+
+		expect(model.getEntries().get('d.v')?.definition.triggerTable).toBeNull();
 	});
 });
 

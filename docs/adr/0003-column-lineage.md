@@ -103,7 +103,8 @@ We do not put the explanation into the expression: the result would be a query t
 | `via` | What | How columns are matched |
 |---|---|---|
 | `query` | A view, a dictionary with a `QUERY`, or `EXPRESSION` of an attribute | By name. A dictionary matches by position if the names differ |
-| `write` | A materialized view and its target, `Buffer`, `Distributed`, the other attributes of a dictionary with a `TABLE` | By name. `MATERIALIZED` and `ALIAS` columns are never written |
+| `write` | A materialized view and its target, `Buffer`, the other attributes of a dictionary with a `TABLE` | By name. `MATERIALIZED` and `ALIAS` columns are never written |
+| `distributed` | A `Distributed` table and its local table. The edge starts at the `Distributed` table if something writes there | By name |
 | `default` | `DEFAULT` of a column | From other columns of the same table. Only possible: the insert may have its own value |
 | `computed` | `MATERIALIZED`, `ALIAS`, `EPHEMERAL` | From other columns of the same table |
 
@@ -118,7 +119,50 @@ SELECT `id`, (amount * 2) AS `big` FROM `shop`.`orders` WHERE big > 5
 
 So `big` in `WHERE` is the attribute, and an attribute may use another one. `EXPRESSION` may also be a string with SQL in it. The links between tables and the sandbox read the same query.
 
-If something writes to a `Distributed` table, it passes the rows to its local table, and its readers still get all rows of the local table. So the edges go in both directions. The canvas draws one edge between the two tables, but the lineage of a column uses both.
+Some objects only pass their rows on to a table behind them, their storage: a materialized view with `TO`, a `Buffer`, and a `Distributed` table that is written. Who reads such an object gets all rows of its storage, also those that something else has written there:
+
+```sql
+CREATE MATERIALIZED VIEW shop.online_mv TO shop.payments AS SELECT id FROM shop.online;
+CREATE MATERIALIZED VIEW shop.store_mv TO shop.payments AS SELECT id FROM shop.store;
+CREATE VIEW shop.total AS SELECT count() FROM shop.online_mv; -- also counts the rows of shop.store
+```
+
+An edge shows where the rows really come from. So the kinds differ, and `through` names the object in the query:
+
+| Object | Edges to the reader | Why |
+|---|---|---|
+| Materialized view with `TO` | Only from its target, with `through` | The view keeps no rows |
+| `Buffer` | From the `Buffer`, and from its target with `through` | It also returns the rows that are still in memory |
+| `Distributed` | From the `Distributed` table | It is made to read its local tables. See the link below |
+
+The edge from the object itself stays if the storage is not loaded or does not have the column. This is only about columns: the lineage of tables keeps the edge to every object that a definition names.
+
+`listStorageReads` of `SchemaModel` decides which reader gets the rows of a storage:
+
+| Reader | Rows |
+|---|---|
+| A view, a refreshable materialized view, a `JOIN` in any view | All rows of the storage |
+| A materialized view that inserts into this object run | Only the inserted rows, so it has no edge from the storage |
+
+`triggerTable` of a definition is the table whose inserts run the view. If this is a `Distributed` table, something must write there, even if we do not know what.
+
+There is no edge from the storage back to the object. It would also be right, but then almost every table would be a source of the view that fills it, every such pair would look like a cycle, and a trace would need a rule to stop before a materialized view. If something reads a materialized view or a `Buffer` in this way, the panel and MCP say which rows a read of it returns.
+
+A `Distributed` table and its local table are the same data in two places. The canvas draws a link between the two columns, without an arrow and in `distributedEdgeStyle`, as it does between the tables. The panel lists the local table below the `Distributed` table and says `Local table of visits`, or `Distributed over visits_local` in the other direction. `localTable` of the edge says which of the two is local, because the edge can start at either one. This is only the view of a path: `linkDistributed` in `traceView.ts` replaces an edge `visits_local > report` that has `distributed`. A trace itself keeps this edge, because a path from `other_mv` must reach `report`, but not a materialized view that inserts into `visits` run:
+
+```
+events_mv > visits > report
+              |
+other_mv > visits_local
+```
+
+If a `Distributed` table is picked, its local table is upstream too. Only this first step uses `distributedReads`.
+
+An influence is shown in the same way. In `SELECT count() FROM visits WHERE country = 'DE'`, the trace of `visits_local.country` keeps an influence of its own, with `through` and `distributed`. The canvas and the panel start it at `visits.country`, and the link leads there from the local table.
+
+With `distributedEdgeStyle = NONE` the two tables are not linked at all, and a path ends at the `Distributed` table.
+
+A materialized view on another materialized view is an exception that we do not follow: ClickHouse does not run it for the rows that the other one writes, but we still show the source that its definition names.
 
 A view with parameters is read like a function: `SELECT * FROM shop.recent(days = 7)`. It is an ordinary view for the lineage. ClickHouse does not list its columns, so `viewColumns.ts` takes their names from its query. Their types stay empty.
 
@@ -236,6 +280,9 @@ The results, and the reasons for the known differences, are in the [README of th
 | Which columns an object may read without a link | `app/schema/possibleReads.ts`, `app/schema/rules/possibleTables.ts` |
 | The warning about too many steps | `app/schema/stepLimit.ts` |
 | The path of one column in both directions | `app/schema/columnTrace.ts` |
+| Which table a read of a `Buffer` or a materialized view really reads | `listStorageReads` in `app/schema/SchemaModel.ts`, `addStorageReads` in `app/schema/columnEdges.ts` |
+| How a `Distributed` table and its local table are shown | `linkDistributed` in `app/components/columnLineage/traceView.ts` |
+| The table whose inserts run a materialized view | `app/schema/triggerTable.ts` |
 | What the panel and MCP share: gaps as sentences, influences and names listed once | `app/schema/columnSummary.ts` |
 | The tool on the canvas | `app/components/columnLineage/` |
 | `get_lineage` with a column, and the uses for `find_usages` | `app/mcp/columnLineage.ts` |

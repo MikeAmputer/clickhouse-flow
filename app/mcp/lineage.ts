@@ -6,6 +6,7 @@ export type Edge = {
 	from: string;
 	to: string;
 	type: LineageEdgeType;
+	through?: string;
 };
 
 export type Direction = 'upstream' | 'downstream';
@@ -25,15 +26,15 @@ export type Walk = {
 export function getEdges(model: SchemaModel): Edge[] {
 	const edges: Map<string, Edge> = new Map();
 	const entries: ReadonlyMap<string, TableEntry> = model.getEntries();
-	const add = (from: string, to: string, type: LineageEdgeType): void => {
+	const add = (from: string, to: string, type: LineageEdgeType, through?: string): void => {
 		const key: string = JSON.stringify([from, to]);
 
 		if (from !== to && entries.has(from) && entries.has(to) && !edges.has(key)) {
-			edges.set(key, { from, to, type });
+			edges.set(key, { from, to, type, ...(through && { through }) });
 		}
 	};
 
-	model.getDataFlow().forEach(({ source, target, type }) => add(source, target, type));
+	model.getDataFlow().forEach(({ source, target, type, through }) => add(source, target, type, through));
 
 	entries.forEach((entry) => {
 		if (entry.kind === 'refreshable-materialized-view') {

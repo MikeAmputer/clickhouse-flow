@@ -11,7 +11,7 @@ import { exportReactFlow, type ExportScope } from '../canvas/export';
 import { exportWithSettledLayout } from '../canvas/exportLayout';
 import { flowMenuActions, type ExportFormat, type LockMode, type MenuHandlers } from '../canvas/flowMenu';
 import { findBoxAt, type IdBox } from '../canvas/hitTest';
-import { toColumnEdges } from './columnLineage/columnEdges';
+import { toColumnEdges, type ColumnLineStyles } from './columnLineage/columnEdges';
 import { ColumnLineageContext } from './columnLineage/ColumnLineageContext';
 import ColumnLineagePanel from './columnLineage/ColumnLineagePanel';
 import { findClickedColumn, measureOffset } from './columnLineage/columnRows';
@@ -22,6 +22,7 @@ import ContextMenu, { type ContextMenuState } from './ContextMenu';
 import DiffPanel, { DiffPanelContext, type ComparedNames } from './DiffPanel';
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
 import type { DistributedEdgeStyle, InfluenceEdgeStyle, StylingConfig } from '../config';
+import { lineStrokes } from './edges/lineStrokes';
 import type { ColumnRef } from '../schema/columnLineage';
 import type { ColumnFlow } from '../schema/columnTrace';
 import { diffColors } from '../ui/diffColors';
@@ -31,7 +32,7 @@ import type {
 	EdgeStatus,
 	FlowEdge,
 } from '../canvas/comparison';
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import ComparisonSummary from './ComparisonSummary';
 import SearchPanel, { SearchContext, type SearchContextValue } from './SearchPanel';
@@ -71,13 +72,6 @@ import { CircularProgress, Stack } from '@mui/material';
 const multiSelectionKeys: string[] = ['Shift', 'Meta', 'Control'];
 
 const arrowMarker: EdgeMarker = { type: MarkerType.ArrowClosed, width: 25, height: 25, color: '#000' };
-
-const distributedStrokes: Record<DistributedEdgeStyle, CSSProperties> = {
-	NONE: {},
-	COMMON: {},
-	DASHED: { strokeDasharray: '6 4' },
-	DOTTED: { strokeDasharray: '1 6', strokeLinecap: 'round', strokeWidth: 2 },
-};
 
 const edgeColors: Record<EdgeStatus, string> = {
 	added: diffColors.added.strong,
@@ -192,7 +186,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 				style: {
 					stroke: color,
 					strokeDasharray: isDashed ? '6 4' : undefined,
-					...(isDistributed && styling ? distributedStrokes[styling.distributedEdgeStyle] : {}),
+					...(isDistributed && styling ? lineStrokes[styling.distributedEdgeStyle] : {}),
 				},
 				markerEnd: isDistributed ? undefined : { ...arrowMarker, color },
 			};
@@ -337,6 +331,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 	const locked: boolean = lockMode === 'all';
 
 	const influenceStyle: InfluenceEdgeStyle = appSettings?.stylingConfig.influenceEdgeStyle ?? 'NONE';
+	const distributedStyle: DistributedEdgeStyle = appSettings?.stylingConfig.distributedEdgeStyle ?? 'NONE';
 	const {
 		isActive: isPickingColumns,
 		trace: columnTrace,
@@ -351,8 +346,10 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 			({ source, target }) => !lineage || (lineage.has(source.table) && lineage.has(target.table)),
 		);
 
-		return lines ? [...edges, ...toColumnEdges(lines, influenceStyle)] : edges;
-	}, [edges, canvasTrace, lineage, influenceStyle]);
+		const styles: ColumnLineStyles = { influence: influenceStyle, distributed: distributedStyle };
+
+		return lines ? [...edges, ...toColumnEdges(lines, styles)] : edges;
+	}, [edges, canvasTrace, lineage, influenceStyle, distributedStyle]);
 
 	const clearSelection = useCallback((): void => {
 		reactFlowInstance.setNodes((current) => current.map((node) => ({ ...node, selected: false })));

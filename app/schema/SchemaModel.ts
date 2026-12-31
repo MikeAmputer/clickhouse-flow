@@ -5,11 +5,20 @@
  *   data          from a table to the view that reads it, from a view or a Buffer to the table it writes to, and from a
  *                 view or a TimeSeries table to its inner tables
  *   join          the same, but the table is only looked up: JOIN, IN, dictGet, joinGet
- *   distributed   between a Distributed table and its local table. It starts at the Distributed table if a view or a
- *                 Buffer writes there, and at the local table otherwise
+ *   distributed   between a Distributed table and its local table. It starts at the Distributed table if something writes
+ *                 there: a view, a Buffer, or an insert that runs a materialized view. It starts at the local table
+ *                 otherwise
  *
- * `getDataFlow` adds the other direction for a Distributed table that is written: its readers get the rows of the local
- * table. Use it to follow data. The canvas draws only the edges of `getEdges`.
+ * Some objects only pass their rows on: a materialized view with TO, a Buffer, and a Distributed table that is written.
+ * Who reads them gets all rows of the table behind them, its storage, also those that something else has written there:
+ *
+ *   orders_mv > orders, orders_mv > report    adds    orders > report, through orders_mv
+ *
+ * `through` names the object that the definition of the reader mentions. `distributed` is set if the storage is the local
+ * table of a Distributed table, and names this one. `listReturnedTables` finds the storages of an object that is read.
+ *
+ * `getDataFlow` has these edges too. Use it to follow data. The canvas draws only the edges of `getEdges`. A materialized
+ * view that runs on inserts into such an object gets only the inserted rows, see triggerTable.ts, so it has no such edge.
  *
  * `kind` of an entry tells a dictionary from a table with ENGINE = Dictionary, which only shows the rows of one.
  * LiveView and WindowView are views too.
@@ -43,6 +52,8 @@ export class SchemaModel {
 	private tables: Map<string, TableEntry>;
 	private transitions: TableTransition[];
 	private distributedEdges: TableEdge[];
+	private writtenDistributed: ReadonlySet<string>;
+	private linkDistributed: boolean;
 	private unresolvedReferences: Map<string, UnresolvedReference>;
 
 	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed = true) {
@@ -50,6 +61,7 @@ export class SchemaModel {
 		this.transitions = [];
 		this.distributedEdges = [];
 		this.unresolvedReferences = new Map();
+		this.linkDistributed = linkDistributed;
 
 		const owners: Map<string, string> = new Map();
 
@@ -119,17 +131,6 @@ export class SchemaModel {
 				});
 			});
 
-			const { distributed }: ObjectDefinition = entry.definition;
-
-			if (distributed) {
-				this.addUnresolvedReference({
-					table: key,
-					reference: distributed.localTable,
-					direction: 'reads',
-					type: 'distributed',
-				});
-			}
-
 			if (entry.kind === 'refreshable-materialized-view') {
 				entry.refresh.dependsOn.forEach((dependency) => {
 					this.addUnresolvedReference({ table: key, reference: dependency, direction: 'reads', type: 'refresh' });
@@ -153,6 +154,18 @@ export class SchemaModel {
 				seenTransitions.set(transitionKey, transition);
 				this.transitions.push(transition);
 			});
+		});
+
+		this.writtenDistributed = this.findWrittenDistributed();
+		this.tables.forEach(({ definition: { distributed } }, table) => {
+			if (distributed) {
+				this.addUnresolvedReference({
+					table,
+					reference: distributed.localTable,
+					direction: this.writtenDistributed.has(table) ? 'writes' : 'reads',
+					type: 'distributed',
+				});
+			}
 		});
 
 		if (linkDistributed) {
@@ -179,12 +192,26 @@ export class SchemaModel {
 		];
 	}
 
-	public getDataFlow(): TableEdge[] {
-		const reads: TableEdge[] = this.distributedEdges
-			.filter(({ source, target }) => this.tables.get(source)?.definition.distributed?.localTable === target)
-			.map(({ source, target, type }) => ({ source: target, target: source, type }));
+	public getDataFlow(): FlowEdge[] {
+		const edges: TableEdge[] = this.getEdges();
+		const reads: FlowEdge[] = edges.flatMap((edge) =>
+			this.listStorageReads(edge.source, edge.target)
+				.filter(({ table }) => this.tables.has(table))
+				.map(({ table, distributed }) => ({
+					...edge,
+					source: table,
+					through: edge.source,
+					...(distributed && { distributed }),
+				})),
+		);
 
-		return [...this.getEdges(), ...reads];
+		return [...edges, ...reads];
+	}
+
+	public listStorageReads(source: string, reader: string): StorageRead[] {
+		return this.findStorage(source) === reader || this.tables.get(reader)?.definition.triggerTable === source
+			? []
+			: this.listStorages(source).filter(({ table }) => table !== reader);
 	}
 
 	public getUnresolvedReferences(): UnresolvedReference[] {
@@ -205,13 +232,41 @@ export class SchemaModel {
 		this.unresolvedReferences.set(key, reference);
 	}
 
-	private composeDistributedEdges(): TableEdge[] {
-		const written: Set<string> = new Set(
-			this.transitions
+	private listStorages(name: string): StorageRead[] {
+		const storages: Map<string, StorageRead> = new Map();
+		let previous: string = name;
+		let next: string | null = this.findStorage(name);
+
+		while (next !== null && next !== name && !storages.has(next)) {
+			const { distributed }: Partial<ObjectDefinition> = this.tables.get(previous)?.definition ?? {};
+
+			storages.set(next, { table: next, distributed: distributed ? previous : null });
+			previous = next;
+			next = this.findStorage(next);
+		}
+
+		return [...storages.values()];
+	}
+
+	private findStorage(name: string): string | null {
+		const { viewTarget, bufferTarget, distributed }: Partial<ObjectDefinition> =
+			this.tables.get(name)?.definition ?? {};
+
+		const isLinked = this.linkDistributed && this.writtenDistributed.has(name);
+
+		return viewTarget ?? bufferTarget ?? (distributed && isLinked ? distributed.localTable : null);
+	}
+
+	private findWrittenDistributed(): Set<string> {
+		return new Set([
+			...this.transitions
 				.filter((t) => writingEngines.has(this.tables.get(t.source)?.table.engine ?? ''))
 				.map((t) => t.target),
-		);
+			...[...this.tables.values()].flatMap(({ definition: { triggerTable } }) => triggerTable ?? []),
+		]);
+	}
 
+	private composeDistributedEdges(): TableEdge[] {
 		return Array.from(this.tables.values()).flatMap(({ fullName, definition }): TableEdge[] => {
 			const localName: string | undefined = definition.distributed?.localTable;
 
@@ -219,7 +274,7 @@ export class SchemaModel {
 				return [];
 			}
 
-			return written.has(fullName)
+			return this.writtenDistributed.has(fullName)
 				? [{ source: fullName, target: localName, type: 'distributed' }]
 				: [{ source: localName, target: fullName, type: 'distributed' }];
 		});
@@ -232,6 +287,16 @@ export type TableEdge = {
 	source: string;
 	target: string;
 	type: EdgeType;
+};
+
+export type FlowEdge = TableEdge & {
+	through?: string;
+	distributed?: string;
+};
+
+export type StorageRead = {
+	table: string;
+	distributed: string | null;
 };
 
 export type UnresolvedReference = {
@@ -261,6 +326,14 @@ export type RefreshableMaterializedViewEntry = TableEntryBase & {
 };
 
 export type TableEntry = PlainTableEntry | MaterializedViewEntry | RefreshableMaterializedViewEntry;
+
+export function listReturnedTables(edges: readonly FlowEdge[], name: string): string[] {
+	return [
+		...new Set(
+			edges.filter(({ through, distributed }) => through === name && !distributed).map(({ source }) => source),
+		),
+	];
+}
 
 function createEntry(fullName: string, table: ChTable): TableEntry {
 	const definition: ObjectDefinition = readDefinition(table);

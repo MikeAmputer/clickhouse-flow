@@ -6,7 +6,7 @@
  *   ColumnUse    how an object uses a column directly, for `find_usages`:
  *
  *     madeFromIt    its columns that take their value from the column
- *     feedsIt       its columns that are written into the column
+ *     feedsIt       its columns that are written into the column, or that a Distributed table reads from its local table
  *     affectsRows   what the column does to its rows, such as `filter`
  *
  * `findPossibleUses` returns the objects that may use a column directly in a way that could not be followed, and why. These
@@ -43,6 +43,7 @@ export type DescribedColumnEdge = {
 	to: string;
 	transform: Transform;
 	via: ColumnEdgeVia;
+	through?: string;
 	expressions?: string[];
 };
 
@@ -51,6 +52,7 @@ export type DescribedInfluence = {
 	table: string;
 	kinds: InfluenceKind[];
 	conditions: string[];
+	through?: string;
 };
 
 export type NamedText = {
@@ -127,22 +129,24 @@ export function describeColumnPath(
 	};
 }
 
-function describeEdge({ source, target, transform, via, expressions }: ColumnEdge): DescribedColumnEdge {
+function describeEdge({ source, target, transform, via, expressions, through }: ColumnEdge): DescribedColumnEdge {
 	return {
 		from: composeName(source),
 		to: composeName(target),
 		transform,
 		via,
+		...(through && { through }),
 		...(transform !== 'copy' && expressions.length > 0 && { expressions: expressions.map(({ text }) => text) }),
 	};
 }
 
 function describeInfluences(influences: readonly TableInfluence[]): DescribedInfluence[] {
-	return summarizeInfluences(influences).map(({ source, target, kinds, conditions }) => ({
+	return summarizeInfluences(influences).map(({ source, target, kinds, conditions, through }) => ({
 		column: composeName(source),
 		table: target,
 		kinds,
 		conditions: conditions.map(describeCondition),
+		...(through && { through }),
 	}));
 }
 
@@ -184,17 +188,21 @@ export function findColumnUses(lineage: ColumnLineage, columns: readonly ColumnR
 		uses.set(table, { ...use, [key]: [...new Set([...(use[key] ?? []), value])] });
 	};
 
-	lineage.edges.forEach(({ source, target, via }) => {
-		if (wanted.has(keyOfColumn(source))) {
+	const isWanted = ({ source, through }: Pick<ColumnEdge, 'source' | 'through'>): boolean =>
+		wanted.has(keyOfColumn(source)) ||
+		(through !== undefined && wanted.has(keyOfColumn({ table: through, column: source.column })));
+
+	lineage.edges.forEach((edge) => {
+		const { source, target, via }: ColumnEdge = edge;
+
+		if (isWanted(edge)) {
 			add(target.table, 'madeFromIt', target.column);
-		} else if (via === 'write' && wanted.has(keyOfColumn(target))) {
+		} else if ((via === 'write' || via === 'distributed') && wanted.has(keyOfColumn(target))) {
 			add(source.table, 'feedsIt', source.column);
 		}
 	});
 
-	lineage.influences
-		.filter(({ source }) => wanted.has(keyOfColumn(source)))
-		.forEach(({ target, kind }) => add(target, 'affectsRows', kind));
+	lineage.influences.filter(isWanted).forEach(({ target, kind }) => add(target, 'affectsRows', kind));
 
 	return uses;
 }
