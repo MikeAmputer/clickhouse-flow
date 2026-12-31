@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { ConnectionSettings, TlsSettings } from '@/app/db';
+import { warnOnceAnHour } from '@/app/utils/warnings';
 import { ENV } from './env';
 
 export interface ConfigFile {
@@ -35,9 +36,9 @@ export interface CanvasConfig {
 	autoFitView: boolean;
 }
 
-export type JoinEdgeStyle = 'NONE' | 'COMMON' | 'DASHED';
+export type JoinEdgeStyle = 'COMMON' | 'DASHED';
 
-export type DistributedEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
+export type DistributedEdgeStyle = 'COMMON' | 'DASHED' | 'DOTTED';
 
 export type InfluenceEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
 
@@ -363,13 +364,15 @@ function substituteEnv(config: ConfigFile) {
 
 	config.stylingConfig ??= { ...defaultConfig.stylingConfig };
 
-	config.stylingConfig.joinEdgeStyle =
-		ENV.CHF_STYLING_JOIN_EDGE_STYLE ?? config.stylingConfig.joinEdgeStyle ?? defaultConfig.stylingConfig.joinEdgeStyle;
+	config.stylingConfig.joinEdgeStyle = replaceRemovedStyle(
+		'joinEdgeStyle',
+		ENV.CHF_STYLING_JOIN_EDGE_STYLE ?? config.stylingConfig.joinEdgeStyle,
+	);
 
-	config.stylingConfig.distributedEdgeStyle =
-		ENV.CHF_STYLING_DISTRIBUTED_EDGE_STYLE ??
-		config.stylingConfig.distributedEdgeStyle ??
-		defaultConfig.stylingConfig.distributedEdgeStyle;
+	config.stylingConfig.distributedEdgeStyle = replaceRemovedStyle(
+		'distributedEdgeStyle',
+		ENV.CHF_STYLING_DISTRIBUTED_EDGE_STYLE ?? config.stylingConfig.distributedEdgeStyle,
+	);
 
 	config.stylingConfig.influenceEdgeStyle =
 		ENV.CHF_STYLING_INFLUENCE_EDGE_STYLE ??
@@ -395,6 +398,23 @@ function substituteEnv(config: ConfigFile) {
 	config.mcpConfig.token = ENV.CHF_MCP_TOKEN ?? config.mcpConfig.token;
 
 	config.sandboxConfig = resolveSandboxConfig(config.sandboxConfig ?? {});
+}
+
+function replaceRemovedStyle<Key extends 'joinEdgeStyle' | 'distributedEdgeStyle'>(
+	key: Key,
+	style: StylingConfig[Key] | 'NONE' | undefined,
+): StylingConfig[Key] {
+	const defaultStyle: StylingConfig[Key] = defaultConfig.stylingConfig[key];
+
+	if (style === 'NONE') {
+		warnOnceAnHour(
+			`Ignoring NONE as stylingConfig.${key}: these edges can no longer be hidden, using ${defaultStyle}.`,
+		);
+
+		return defaultStyle;
+	}
+
+	return style ?? defaultStyle;
 }
 
 function resolveMaxSteps(fromFile: unknown): number {

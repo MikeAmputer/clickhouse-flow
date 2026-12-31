@@ -252,7 +252,7 @@ async function loadModel(databaseConfig: DatabaseConfig): Promise<SchemaModel> {
 			getColumns(client, databaseConfig.targetDatabases),
 		]);
 
-		return new SchemaModel(tables, columns, true);
+		return new SchemaModel(tables, columns);
 	} finally {
 		await client.close();
 	}

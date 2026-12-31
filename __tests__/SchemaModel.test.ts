@@ -48,18 +48,17 @@ const pairsOf = (model: SchemaModel, type?: EdgeType): [source: string, target: 
 		.filter((edge) => type === undefined || edge.type === type)
 		.map(({ source, target }) => [source, target]);
 
-const transitionsOf = (tables: ChTable[], respectJoins = false): [source: string, target: string][] =>
-	pairsOf(new SchemaModel(tables, [], respectJoins));
+const transitionsOf = (tables: ChTable[]): [source: string, target: string][] => pairsOf(new SchemaModel(tables, []));
 
 describe('SchemaModel entries', () => {
 	test('keys tables by database-qualified name', () => {
-		const model = new SchemaModel([makeTable('a', 't'), makeTable('b', 't')], [], false);
+		const model = new SchemaModel([makeTable('a', 't'), makeTable('b', 't')], []);
 
 		expect(model.getTables((e) => e.fullName)).toEqual(['a.t', 'b.t']);
 	});
 
 	test('plain tables have kind "table"', () => {
-		const model = new SchemaModel([makeTable('d', 't')], [], false);
+		const model = new SchemaModel([makeTable('d', 't')], []);
 
 		expect(model.getTables((e) => e.kind)).toEqual(['table']);
 	});
@@ -71,21 +70,21 @@ describe('SchemaModel entries', () => {
 		['Dictionary', '', 'dictionary'],
 		['Dictionary', "Dictionary('d.dict')", 'table'],
 	])('the engine %s "%s" has the kind %s', (engine, engineFull, kind) => {
-		const model = new SchemaModel([makeTable('d', 't', { engine, engineFull })], [], false);
+		const model = new SchemaModel([makeTable('d', 't', { engine, engineFull })], []);
 
 		expect(model.getTables((entry) => entry.kind)).toEqual([kind]);
 	});
 
 	test('MaterializedView engine without REFRESH is a plain materialized view', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv TO d.t AS SELECT 1');
-		const model = new SchemaModel([view], [], false);
+		const model = new SchemaModel([view], []);
 
 		expect(model.getTables((e) => e.kind)).toEqual(['materialized-view']);
 	});
 
 	test('MaterializedView engine with REFRESH is refreshable and carries the parsed strategy', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv REFRESH EVERY 1 HOUR TO d.t AS SELECT 1');
-		const [entry] = new SchemaModel([view], [], false).getTables((e) => e);
+		const [entry] = new SchemaModel([view], []).getTables((e) => e);
 
 		expect(entry.kind).toBe('refreshable-materialized-view');
 		if (entry.kind === 'refreshable-materialized-view') {
@@ -99,7 +98,7 @@ describe('SchemaModel entries', () => {
 			'mv',
 			'CREATE MATERIALIZED VIEW d.mv REFRESH EVERY 1 HOUR DEPENDS ON other TO d.t AS SELECT 1',
 		);
-		const [entry] = new SchemaModel([view], [], false).getTables((e) => e);
+		const [entry] = new SchemaModel([view], []).getTables((e) => e);
 
 		expect(entry.kind === 'refreshable-materialized-view' && entry.refresh.dependsOn).toEqual(['d.other']);
 	});
@@ -107,11 +106,11 @@ describe('SchemaModel entries', () => {
 	test('REFRESH text in a non-MaterializedView engine does not make it refreshable', () => {
 		const table = makeTable('d', 't', { createCommand: "CREATE TABLE d.t (id UInt64) COMMENT 'REFRESH EVERY 1 HOUR'" });
 
-		expect(new SchemaModel([table], [], false).getTables((e) => e.kind)).toEqual(['table']);
+		expect(new SchemaModel([table], []).getTables((e) => e.kind)).toEqual(['table']);
 	});
 
 	test('getTables applies the mapper to every entry in insertion order', () => {
-		const model = new SchemaModel([makeTable('d', 'b'), makeTable('d', 'a'), makeTable('d', 'c')], [], false);
+		const model = new SchemaModel([makeTable('d', 'b'), makeTable('d', 'a'), makeTable('d', 'c')], []);
 
 		expect(model.getTables((e) => e.table.name)).toEqual(['b', 'a', 'c']);
 	});
@@ -120,26 +119,26 @@ describe('SchemaModel entries', () => {
 describe('SchemaModel columns', () => {
 	test('attaches columns to their table sorted by position', () => {
 		const columns = [makeColumn('d', 't', 'c', 3), makeColumn('d', 't', 'a', 1), makeColumn('d', 't', 'b', 2)];
-		const model = new SchemaModel([makeTable('d', 't')], columns, false);
+		const model = new SchemaModel([makeTable('d', 't')], columns);
 
 		expect(model.getTables((e) => e.columns.map((c) => c.name))).toEqual([['a', 'b', 'c']]);
 	});
 
 	test('keeps columns of different tables apart, including same table name in another database', () => {
 		const columns = [makeColumn('a', 't', 'in_a', 1), makeColumn('b', 't', 'in_b', 1)];
-		const model = new SchemaModel([makeTable('a', 't'), makeTable('b', 't')], columns, false);
+		const model = new SchemaModel([makeTable('a', 't'), makeTable('b', 't')], columns);
 
 		expect(model.getTables((e) => e.columns.map((c) => c.name))).toEqual([['in_a'], ['in_b']]);
 	});
 
 	test('ignores columns whose table is not loaded', () => {
-		const model = new SchemaModel([makeTable('d', 't')], [makeColumn('d', 'missing', 'x', 1)], false);
+		const model = new SchemaModel([makeTable('d', 't')], [makeColumn('d', 'missing', 'x', 1)]);
 
 		expect(model.getTables((e) => e.columns)).toEqual([[]]);
 	});
 
 	test('tables without columns get an empty list', () => {
-		expect(new SchemaModel([makeTable('d', 't')], [], false).getTables((e) => e.columns)).toEqual([[]]);
+		expect(new SchemaModel([makeTable('d', 't')], []).getTables((e) => e.columns)).toEqual([[]]);
 	});
 });
 
@@ -272,30 +271,21 @@ describe('SchemaModel JOIN handling', () => {
 		'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left AS l INNER JOIN d.right AS r ON l.id = r.id',
 	);
 
-	test('JOIN is ignored when respectJoins is false', () => {
-		expect(transitionsOf([left, right, view], false)).toEqual([['d.left', 'd.mv']]);
-	});
-
-	test('JOIN adds an incoming edge when respectJoins is true', () => {
-		expect(transitionsOf([left, right, view], true)).toEqual([
+	test('JOIN adds an incoming edge', () => {
+		expect(transitionsOf([left, right, view])).toEqual([
 			['d.left', 'd.mv'],
 			['d.right', 'd.mv'],
 		]);
 	});
 
-	test('respectJoins defaults to off for the model constructor argument', () => {
-		expect(pairsOf(new SchemaModel([left, right, view], [], false))).toHaveLength(1);
-	});
-
-	test('only edges added by respectJoins are join transitions', () => {
-		expect(pairsOf(new SchemaModel([left, right, view], [], true), 'join')).toEqual([['d.right', 'd.mv']]);
-		expect(pairsOf(new SchemaModel([left, right, view], [], false), 'join')).toEqual([]);
+	test('only the joined table has an edge of the type join', () => {
+		expect(pairsOf(new SchemaModel([left, right, view], []), 'join')).toEqual([['d.right', 'd.mv']]);
 	});
 
 	test('comma-joined tables are join transitions', () => {
 		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left, d.right');
 
-		expect(pairsOf(new SchemaModel([left, right, v], [], true), 'join')).toEqual([['d.right', 'd.mv']]);
+		expect(pairsOf(new SchemaModel([left, right, v], []), 'join')).toEqual([['d.right', 'd.mv']]);
 	});
 
 	test('a table in both FROM and JOIN is not a join transition', () => {
@@ -305,7 +295,7 @@ describe('SchemaModel JOIN handling', () => {
 			'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left JOIN d.right ON 1 UNION ALL SELECT * FROM d.right',
 		);
 
-		expect(pairsOf(new SchemaModel([left, right, v], [], true), 'join')).toEqual([]);
+		expect(pairsOf(new SchemaModel([left, right, v], []), 'join')).toEqual([]);
 	});
 
 	test('all JOIN flavours are matched', () => {
@@ -318,14 +308,14 @@ describe('SchemaModel JOIN handling', () => {
 				`CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left AS l ${join} d.right AS r ON 1`,
 			);
 
-			expect(transitionsOf([left, right, v], true)).toContainEqual(['d.right', 'd.mv']);
+			expect(transitionsOf([left, right, v])).toContainEqual(['d.right', 'd.mv']);
 		});
 	});
 
 	test('a joined table at the very end of the command is matched', () => {
 		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left CROSS JOIN d.right');
 
-		expect(transitionsOf([left, right, v], true)).toEqual([
+		expect(transitionsOf([left, right, v])).toEqual([
 			['d.left', 'd.mv'],
 			['d.right', 'd.mv'],
 		]);
@@ -334,20 +324,20 @@ describe('SchemaModel JOIN handling', () => {
 	test('a joined table directly followed by a closing parenthesis is matched', () => {
 		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS (SELECT * FROM d.left CROSS JOIN d.right)');
 
-		expect(transitionsOf([left, right, v], true)).toContainEqual(['d.right', 'd.mv']);
+		expect(transitionsOf([left, right, v])).toContainEqual(['d.right', 'd.mv']);
 	});
 
 	test('a backtick-quoted joined table at the very end of the command is matched', () => {
 		const quoted = makeTable('d', 'odd name');
 		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left CROSS JOIN d.`odd name`');
 
-		expect(transitionsOf([left, quoted, v], true)).toContainEqual(['d.odd name', 'd.mv']);
+		expect(transitionsOf([left, quoted, v])).toContainEqual(['d.odd name', 'd.mv']);
 	});
 
 	test('a table function after JOIN is not mistaken for a table', () => {
 		const v = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left CROSS JOIN d.right(1)');
 
-		expect(transitionsOf([left, right, v], true)).toEqual([['d.left', 'd.mv']]);
+		expect(transitionsOf([left, right, v])).toEqual([['d.left', 'd.mv']]);
 	});
 
 	test('the same table in FROM and JOIN yields a single edge', () => {
@@ -357,7 +347,7 @@ describe('SchemaModel JOIN handling', () => {
 			'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left AS a JOIN d.left AS b ON a.id = b.id',
 		);
 
-		expect(transitionsOf([left, selfJoin], true)).toEqual([['d.left', 'd.mv']]);
+		expect(transitionsOf([left, selfJoin])).toEqual([['d.left', 'd.mv']]);
 	});
 
 	test('joining the same table twice yields a single edge', () => {
@@ -367,7 +357,7 @@ describe('SchemaModel JOIN handling', () => {
 			'CREATE MATERIALIZED VIEW d.mv AS SELECT * FROM d.left AS l JOIN d.right AS a ON 1 JOIN d.right AS b ON 2',
 		);
 
-		expect(transitionsOf([left, right, doubleJoin], true)).toEqual([
+		expect(transitionsOf([left, right, doubleJoin])).toEqual([
 			['d.left', 'd.mv'],
 			['d.right', 'd.mv'],
 		]);
@@ -399,17 +389,13 @@ describe('SchemaModel comma-separated FROM', () => {
 	const c = makeTable('d', 'c');
 	const target = makeTable('d', 'dst');
 
-	const commaTransitions = (from: string, respectJoins: boolean): [source: string, target: string][] =>
-		transitionsOf([a, b, c, makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS SELECT * ${from}`)], respectJoins);
+	const commaTransitions = (from: string): [source: string, target: string][] =>
+		transitionsOf([a, b, c, makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS SELECT * ${from}`)]);
 
 	test('the first table is a source and the rest are joins', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv TO d.dst AS SELECT * FROM d.a, d.b WHERE 1');
 
-		expect(transitionsOf([a, b, target, view], false)).toEqual([
-			['d.mv', 'd.dst'],
-			['d.a', 'd.mv'],
-		]);
-		expect(transitionsOf([a, b, target, view], true)).toEqual([
+		expect(transitionsOf([a, b, target, view])).toEqual([
 			['d.mv', 'd.dst'],
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
@@ -417,7 +403,7 @@ describe('SchemaModel comma-separated FROM', () => {
 	});
 
 	test('three tables, and a table at the very end of the command', () => {
-		expect(commaTransitions('FROM d.a, d.b, d.c', true)).toEqual([
+		expect(commaTransitions('FROM d.a, d.b, d.c')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 			['d.c', 'd.mv'],
@@ -425,14 +411,14 @@ describe('SchemaModel comma-separated FROM', () => {
 	});
 
 	test('AS aliases', () => {
-		expect(commaTransitions('FROM d.a AS x, d.b AS y WHERE x.id = y.id', true)).toEqual([
+		expect(commaTransitions('FROM d.a AS x, d.b AS y WHERE x.id = y.id')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 		]);
 	});
 
 	test('bare aliases', () => {
-		expect(commaTransitions('FROM d.a x, d.b y, d.c z WHERE 1', true)).toEqual([
+		expect(commaTransitions('FROM d.a x, d.b y, d.c z WHERE 1')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 			['d.c', 'd.mv'],
@@ -440,7 +426,7 @@ describe('SchemaModel comma-separated FROM', () => {
 	});
 
 	test('FINAL without an alias', () => {
-		expect(commaTransitions('FROM d.a FINAL, d.b FINAL, d.c WHERE 1', true)).toEqual([
+		expect(commaTransitions('FROM d.a FINAL, d.b FINAL, d.c WHERE 1')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 			['d.c', 'd.mv'],
@@ -448,7 +434,7 @@ describe('SchemaModel comma-separated FROM', () => {
 	});
 
 	test('FINAL after an alias', () => {
-		expect(commaTransitions('FROM d.a AS x FINAL, d.b y FINAL, d.c WHERE 1', true)).toEqual([
+		expect(commaTransitions('FROM d.a AS x FINAL, d.b y FINAL, d.c WHERE 1')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 			['d.c', 'd.mv'],
@@ -456,14 +442,14 @@ describe('SchemaModel comma-separated FROM', () => {
 	});
 
 	test('backtick-quoted aliases', () => {
-		expect(commaTransitions('FROM d.a AS `my alias`, d.b AS `other, alias` WHERE 1', true)).toEqual([
+		expect(commaTransitions('FROM d.a AS `my alias`, d.b AS `other, alias` WHERE 1')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 		]);
 	});
 
 	test('lowercase keywords', () => {
-		expect(commaTransitions('from d.a as x final, d.b as y where 1', true)).toEqual([
+		expect(commaTransitions('from d.a as x final, d.b as y where 1')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 		]);
@@ -476,7 +462,7 @@ describe('SchemaModel comma-separated FROM', () => {
 			'CREATE MATERIALIZED VIEW d.mv\nTO d.dst AS\nSELECT\n  *\nFROM\n  d.a AS x,\n  d.b AS y,\n  d.c\nWHERE\n  x.id = y.id',
 		);
 
-		expect(transitionsOf([a, b, c, target, view], true)).toEqual([
+		expect(transitionsOf([a, b, c, target, view])).toEqual([
 			['d.mv', 'd.dst'],
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
@@ -485,7 +471,7 @@ describe('SchemaModel comma-separated FROM', () => {
 	});
 
 	test('comma-joined tables come before explicit JOIN tables', () => {
-		expect(commaTransitions('FROM d.a AS x, d.b AS y JOIN d.c AS z ON 1', true)).toEqual([
+		expect(commaTransitions('FROM d.a AS x, d.b AS y JOIN d.c AS z ON 1')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 			['d.c', 'd.mv'],
@@ -493,7 +479,7 @@ describe('SchemaModel comma-separated FROM', () => {
 	});
 
 	test('a comma-joined table repeated elsewhere yields a single edge', () => {
-		expect(commaTransitions('FROM d.a, d.b JOIN d.b AS again ON 1', true)).toEqual([
+		expect(commaTransitions('FROM d.a, d.b JOIN d.b AS again ON 1')).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 		]);
@@ -502,15 +488,15 @@ describe('SchemaModel comma-separated FROM', () => {
 	test('commas in the SELECT list, IN lists, GROUP BY and ORDER BY are not mistaken for joins', () => {
 		const sql = 'FROM d.a WHERE x IN (1, 2) GROUP BY k, d.b ORDER BY k, d.c';
 
-		expect(commaTransitions(sql, true)).toEqual([['d.a', 'd.mv']]);
-		expect(commaTransitions('FROM d.a LIMIT 5, d.b', true)).toEqual([['d.a', 'd.mv']]);
-		expect(commaTransitions('FROM d.a SETTINGS x = 1, y = 2', true)).toEqual([['d.a', 'd.mv']]);
+		expect(commaTransitions(sql)).toEqual([['d.a', 'd.mv']]);
+		expect(commaTransitions('FROM d.a LIMIT 5, d.b')).toEqual([['d.a', 'd.mv']]);
+		expect(commaTransitions('FROM d.a SETTINGS x = 1, y = 2')).toEqual([['d.a', 'd.mv']]);
 	});
 
 	test('a scalar subquery followed by a comma is not mistaken for a join', () => {
 		const sql = 'FROM d.a AS x WHERE x.v = (SELECT max(v) FROM d.b), d.c';
 
-		expect(commaTransitions(sql, true)).toEqual([
+		expect(commaTransitions(sql)).toEqual([
 			['d.a', 'd.mv'],
 			['d.b', 'd.mv'],
 		]);
@@ -541,7 +527,7 @@ describe('SchemaModel regex robustness', () => {
 			'CREATE MATERIALIZED VIEW d.mv AS SELECT 1 AS auto d.dst AS xfrom d.src AS xjoin d.other WHERE 1',
 		);
 
-		expect(transitionsOf([source, other, target, view], true)).toEqual([]);
+		expect(transitionsOf([source, other, target, view])).toEqual([]);
 	});
 
 	test('keywords inside string literals are ignored', () => {
@@ -559,7 +545,7 @@ describe('SchemaModel regex robustness', () => {
 			"CREATE MATERIALIZED VIEW d.mv AS SELECT 'copied from d.src and joined with d.other ' AS note",
 		);
 
-		expect(transitionsOf([source, other, view], true)).toEqual([]);
+		expect(transitionsOf([source, other, view])).toEqual([]);
 	});
 
 	test('escaped and doubled quotes do not end a string literal early', () => {
@@ -614,7 +600,7 @@ describe('SchemaModel quoted text', () => {
 	])('%s is not a reference', (_, query) => {
 		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
 
-		expect(transitionsOf([events, users, view], true)).toEqual([['d.events', 'd.mv']]);
+		expect(transitionsOf([events, users, view])).toEqual([['d.events', 'd.mv']]);
 	});
 
 	test('a column name that mentions TO is not a reference', () => {
@@ -661,7 +647,7 @@ describe('SchemaModel clauses that look like table references', () => {
 	])('%s', (clause) => {
 		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS SELECT id FROM d.events ${clause}`);
 
-		expect(transitionsOf([events, users, view], true)).toEqual([['d.events', 'd.mv']]);
+		expect(transitionsOf([events, users, view])).toEqual([['d.events', 'd.mv']]);
 	});
 
 	test.each([
@@ -670,7 +656,7 @@ describe('SchemaModel clauses that look like table references', () => {
 	])('a JOIN after %s is still a reference', (_, query, first) => {
 		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
 
-		expect(transitionsOf([makeTable('d', first), users, view], true)).toEqual([
+		expect(transitionsOf([makeTable('d', first), users, view])).toEqual([
 			[`d.${first}`, 'd.mv'],
 			['d.users', 'd.mv'],
 		]);
@@ -680,7 +666,7 @@ describe('SchemaModel clauses that look like table references', () => {
 		const query = 'SELECT sum(id) OVER x FROM d.events JOIN d.users USING id WINDOW rows AS (ORDER BY id), x AS (rows)';
 		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv AS ${query}`);
 
-		expect(transitionsOf([events, users, view], true)).toEqual([
+		expect(transitionsOf([events, users, view])).toEqual([
 			['d.events', 'd.mv'],
 			['d.users', 'd.mv'],
 		]);
@@ -693,7 +679,7 @@ describe('SchemaModel clauses that look like table references', () => {
 			'CREATE MATERIALIZED VIEW d.mv AS SELECT id FROM d.events ARRAY JOIN tags AS tag JOIN d.users USING id',
 		);
 
-		expect(transitionsOf([events, users, view], true)).toEqual([
+		expect(transitionsOf([events, users, view])).toEqual([
 			['d.events', 'd.mv'],
 			['d.users', 'd.mv'],
 		]);
@@ -712,24 +698,21 @@ describe('SchemaModel comma joins after other FROM items', () => {
 		['SAMPLE with OFFSET', 'SELECT 1 FROM d.events AS e SAMPLE 1 / 10 OFFSET 1 / 2, d.users AS u'],
 		['FINAL and SAMPLE', 'SELECT 1 FROM d.events AS e FINAL SAMPLE 0.5, d.users'],
 	])('after %s', (_, query) => {
-		expect(transitionsOf([events, users, viewOf(query)], true)).toEqual([
+		expect(transitionsOf([events, users, viewOf(query)])).toEqual([
 			['d.events', 'd.mv'],
 			['d.users', 'd.mv'],
 		]);
 	});
 
 	test('after a table function', () => {
-		expect(transitionsOf([users, viewOf('SELECT 1 FROM numbers(10) AS n, d.users AS u')], true)).toEqual([
+		expect(transitionsOf([users, viewOf('SELECT 1 FROM numbers(10) AS n, d.users AS u')])).toEqual([
 			['d.users', 'd.mv'],
 		]);
 	});
 
 	test('after a subquery in the middle of the list', () => {
 		expect(
-			transitionsOf(
-				[events, other, viewOf('SELECT 1 FROM d.events AS a, (SELECT 1) AS s, d.other AS c WHERE 1')],
-				true,
-			),
+			transitionsOf([events, other, viewOf('SELECT 1 FROM d.events AS a, (SELECT 1) AS s, d.other AS c WHERE 1')]),
 		).toEqual([
 			['d.events', 'd.mv'],
 			['d.other', 'd.mv'],
@@ -740,16 +723,9 @@ describe('SchemaModel comma joins after other FROM items', () => {
 		const model = new SchemaModel(
 			[events, users, viewOf('SELECT 1 FROM (SELECT id FROM d.events) AS s, d.users AS u')],
 			[],
-			true,
 		);
 
 		expect(pairsOf(model, 'join')).toEqual([['d.users', 'd.mv']]);
-	});
-
-	test('and are left out when joins are not respected', () => {
-		expect(
-			transitionsOf([events, users, viewOf('SELECT 1 FROM (SELECT id FROM d.events) AS s, d.users AS u')]),
-		).toEqual([['d.events', 'd.mv']]);
 	});
 
 	test.each([
@@ -760,9 +736,7 @@ describe('SchemaModel comma joins after other FROM items', () => {
 		'SETTINGS a = 1, d.users',
 		'JOIN d.events AS x ON x.id = id WHERE f(1), d.users',
 	])('a comma after the FROM list is over is not a join: %s', (tail) => {
-		expect(transitionsOf([events, users, viewOf(`SELECT 1 FROM d.events ${tail}`)], true)).toEqual([
-			['d.events', 'd.mv'],
-		]);
+		expect(transitionsOf([events, users, viewOf(`SELECT 1 FROM d.events ${tail}`)])).toEqual([['d.events', 'd.mv']]);
 	});
 });
 
@@ -782,7 +756,6 @@ describe('SchemaModel dictionary() table function', () => {
 		const model = new SchemaModel(
 			[users, dictionary, viewOf("SELECT id FROM d.users JOIN dictionary('d.dict') AS x USING id")],
 			[],
-			true,
 		);
 
 		expect(pairsOf(model, 'join')).toEqual([['d.dict', 'd.mv']]);
@@ -792,7 +765,6 @@ describe('SchemaModel dictionary() table function', () => {
 		const model = new SchemaModel(
 			[users, dictionary, viewOf("SELECT id FROM d.users AS u, dictionary('d.dict') AS x")],
 			[],
-			true,
 		);
 
 		expect(pairsOf(model, 'join')).toEqual([['d.dict', 'd.mv']]);
@@ -812,15 +784,12 @@ test.each([
 	const createCommand = `CREATE DICTIONARY d.dict (id UInt64, x UInt64 EXPRESSION ${expression}) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'events'))`;
 
 	expect(
-		transitionsOf(
-			[
-				makeTable('d', 'events'),
-				makeTable('d', 'users'),
-				makeTable('default', 'users'),
-				makeTable('d', 'dict', { engine: 'Dictionary', createCommand }),
-			],
-			true,
-		),
+		transitionsOf([
+			makeTable('d', 'events'),
+			makeTable('d', 'users'),
+			makeTable('default', 'users'),
+			makeTable('d', 'dict', { engine: 'Dictionary', createCommand }),
+		]),
 	).toEqual([
 		['d.events', 'd.dict'],
 		[source, 'd.dict'],
@@ -844,14 +813,13 @@ describe('SchemaModel dictionary source queries', () => {
 		['with a string inside', "SELECT id FROM d.events WHERE kind = \\'from d.users \\'"],
 		['with quoted names', 'SELECT id FROM `d`.`events`'],
 	])('links the table a query reads from: %s', (_, query) => {
-		expect(transitionsOf([events, users, dictionary(query)], true)).toEqual([['d.events', 'd.dict']]);
+		expect(transitionsOf([events, users, dictionary(query)])).toEqual([['d.events', 'd.dict']]);
 	});
 
 	test('tables joined in the query are join transitions', () => {
 		const model = new SchemaModel(
 			[events, users, dictionary('SELECT id FROM d.events AS e JOIN d.users AS u USING id')],
 			[],
-			true,
 		);
 
 		expect(pairsOf(model)).toEqual([
@@ -861,24 +829,16 @@ describe('SchemaModel dictionary source queries', () => {
 		expect(pairsOf(model, 'join')).toEqual([['d.users', 'd.dict']]);
 	});
 
-	test('joined tables are left out when joins are not respected', () => {
-		expect(
-			transitionsOf([events, users, dictionary('SELECT id FROM d.events AS e JOIN d.users AS u USING id')]),
-		).toEqual([['d.events', 'd.dict']]);
-	});
-
 	test.each([
 		['an unqualified name', 'SELECT id FROM events'],
 		['an unqualified name before a clause', 'SELECT id FROM events WHERE id > 1'],
 		['a line comment with an apostrophe', "SELECT id -- don\\'t touch\\nFROM events"],
 	])('resolves %s against the default database of the server', (_, query) => {
-		expect(transitionsOf([events, defaultEvents, users, dictionary(query)], true)).toEqual([
-			['default.events', 'd.dict'],
-		]);
+		expect(transitionsOf([events, defaultEvents, users, dictionary(query)])).toEqual([['default.events', 'd.dict']]);
 	});
 
 	test('reports a bare name that the default database does not have', () => {
-		const model = new SchemaModel([events, dictionary('SELECT id FROM events')], [], true);
+		const model = new SchemaModel([events, dictionary('SELECT id FROM events')], []);
 
 		expect(pairsOf(model)).toEqual([]);
 		expect(model.getUnresolvedReferences().map(({ reference }) => reference)).toEqual(['default.events']);
@@ -909,15 +869,13 @@ describe('SchemaModel dictionary source queries', () => {
 		],
 		['joinGet()', "SELECT id, joinGet(\\'d.rates\\', \\'x\\', id) FROM d.events", 'd.rates'],
 	])('links what the query looks up with %s', (_, query, source) => {
-		const tables: ChTable[] = [events, other, rates, dictionary(query)];
-		const model = new SchemaModel(tables, [], true);
+		const model = new SchemaModel([events, other, rates, dictionary(query)], []);
 
 		expect(pairsOf(model)).toEqual([
 			['d.events', 'd.dict'],
 			[source, 'd.dict'],
 		]);
 		expect(pairsOf(model, 'join')).toEqual([[source, 'd.dict']]);
-		expect(transitionsOf(tables)).toEqual([['d.events', 'd.dict']]);
 	});
 
 	test.each([
@@ -929,12 +887,12 @@ describe('SchemaModel dictionary source queries', () => {
 		const own = makeTable('d', 'found');
 		const inDefault = makeTable('default', 'found');
 
-		expect(transitionsOf([own, inDefault, dictionary(query)], true)).toEqual([['default.found', 'd.dict']]);
-		expect(transitionsOf([own, dictionary(query)], true)).toEqual([]);
+		expect(transitionsOf([own, inDefault, dictionary(query)])).toEqual([['default.found', 'd.dict']]);
+		expect(transitionsOf([own, dictionary(query)])).toEqual([]);
 	});
 
 	test('a table function in a query is not a table', () => {
-		expect(transitionsOf([makeTable('d', 'numbers'), dictionary('SELECT number FROM numbers (10)')], true)).toEqual([]);
+		expect(transitionsOf([makeTable('d', 'numbers'), dictionary('SELECT number FROM numbers (10)')])).toEqual([]);
 	});
 
 	test.each([
@@ -950,7 +908,7 @@ describe('SchemaModel dictionary source queries', () => {
 			createCommand: `CREATE DICTIONARY d.dict (id UInt64) SOURCE(CLICKHOUSE(TABLE 'events' WHERE '${condition}'))`,
 		});
 		const found: ChTable[] = [makeTable('d', 'found'), makeTable('default', 'found')];
-		const model = new SchemaModel([events, users, other, defaultEvents, ...found, table], [], true);
+		const model = new SchemaModel([events, users, other, defaultEvents, ...found, table], []);
 
 		expect(pairsOf(model)).toEqual([
 			['d.events', 'd.dict'],
@@ -966,7 +924,7 @@ describe('SchemaModel dictionary source queries', () => {
 			createCommand: "CREATE DICTIONARY d.dict (id UInt64) SOURCE (POSTGRESQL(QUERY 'SELECT id FROM d.events'))",
 		});
 
-		expect(transitionsOf([events, table], true)).toEqual([]);
+		expect(transitionsOf([events, table])).toEqual([]);
 	});
 });
 
@@ -988,7 +946,7 @@ describe('SchemaModel views with parameters', () => {
 		['SELECT * FROM pv(min = 1) AS p', 'data'],
 		['SELECT n.number FROM numbers(3) AS n JOIN d.pv(min = 1) AS p ON p.id = n.number', 'join'],
 	])('a link from the view that %s reads', (query, type) => {
-		const model = new SchemaModel([users, pv, reader(query)], [], true);
+		const model = new SchemaModel([users, pv, reader(query)], []);
 
 		expect(model.getEdges()).toEqual([
 			{ source: 'd.users', target: 'd.pv', type: 'data' },
@@ -998,7 +956,7 @@ describe('SchemaModel views with parameters', () => {
 	});
 
 	test('a missing view is reported only if the database is known', () => {
-		const model = new SchemaModel([reader('SELECT * FROM d.lost(a = 1), lost(a = 1), url(structure = 1)')], [], true);
+		const model = new SchemaModel([reader('SELECT * FROM d.lost(a = 1), lost(a = 1), url(structure = 1)')], []);
 
 		expect(model.getUnresolvedReferences().map(({ reference }) => reference)).toEqual(['d.lost']);
 	});
@@ -1012,13 +970,13 @@ describe('SchemaModel views with parameters', () => {
 		});
 		const views: ChTable[] = ['default', 'd'].map((database) => ({ ...pv, database }));
 
-		expect(pairsOf(new SchemaModel([...views, dictionary], [], true))).toContainEqual(['default.pv', 'd.dict']);
+		expect(pairsOf(new SchemaModel([...views, dictionary], []))).toContainEqual(['default.pv', 'd.dict']);
 	});
 
 	test('the names of the columns come from the query', () => {
 		const outer: ChTable = makePlainView('a_outer', "CREATE VIEW d.a_outer AS SELECT * FROM d.pv(min = '[HIDDEN]')");
 		const columns: ChColumn[] = [makeColumn('d', 'users', 'id', 1), makeColumn('d', 'users', 'name', 2)];
-		const entries = new SchemaModel([users, outer, pv], columns, true).getEntries();
+		const entries = new SchemaModel([users, outer, pv], columns).getEntries();
 		const describe = (name: string): string[] | undefined =>
 			entries.get(name)?.columns.map((column) => `${column.position} ${column.name} ${column.type}`.trim());
 
@@ -1032,7 +990,7 @@ describe('SchemaModel views with parameters', () => {
 			'CREATE VIEW d.pv (`id` UInt64, `big total` Decimal(18, 2)) AS SELECT * FROM d.users WHERE id > {min:UInt32}',
 		);
 
-		expect(new SchemaModel([users, listed], [], true).getEntries().get('d.pv')?.columns).toMatchObject([
+		expect(new SchemaModel([users, listed], []).getEntries().get('d.pv')?.columns).toMatchObject([
 			{ name: 'id', type: 'UInt64', position: 1 },
 			{ name: 'big total', type: 'Decimal(18, 2)', position: 2 },
 		]);
@@ -1050,7 +1008,7 @@ describe('SchemaModel views with parameters', () => {
 		["SELECT '{a:UInt32}', {'k': 1}, {} /* {b:String} */ FROM d.users", []],
 		['WITH {a:Date} AS x SELECT x UNION ALL SELECT {b:Nullable(Date)}', ['a Date', 'b Nullable(Date)']],
 	])('the parameters of %s', (query, expected) => {
-		const entry = new SchemaModel([users, makePlainView('v', `CREATE VIEW d.v AS ${query}`)], [], true)
+		const entry = new SchemaModel([users, makePlainView('v', `CREATE VIEW d.v AS ${query}`)], [])
 			.getEntries()
 			.get('d.v');
 
@@ -1060,7 +1018,7 @@ describe('SchemaModel views with parameters', () => {
 
 	test('a parameter is found next to text that the parser cannot read', () => {
 		const command = 'CREATE VIEW d.v AS SELECT * FROM d.box:listed(ids = {list:Array(UInt32)})';
-		const { definition }: TableEntry = new SchemaModel([makePlainView('v', command)], [], true)
+		const { definition }: TableEntry = new SchemaModel([makePlainView('v', command)], [])
 			.getEntries()
 			.get('d.v') as TableEntry;
 
@@ -1069,9 +1027,7 @@ describe('SchemaModel views with parameters', () => {
 	});
 
 	test('a view with a list of columns gets no other ones', () => {
-		expect(
-			new SchemaModel([users, reader('SELECT id FROM d.users')], [], true).getEntries().get('d.v')?.columns,
-		).toEqual([]);
+		expect(new SchemaModel([users, reader('SELECT id FROM d.users')], []).getEntries().get('d.v')?.columns).toEqual([]);
 	});
 });
 
@@ -1089,14 +1045,14 @@ describe('SchemaModel references by joinGet and in()', () => {
 	const withDefault = (expression: string): ChTable =>
 		makeTable('d', 't', { createCommand: `CREATE TABLE d.t (\`id\` UInt64, \`x\` String DEFAULT ${expression})` });
 	const readersOf = (objects: ChTable[], target: string): string[] =>
-		transitionsOf(objects, true)
+		transitionsOf(objects)
 			.filter(([, reader]) => reader === target)
 			.map(([table]) => table)
 			.filter((table) => table !== 'd.src')
 			.sort();
 
 	test.each(["'d.j'", "'j'", 'j', '`j`', 'd.j', '`d`.`j`'])('joinGet(%s) in a view is a join', (name) => {
-		const model = new SchemaModel([source, own, view(`joinGet(${name}, 'v', id)`)], [], true);
+		const model = new SchemaModel([source, own, view(`joinGet(${name}, 'v', id)`)], []);
 
 		expect(pairsOf(model, 'join')).toEqual([['d.j', 'd.v']]);
 	});
@@ -1122,7 +1078,6 @@ describe('SchemaModel references by joinGet and in()', () => {
 			new SchemaModel(
 				[source, own, other, { ...view('id'), asSelect, createCommand: `CREATE VIEW d.v AS ${asSelect}` }],
 				[],
-				true,
 			);
 
 		test.each([
@@ -1179,7 +1134,7 @@ describe('SchemaModel references by joinGet and in()', () => {
 	test.each(['in', 'notIn', 'nullIn', 'globalIn', 'globalNotIn', 'inIgnoreSet'])(
 		'%s() written as a function reads its set',
 		(name) => {
-			const model = new SchemaModel([source, own, view(`${name}(toString(id, 'a,b'), d.j)`)], [], true);
+			const model = new SchemaModel([source, own, view(`${name}(toString(id, 'a,b'), d.j)`)], []);
 
 			expect(pairsOf(model, 'join')).toEqual([['d.j', 'd.v']]);
 		},
@@ -1194,7 +1149,7 @@ describe('SchemaModel references by joinGet and in()', () => {
 		['a list', 'in(id, (1, 2))'],
 		['another function that ends in in', 'min(id, d.j)'],
 	])('in() with %s reads no table', (_, expression) => {
-		const model = new SchemaModel([source, own, view(expression)], [], true);
+		const model = new SchemaModel([source, own, view(expression)], []);
 
 		expect(pairsOf(model)).toEqual([['d.src', 'd.v']]);
 		expect(model.getUnresolvedReferences()).toEqual([]);
@@ -1251,10 +1206,9 @@ describe('SchemaModel dictionary references', () => {
 				'mv',
 				`CREATE MATERIALIZED VIEW d.mv AS SELECT ${name}(\n  'd.dict',\n  'name', id) FROM d.src`,
 			);
-			const model = new SchemaModel([source, dict, view], [], true);
+			const model = new SchemaModel([source, dict, view], []);
 
 			expect(pairsOf(model, 'join')).toEqual([['d.dict', 'd.mv']]);
-			expect(transitionsOf([source, dict, view], false)).toEqual([['d.src', 'd.mv']]);
 		},
 	);
 
@@ -1262,7 +1216,7 @@ describe('SchemaModel dictionary references', () => {
 		const dict = makeTable('d', 'dict', { engine: 'Dictionary', engineFull: '' });
 		const view = makeView('d', 'v', "CREATE VIEW d.v AS SELECT 'dictGet(\\'d.dict\\', 1)'");
 
-		expect(transitionsOf([dict, view], true)).toEqual([]);
+		expect(transitionsOf([dict, view])).toEqual([]);
 	});
 });
 
@@ -1275,15 +1229,14 @@ describe('SchemaModel IN table', () => {
 		(condition) => {
 			const view = makeView('d', 'v', `CREATE VIEW d.v AS SELECT * FROM d.src WHERE id ${condition}`);
 
-			expect(pairsOf(new SchemaModel([source, set, view], [], true), 'join')).toEqual([['d.ids', 'd.v']]);
-			expect(transitionsOf([source, set, view], false)).toEqual([['d.src', 'd.v']]);
+			expect(pairsOf(new SchemaModel([source, set, view], []), 'join')).toEqual([['d.ids', 'd.v']]);
 		},
 	);
 
 	test('does not treat a list of columns as a table', () => {
 		const view = makeView('d', 'v', 'CREATE VIEW d.v AS SELECT * FROM d.src WHERE id IN (d.ids, d.src)');
 
-		expect(pairsOf(new SchemaModel([source, set, view], [], true), 'join')).toEqual([]);
+		expect(pairsOf(new SchemaModel([source, set, view], []), 'join')).toEqual([]);
 	});
 });
 
@@ -1338,7 +1291,7 @@ describe('SchemaModel inner tables', () => {
 		['nothing, because it is not an inner table', 'd', 'mv_copy', null],
 	])('is created by %s', (_, database, name, expected) => {
 		const inner = makeTable(database, name);
-		const model = new SchemaModel([inner, source, view, timeSeries, toTarget, dotted], [], false);
+		const model = new SchemaModel([inner, source, view, timeSeries, toTarget, dotted], []);
 		const owners = new Map(
 			model.getTables(({ fullName, createdBy }): [string, string | null] => [fullName, createdBy]),
 		);
@@ -1350,7 +1303,7 @@ describe('SchemaModel inner tables', () => {
 	});
 
 	test.each(['.tmp.inner_id.uuid-of-mv', '.tmp.inner.mv'])('leaves out %s, which exists during a refresh', (name) => {
-		const model = new SchemaModel([source, view, makeTable('d', name)], [], false);
+		const model = new SchemaModel([source, view, makeTable('d', name)], []);
 
 		expect(model.getTables(({ fullName }) => fullName)).toEqual(['d.src', 'd.mv']);
 	});
@@ -1374,7 +1327,7 @@ describe('SchemaModel Distributed links', () => {
 	});
 
 	test('places the local table first when no view writes into the Distributed table', () => {
-		const model = new SchemaModel([local, distributed], [], false);
+		const model = new SchemaModel([local, distributed], []);
 
 		expect(pairsOf(model, 'distributed')).toEqual([['d.local', 'd.dist']]);
 		expect(model.getDataFlow()).toEqual(model.getEdges());
@@ -1384,7 +1337,7 @@ describe('SchemaModel Distributed links', () => {
 
 	test('places the Distributed table first when a materialized view writes into it', () => {
 		const view = makeView('d', 'mv', 'CREATE MATERIALIZED VIEW d.mv TO d.dist AS SELECT 1');
-		const model = new SchemaModel([local, distributed, view], [], false);
+		const model = new SchemaModel([local, distributed, view], []);
 
 		expect(pairsOf(model, 'distributed')).toEqual([['d.dist', 'd.local']]);
 		expect(model.getDataFlow()).toEqual(model.getEdges());
@@ -1397,12 +1350,11 @@ describe('SchemaModel Distributed links', () => {
 	test('uses the database of the Distributed table when the engine names none', () => {
 		const table = makeTable('d', 'dist', { engine: 'Distributed', engineFull: "Distributed('c', '', 'local')" });
 
-		expect(pairsOf(new SchemaModel([local, table], [], false), 'distributed')).toEqual([['d.local', 'd.dist']]);
+		expect(pairsOf(new SchemaModel([local, table], []), 'distributed')).toEqual([['d.local', 'd.dist']]);
 	});
 
 	test('skips the link when the local table is unknown or links are turned off', () => {
-		expect(pairsOf(new SchemaModel([distributed], [], false))).toEqual([]);
-		expect(pairsOf(new SchemaModel([local, distributed], [], false, false))).toEqual([]);
+		expect(pairsOf(new SchemaModel([distributed], []))).toEqual([]);
 	});
 });
 
@@ -1420,7 +1372,7 @@ describe('SchemaModel Buffer links', () => {
 		['names the database', `Buffer('d', 'target', ${limits})`],
 		['leaves the database empty', `Buffer('', 'target', ${limits})`],
 	])('lead to the table that it writes into when the engine %s', (_, engineFull) => {
-		const model = new SchemaModel([target, buffer(engineFull)], [], false);
+		const model = new SchemaModel([target, buffer(engineFull)], []);
 
 		expect(pairsOf(model)).toEqual([['d.buffer', 'd.target']]);
 		expect(pairsOf(model, 'join')).toEqual([]);
@@ -1431,7 +1383,7 @@ describe('SchemaModel Buffer links', () => {
 		['has no target', `Buffer('d', '', ${limits})`],
 		['points to itself', `Buffer('d', 'buffer', ${limits})`],
 	])('are left out when it %s', (_, engineFull) => {
-		const model = new SchemaModel([target, buffer(engineFull)], [], false);
+		const model = new SchemaModel([target, buffer(engineFull)], []);
 
 		expect(pairsOf(model)).toEqual([]);
 		expect(model.getDataFlow()).toEqual([]);
@@ -1439,7 +1391,7 @@ describe('SchemaModel Buffer links', () => {
 	});
 
 	test('go through a Distributed table to its local table', () => {
-		const model = new SchemaModel([local, distributed, buffer(`Buffer('d', 'dist', ${limits})`)], [], false);
+		const model = new SchemaModel([local, distributed, buffer(`Buffer('d', 'dist', ${limits})`)], []);
 
 		expect(pairsOf(model)).toEqual([
 			['d.buffer', 'd.dist'],
@@ -1448,7 +1400,7 @@ describe('SchemaModel Buffer links', () => {
 	});
 
 	test('to a missing table are reported as a write', () => {
-		const model = new SchemaModel([buffer(`Buffer('d', 'gone', ${limits})`)], [], false);
+		const model = new SchemaModel([buffer(`Buffer('d', 'gone', ${limits})`)], []);
 
 		expect(model.getUnresolvedReferences()).toEqual([
 			{ table: 'd.buffer', reference: 'd.gone', direction: 'writes', type: 'data' },
@@ -1471,7 +1423,7 @@ describe('SchemaModel reads of an object that passes its rows on', () => {
 	const writer = makeView('d', 'writer', 'CREATE MATERIALIZED VIEW d.writer TO d.pass AS SELECT id FROM d.raw');
 	const makeReader = (createCommand: string): ChTable => makeView('d', 'reader', createCommand);
 	const readsOf = (...tables: ChTable[]): object[] =>
-		new SchemaModel([orders, raw, ...tables], [], true).getDataFlow().filter(({ through }) => through);
+		new SchemaModel([orders, raw, ...tables], []).getDataFlow().filter(({ through }) => through);
 	const passing: [string, ChTable[], object][] = [
 		['a materialized view with TO', [view], {}],
 		['a Buffer', [buffer], {}],
@@ -1514,21 +1466,11 @@ describe('SchemaModel reads of an object that passes its rows on', () => {
 		]);
 	});
 
-	test('a Distributed table without links has no storage', () => {
-		const reader = makeReader('CREATE VIEW d.reader AS SELECT id FROM d.pass');
-
-		expect(
-			new SchemaModel([orders, raw, distributed, writer, reader], [], true, false)
-				.getDataFlow()
-				.filter(({ through }) => through),
-		).toEqual([]);
-	});
-
 	test('the table behind it is returned only if something reads it, and never for a Distributed table', () => {
 		const reader = makeReader('CREATE VIEW d.reader AS SELECT id FROM d.pass');
 		const onInserts = makeReader('CREATE MATERIALIZED VIEW d.reader TO d.other AS SELECT id FROM d.pass');
 		const returned = (...tables: ChTable[]): string[] =>
-			listReturnedTables(new SchemaModel([orders, raw, ...tables], [], true).getDataFlow(), 'd.pass');
+			listReturnedTables(new SchemaModel([orders, raw, ...tables], []).getDataFlow(), 'd.pass');
 
 		expect(returned(view, reader)).toEqual(['d.orders']);
 		expect(returned(buffer, reader)).toEqual(['d.orders']);
@@ -1539,10 +1481,10 @@ describe('SchemaModel reads of an object that passes its rows on', () => {
 	test('a Distributed table is written if its inserts run a materialized view', () => {
 		const reader = makeReader('CREATE MATERIALIZED VIEW d.reader TO d.other AS SELECT id FROM d.pass');
 
-		expect(pairsOf(new SchemaModel([orders, distributed, reader], [], true), 'distributed')).toEqual([
+		expect(pairsOf(new SchemaModel([orders, distributed, reader], []), 'distributed')).toEqual([
 			['d.pass', 'd.orders'],
 		]);
-		expect(new SchemaModel([distributed, reader], [], true).getUnresolvedReferences()).toContainEqual({
+		expect(new SchemaModel([distributed, reader], []).getUnresolvedReferences()).toContainEqual({
 			table: 'd.pass',
 			reference: 'd.orders',
 			direction: 'writes',
@@ -1563,7 +1505,7 @@ describe('SchemaModel table whose inserts run a materialized view', () => {
 		['none for a table function', 'SELECT id FROM numbers(1)', null],
 	])('is %s', (_, query, expected) => {
 		const view = makeView('d', 'mv', `CREATE MATERIALIZED VIEW d.mv TO d.t AS ${query}`);
-		const model = new SchemaModel([makeTable('d', 'a'), makeTable('d', 'b'), view], [], true);
+		const model = new SchemaModel([makeTable('d', 'a'), makeTable('d', 'b'), view], []);
 
 		expect(model.getEntries().get('d.mv')?.definition.triggerTable).toBe(expected);
 	});
@@ -1572,15 +1514,14 @@ describe('SchemaModel table whose inserts run a materialized view', () => {
 		'CREATE MATERIALIZED VIEW d.v REFRESH EVERY 1 DAY TO d.t AS SELECT id FROM d.a',
 		'CREATE VIEW d.v AS SELECT id FROM d.a',
 	])('is missing for %s', (createCommand) => {
-		const model = new SchemaModel([makeView('d', 'v', createCommand)], [], true);
+		const model = new SchemaModel([makeView('d', 'v', createCommand)], []);
 
 		expect(model.getEntries().get('d.v')?.definition.triggerTable).toBeNull();
 	});
 });
 
 describe('SchemaModel unresolved references', () => {
-	const referencesOf = (tables: ChTable[], respectJoins = true): unknown =>
-		new SchemaModel(tables, [], respectJoins).getUnresolvedReferences();
+	const referencesOf = (tables: ChTable[]): unknown => new SchemaModel(tables, []).getUnresolvedReferences();
 
 	const view = (createCommand: string): ChTable => makeTable('db', 'v', { engine: 'View', createCommand });
 
@@ -1606,11 +1547,10 @@ describe('SchemaModel unresolved references', () => {
 		).toEqual([{ table: 'db.mv', reference: 'db.gone', direction: 'writes', type: 'data' }]);
 	});
 
-	test('a missing joined table is a join, unless joins are ignored', () => {
+	test('a missing joined table is a join', () => {
 		const tables = [makeTable('db', 'src'), view('CREATE VIEW db.v AS SELECT * FROM db.src JOIN db.gone USING id')];
 
 		expect(referencesOf(tables)).toEqual([{ table: 'db.v', reference: 'db.gone', direction: 'reads', type: 'join' }]);
-		expect(referencesOf(tables, false)).toEqual([]);
 	});
 
 	test('a source that is also joined is reported once, as data', () => {
@@ -1715,7 +1655,7 @@ describe('SchemaModel unresolved references', () => {
 		});
 
 		test.each(usesOf('found'))('without a database is linked when it exists: %s', (_, table) => {
-			expect(transitionsOf([source, makeTable('db', 'found'), table], true)).toContainEqual(['db.found', 'db.v']);
+			expect(transitionsOf([source, makeTable('db', 'found'), table])).toContainEqual(['db.found', 'db.v']);
 		});
 
 		test.each(usesOf('db.gone'))('with a database is reported when it is missing: %s', (_, table) => {
@@ -1733,7 +1673,7 @@ describe('SchemaModel unresolved references', () => {
 	])('a missing object that the WHERE of a source reads: %s', (condition, expected) => {
 		const createDictionary = (host: string): ChTable => dictionary(`${host}DB 'db' TABLE 'src' WHERE '${condition}'`);
 		const find = (table: ChTable): string[] =>
-			new SchemaModel([makeTable('db', 'src'), table], [makeColumn('db', 'src', 'ids', 1)], true)
+			new SchemaModel([makeTable('db', 'src'), table], [makeColumn('db', 'src', 'ids', 1)])
 				.getUnresolvedReferences()
 				.map(({ reference }) => reference);
 
@@ -1746,7 +1686,6 @@ describe('SchemaModel unresolved references', () => {
 			new SchemaModel(
 				[...tables, dictionary(`QUERY '${query}'`)],
 				[makeColumn('db', 'src', 'id', 1), makeColumn('db', 'src', 'ids', 2)],
-				true,
 			)
 				.getUnresolvedReferences()
 				.map(({ reference }) => reference);
@@ -1773,7 +1712,7 @@ describe('SchemaModel unresolved references', () => {
 		test('has no link to a table if it is a column', () => {
 			const tables: ChTable[] = [makeTable('db', 'src'), makeTable('default', 'ids')];
 			const loaded: ChTable = dictionary("QUERY 'SELECT id FROM db.src WHERE id IN ids'");
-			const model = new SchemaModel([...tables, loaded], [makeColumn('db', 'src', 'ids', 1)], true);
+			const model = new SchemaModel([...tables, loaded], [makeColumn('db', 'src', 'ids', 1)]);
 
 			expect(pairsOf(model)).toEqual([['db.src', 'db.dict']]);
 		});
@@ -1781,12 +1720,10 @@ describe('SchemaModel unresolved references', () => {
 		test('keeps its link when the table exists', () => {
 			const tables: ChTable[] = [makeTable('db', 'src'), makeTable('default', 'allowed')];
 
-			expect(transitionsOf([...tables, dictionary("QUERY 'SELECT id FROM db.src WHERE id IN allowed'")], true)).toEqual(
-				[
-					['db.src', 'db.dict'],
-					['default.allowed', 'db.dict'],
-				],
-			);
+			expect(transitionsOf([...tables, dictionary("QUERY 'SELECT id FROM db.src WHERE id IN allowed'")])).toEqual([
+				['db.src', 'db.dict'],
+				['default.allowed', 'db.dict'],
+			]);
 		});
 	});
 

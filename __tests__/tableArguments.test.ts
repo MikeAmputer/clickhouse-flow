@@ -125,7 +125,7 @@ describe('a table in the arguments of a function or an engine', () => {
 				database: 'shop',
 				name: 'item',
 			};
-			const model: SchemaModel = new SchemaModel([target, define(composeSql(call('shop'), rule)).table], [], true);
+			const model: SchemaModel = new SchemaModel([target, define(composeSql(call('shop'), rule)).table], []);
 
 			expect(model.getEdges()).toHaveLength(1);
 			expect(model.getUnresolvedReferences()).toEqual([]);

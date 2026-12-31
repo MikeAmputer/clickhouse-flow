@@ -53,15 +53,12 @@ export class SchemaModel {
 	private transitions: TableTransition[];
 	private distributedEdges: TableEdge[];
 	private writtenDistributed: ReadonlySet<string>;
-	private linkDistributed: boolean;
 	private unresolvedReferences: Map<string, UnresolvedReference>;
 
-	constructor(tables: ChTable[], columns: ChColumn[], respectJoins: boolean, linkDistributed = true) {
+	constructor(tables: ChTable[], columns: ChColumn[]) {
 		this.tables = new Map();
 		this.transitions = [];
-		this.distributedEdges = [];
 		this.unresolvedReferences = new Map();
-		this.linkDistributed = linkDistributed;
 
 		const owners: Map<string, string> = new Map();
 
@@ -104,8 +101,8 @@ export class SchemaModel {
 
 		this.tables.forEach((entry, key) => {
 			const declaredTransitions: TableTransition[] = [
-				...composeStatementTransitions(entry, respectJoins, catalog),
-				...composeReferenceTransitions(entry, respectJoins, this.tables, catalog),
+				...composeStatementTransitions(entry, catalog),
+				...composeReferenceTransitions(entry, this.tables, catalog),
 			];
 			const tableTransitions: TableTransition[] = entry.createdBy
 				? [...declaredTransitions, { source: entry.createdBy, target: key, isJoin: false }]
@@ -168,9 +165,7 @@ export class SchemaModel {
 			}
 		});
 
-		if (linkDistributed) {
-			this.distributedEdges = this.composeDistributedEdges();
-		}
+		this.distributedEdges = this.composeDistributedEdges();
 	}
 
 	public getTables<T>(mapper: (entry: TableEntry) => T): T[] {
@@ -252,9 +247,9 @@ export class SchemaModel {
 		const { viewTarget, bufferTarget, distributed }: Partial<ObjectDefinition> =
 			this.tables.get(name)?.definition ?? {};
 
-		const isLinked = this.linkDistributed && this.writtenDistributed.has(name);
-
-		return viewTarget ?? bufferTarget ?? (distributed && isLinked ? distributed.localTable : null);
+		return (
+			viewTarget ?? bufferTarget ?? (distributed && this.writtenDistributed.has(name) ? distributed.localTable : null)
+		);
 	}
 
 	private findWrittenDistributed(): Set<string> {
@@ -373,24 +368,21 @@ function composeFullTableName(database: string, table: string): string {
 	return `${database}.${table}`;
 }
 
-function composeStatementTransitions(entry: TableEntry, respectJoins: boolean, catalog: Catalog): TableTransition[] {
+function composeStatementTransitions(entry: TableEntry, catalog: Catalog): TableTransition[] {
 	const { fullName, table, definition }: TableEntry = entry;
 	const { viewTarget }: ObjectDefinition = definition;
 	const names: NameUse[] = listStatementNames(entry, catalog);
 	const targets: TableTransition[] = viewTarget ? [{ source: fullName, target: viewTarget, isJoin: false }] : [];
 
-	return [...targets, ...composeReadTransitions(findReads(names, table.database, null), fullName, respectJoins)];
+	return [...targets, ...composeReadTransitions(findReads(names, table.database, null), fullName)];
 }
 
-function composeReadTransitions(reads: TableRead[], fullName: string, respectJoins: boolean): TableTransition[] {
-	return reads
-		.filter(({ isJoin }) => respectJoins || !isJoin)
-		.map(({ name, ...read }) => ({ source: name, target: fullName, ...read }));
+function composeReadTransitions(reads: TableRead[], fullName: string): TableTransition[] {
+	return reads.map(({ name, ...read }) => ({ source: name, target: fullName, ...read }));
 }
 
 function composeReferenceTransitions(
 	entry: TableEntry,
-	respectJoins: boolean,
 	tables: ReadonlyMap<string, TableEntry>,
 	catalog: Catalog,
 ): TableTransition[] {
@@ -408,26 +400,22 @@ function composeReferenceTransitions(
 
 	const reads: TableRead[] = findReads(sourceNames, serverDefaultDatabase, serverDefaultDatabase);
 
+	result.push(...composeReadTransitions(reads, fullName).map((transition) => ({ ...transition, mayBeRemote })));
+
+	const composeLookup = ({ candidates, mayBeInConfig }: Lookup): TableTransition => ({
+		source: candidates.find((name) => tables.has(name)) ?? candidates[0],
+		target: fullName,
+		isJoin: true,
+		mayBeInConfig,
+	});
+
 	result.push(
-		...composeReadTransitions(reads, fullName, respectJoins).map((transition) => ({ ...transition, mayBeRemote })),
+		...findLookups(names, table.database, findJoinGetDatabases(table)).map(composeLookup),
+		...findLookups(sourceNames, serverDefaultDatabase, [serverDefaultDatabase]).map((lookup) => ({
+			...composeLookup(lookup),
+			mayBeRemote,
+		})),
 	);
-
-	if (respectJoins) {
-		const composeLookup = ({ candidates, mayBeInConfig }: Lookup): TableTransition => ({
-			source: candidates.find((name) => tables.has(name)) ?? candidates[0],
-			target: fullName,
-			isJoin: true,
-			mayBeInConfig,
-		});
-
-		result.push(
-			...findLookups(names, table.database, findJoinGetDatabases(table)).map(composeLookup),
-			...findLookups(sourceNames, serverDefaultDatabase, [serverDefaultDatabase]).map((lookup) => ({
-				...composeLookup(lookup),
-				mayBeRemote,
-			})),
-		);
-	}
 
 	return result;
 }

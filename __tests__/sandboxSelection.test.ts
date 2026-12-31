@@ -62,7 +62,7 @@ const distributed = (name: string, database: string, local: string): ChTable =>
 const buffer = (name: string, target: string): ChTable =>
 	table(name, `Buffer('d', '${target}', 1, 10, 100, 10000, 1000000, 10000000, 100000000)`);
 
-const select = (...objects: ChTable[]): SandboxSelection => selectSandboxObjects(new SchemaModel(objects, [], true));
+const select = (...objects: ChTable[]): SandboxSelection => selectSandboxObjects(new SchemaModel(objects, []));
 
 const roleOf = (selection: SandboxSelection, name: string): SandboxRole | undefined => selection.roles.get(`d.${name}`);
 

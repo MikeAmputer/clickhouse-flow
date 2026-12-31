@@ -64,8 +64,6 @@ export function buildComparisonFlow(
 	stylingConfig: StylingConfig,
 ): ComparisonFlowResult {
 	const result: SchemaDiffResult = compareSchemas(toSchemaSide(base), toSchemaSide(target), {
-		respectJoins: stylingConfig.joinEdgeStyle !== 'NONE',
-		linkDistributed: stylingConfig.distributedEdgeStyle !== 'NONE',
 		ignoreReplication: false,
 	});
 

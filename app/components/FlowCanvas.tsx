@@ -331,7 +331,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 	const locked: boolean = lockMode === 'all';
 
 	const influenceStyle: InfluenceEdgeStyle = appSettings?.stylingConfig.influenceEdgeStyle ?? 'NONE';
-	const distributedStyle: DistributedEdgeStyle = appSettings?.stylingConfig.distributedEdgeStyle ?? 'NONE';
+	const distributedStyle: DistributedEdgeStyle = appSettings?.stylingConfig.distributedEdgeStyle ?? 'DOTTED';
 	const {
 		isActive: isPickingColumns,
 		trace: columnTrace,

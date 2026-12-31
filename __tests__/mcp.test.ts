@@ -48,8 +48,8 @@ const databaseConfig: DatabaseConfig = {
 };
 
 const stylingConfig: StylingConfig = {
-	joinEdgeStyle: 'NONE',
-	distributedEdgeStyle: 'NONE',
+	joinEdgeStyle: 'DASHED',
+	distributedEdgeStyle: 'DOTTED',
 	influenceEdgeStyle: 'NONE',
 	engineArgumentsStyle: 'SHORTEN_LONG',
 	materializedViewStyle: 'AS_SELECT',
@@ -2464,12 +2464,7 @@ describe('compare', () => {
 		});
 	});
 
-	test('reports dependencies that appeared, even if joins are hidden on the canvas', async () => {
-		jest.mocked(getConfig).mockReturnValue({
-			mcpConfig: { enabled: true },
-			stylingConfig: { ...stylingConfig, joinEdgeStyle: 'NONE' },
-		} as ConfigFile);
-
+	test('reports dependencies that appeared', async () => {
 		expect(await compare()).toMatchObject({
 			totalEdgeChanges: 1,
 			edges: [{ source: 'users', target: 'report', status: 'added', fromType: null, toType: 'join' }],
@@ -2597,10 +2592,8 @@ describe('display settings', () => {
 		{ engineArgumentsStyle: 'SHORTEN_ALL' },
 		{ engineArgumentsStyle: 'FULL' },
 		{ engineArgumentsStyle: 'ROWS' },
-		{ joinEdgeStyle: 'NONE' },
 		{ joinEdgeStyle: 'COMMON' },
 		{ joinEdgeStyle: 'DASHED' },
-		{ distributedEdgeStyle: 'NONE' },
 		{ distributedEdgeStyle: 'COMMON' },
 		{ distributedEdgeStyle: 'DASHED' },
 		{ distributedEdgeStyle: 'DOTTED' },

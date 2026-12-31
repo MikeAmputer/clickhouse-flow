@@ -160,8 +160,6 @@ If a `Distributed` table is picked, its local table is upstream too. Only this f
 
 An influence is shown in the same way. In `SELECT count() FROM visits WHERE country = 'DE'`, the trace of `visits_local.country` keeps an influence of its own, with `through` and `distributed`. The canvas and the panel start it at `visits.country`, and the link leads there from the local table.
 
-With `distributedEdgeStyle = NONE` the two tables are not linked at all, and a path ends at the `Distributed` table.
-
 A materialized view on another materialized view is an exception that we do not follow: ClickHouse does not run it for the rows that the other one writes, but we still show the source that its definition names.
 
 A view with parameters is read like a function: `SELECT * FROM shop.recent(days = 7)`. It is an ordinary view for the lineage. ClickHouse does not list its columns, so `viewColumns.ts` takes their names from its query. Their types stay empty.

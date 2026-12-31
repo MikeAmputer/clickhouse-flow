@@ -1,5 +1,5 @@
 /**
- * Column lineage of the whole schema, in the direction of the data. SchemaModel must be built with all of its edges.
+ * Column lineage of the whole schema, in the direction of the data.
  *
  *   edges        a value of the source column gets into the target column
  *   influences   the source column filters, joins, multiplies, groups or sorts the rows of the target table.

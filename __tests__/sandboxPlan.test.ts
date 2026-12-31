@@ -94,7 +94,7 @@ const plan = (
 			defaultExpression: '',
 		})),
 	);
-	const model = new SchemaModel(objects, columns, true);
+	const model = new SchemaModel(objects, columns);
 	const selection = selectSandboxObjects(model);
 
 	return planSandbox(model, selection, selection.lineages.get(`d.${start}`) as string[], { ...target, ...overrides });

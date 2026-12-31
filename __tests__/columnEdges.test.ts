@@ -82,7 +82,6 @@ const resolveUpTo = (maxSteps: number, ...objects: TestObject[]): ColumnLineage 
 		new SchemaModel(
 			objects.map(({ table }) => table),
 			objects.flatMap(({ columns }) => columns),
-			true,
 		),
 		maxSteps,
 	);
@@ -754,7 +753,6 @@ test('every edge between two tables is an edge of the schema model', () => {
 	const model: SchemaModel = new SchemaModel(
 		objects.map(({ table }) => table),
 		objects.flatMap(({ columns }) => columns),
-		true,
 	);
 	const { edges, influences }: ColumnLineage = resolveColumnLineage(model, Infinity);
 	const pairs: string[] = [

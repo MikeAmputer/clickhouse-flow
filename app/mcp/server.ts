@@ -264,7 +264,7 @@ async function readSide(client: ClickHouseClient, databases: string[]): Promise<
 }
 
 function toSchema(connection: string, { databases, tables, columns }: SchemaSide): Schema {
-	const model = new SchemaModel(tables, columns, true, true);
+	const model = new SchemaModel(tables, columns);
 
 	return {
 		connection,
@@ -1089,8 +1089,6 @@ async function compare(from: string, to: string, name: string | undefined, limit
 	]);
 
 	const result: SchemaDiffResult = compareSchemas(base, target, {
-		respectJoins: true,
-		linkDistributed: true,
 		ignoreReplication: false,
 	});
 

@@ -13,11 +13,7 @@ const columns: ChColumn[] = Object.entries({ orders: ['id', 'ids', 'tags.ids'], 
 	.map((column) => ({ ...column, database: 'shop', type: 'UInt64', defaultKind: '', defaultExpression: '' }));
 
 const listSets = (createCommand: string): string[] => {
-	const model = new SchemaModel(
-		[makeTable('orders'), makeTable('plain'), makeTable('v', createCommand)],
-		columns,
-		true,
-	);
+	const model = new SchemaModel([makeTable('orders'), makeTable('plain'), makeTable('v', createCommand)], columns);
 	const entry: TableEntry = model.getEntries().get('shop.v') as TableEntry;
 
 	return listStatementNames(entry, createCatalog(model.getEntries())).flatMap((use) =>

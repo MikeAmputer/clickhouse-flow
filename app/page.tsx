@@ -105,12 +105,7 @@ export default function Home() {
 		const dbInfo = result.info;
 		const presentationDatabase = dbInfo.presentationDatabase;
 		const { stylingConfig } = settings;
-		const model = new SchemaModel(
-			dbInfo.tables,
-			dbInfo.columns,
-			stylingConfig.joinEdgeStyle !== 'NONE',
-			stylingConfig.distributedEdgeStyle !== 'NONE',
-		);
+		const model = new SchemaModel(dbInfo.tables, dbInfo.columns);
 
 		const tableNodes = model.getTables<TableNodeProps>((entry) => ({
 			table: toTableProps(entry, {
@@ -122,10 +117,7 @@ export default function Home() {
 		}));
 
 		const loadColumnFlow = (): ColumnFlow => {
-			const flow: ColumnFlow = composeColumnFlow(
-				new SchemaModel(dbInfo.tables, dbInfo.columns, true),
-				settings.columnLineageConfig.maxSteps,
-			);
+			const flow: ColumnFlow = composeColumnFlow(model, settings.columnLineageConfig.maxSteps);
 
 			warnAboutStepLimit(dbConfigName, flow.lineage);
 
@@ -138,9 +130,7 @@ export default function Home() {
 				tableNodes,
 				tableEdges: model.getEdges(),
 				loadColumnFlow,
-				sandboxSelection: settings.sandboxEnabled
-					? selectSandboxObjects(new SchemaModel(dbInfo.tables, dbInfo.columns, true))
-					: null,
+				sandboxSelection: settings.sandboxEnabled ? selectSandboxObjects(model) : null,
 				appSettings: settings,
 				dbConfigName,
 			},

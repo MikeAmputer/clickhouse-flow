@@ -383,13 +383,28 @@ describe('styling config', () => {
 
 	test('values missing in the file have defaults', () => {
 		expect(loadStyling(undefined)).toEqual(defaults);
-		expect(loadStyling({ joinEdgeStyle: 'NONE' })).toEqual({ ...defaults, joinEdgeStyle: 'NONE' });
+		expect(loadStyling({ joinEdgeStyle: 'COMMON' })).toEqual({ ...defaults, joinEdgeStyle: 'COMMON' });
+	});
+
+	test('NONE hid edges in older versions: it is replaced by the default, with a warning', () => {
+		const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+		expect(loadStyling({ joinEdgeStyle: 'NONE', distributedEdgeStyle: 'NONE' })).toEqual(defaults);
+		expect(warn.mock.calls).toEqual([
+			['Ignoring NONE as stylingConfig.joinEdgeStyle: these edges can no longer be hidden, using DASHED.'],
+			['Ignoring NONE as stylingConfig.distributedEdgeStyle: these edges can no longer be hidden, using DOTTED.'],
+		]);
+
+		const env = { CHF_STYLING_JOIN_EDGE_STYLE: 'NONE', CHF_STYLING_DISTRIBUTED_EDGE_STYLE: 'NONE' };
+
+		expect(loadStyling({ joinEdgeStyle: 'COMMON' }, env)).toEqual(defaults);
+		warn.mockRestore();
 	});
 
 	test('is read from the file', () => {
 		const section: StylingConfig = {
 			joinEdgeStyle: 'COMMON',
-			distributedEdgeStyle: 'NONE',
+			distributedEdgeStyle: 'DASHED',
 			influenceEdgeStyle: 'DASHED',
 			engineArgumentsStyle: 'ROWS',
 			materializedViewStyle: 'CREATE_COMMAND',
@@ -399,8 +414,8 @@ describe('styling config', () => {
 	});
 
 	test.each<[string, keyof StylingConfig, string[]]>([
-		['CHF_STYLING_JOIN_EDGE_STYLE', 'joinEdgeStyle', ['NONE', 'COMMON', 'DASHED']],
-		['CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'distributedEdgeStyle', ['NONE', 'COMMON', 'DASHED', 'DOTTED']],
+		['CHF_STYLING_JOIN_EDGE_STYLE', 'joinEdgeStyle', ['COMMON', 'DASHED']],
+		['CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'distributedEdgeStyle', ['COMMON', 'DASHED', 'DOTTED']],
 		['CHF_STYLING_INFLUENCE_EDGE_STYLE', 'influenceEdgeStyle', ['NONE', 'COMMON', 'DASHED', 'DOTTED']],
 		['CHF_STYLING_ENGINE_ARGUMENTS_STYLE', 'engineArgumentsStyle', ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']],
 		['CHF_STYLING_MATERIALIZED_VIEW_STYLE', 'materializedViewStyle', ['ROWS', 'AS_SELECT', 'CREATE_COMMAND']],

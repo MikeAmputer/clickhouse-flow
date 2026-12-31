@@ -71,8 +71,6 @@ const side = (database: string, tables: ChTable[], columns: ChColumn[] = []): Sc
 
 const compare = (base: SchemaSide, target: SchemaSide, overrides: Partial<DiffOptions> = {}): SchemaDiff => {
 	const result = compareSchemas(base, target, {
-		respectJoins: true,
-		linkDistributed: true,
 		ignoreReplication: false,
 		...overrides,
 	});
@@ -150,7 +148,7 @@ describe('object matching', () => {
 
 describe('several target databases', () => {
 	const multi = (databases: string[], tables: ChTable[]): SchemaSide => ({ databases, tables, columns: [] });
-	const options: DiffOptions = { respectJoins: true, linkDistributed: true, ignoreReplication: false };
+	const options: DiffOptions = { ignoreReplication: false };
 
 	test('the same names are matched database by database', () => {
 		const diff = compare(
@@ -1032,13 +1030,6 @@ describe('edges', () => {
 		expect(diff.edges).toContainEqual({ from: 'users', to: 'v', status: 'changed', base: 'data', target: 'join' });
 	});
 
-	test('join edges are absent when joins are not respected', () => {
-		const query = (database: string): string => `SELECT * FROM ${database}.events JOIN ${database}.users USING id`;
-		const diff = compare(joined('prod', query('prod')), joined('dev', query('dev')), { respectJoins: false });
-
-		expect(diff.edges.map((edge) => edge.from)).toEqual(['events']);
-	});
-
 	const distributed = (database: string): SchemaSide =>
 		side(database, [
 			makeTable(database, 'events_local'),
@@ -1054,10 +1045,6 @@ describe('edges', () => {
 		expect(diff.edges).toEqual([
 			{ from: 'events_local', to: 'events', status: 'same', base: 'distributed', target: 'distributed' },
 		]);
-	});
-
-	test('distributed edges are absent when they are not linked', () => {
-		expect(compare(distributed('prod'), distributed('dev'), { linkDistributed: false }).edges).toEqual([]);
 	});
 });
 

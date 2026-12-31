@@ -84,10 +84,8 @@ describe('a table is found however its name is written', () => {
 			],
 			columns: [],
 		});
-		const model: SchemaModel = new SchemaModel(compose(database).tables, [], true, true);
+		const model: SchemaModel = new SchemaModel(compose(database).tables, []);
 		const comparison = compareSchemas(compose(database), compose(`${database}2`), {
-			respectJoins: true,
-			linkDistributed: true,
 			ignoreReplication: false,
 		});
 
