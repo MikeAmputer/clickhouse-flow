@@ -19,8 +19,10 @@
  *
  * The name given to joinGet may also be an identifier and may lack its database, as ClickHouse keeps it as written.
  *
- * A name that lacks its database is left as it is, unless it is an argument of a function. The names in the query of a
- * dictionary get the database first, from `addDefaultDatabase` in references.ts.
+ * A name that lacks its database is left as it is, unless it is an argument of a function or a view with parameters. Then
+ * it is in `database`, and for joinGet in the first of `joinGetDatabases` that has it, see references.ts. A dictionary that
+ * is not there may come from the config of the server, so it is reported as `countries`, without a database. The names in the
+ * query of a dictionary get the database first, from `addDefaultDatabase` in references.ts.
  *
  * `renameInLoadedTable` is for WHERE and EXPRESSION of a dictionary. ClickHouse writes the query around them itself, see
  * schema/definition.ts, so the copy cannot get an alias there. `orders.id > 1` gets the full name of the copy instead.
@@ -59,9 +61,9 @@ export type QualifiedName = {
 
 export type RenameOptions = {
 	renames: ReadonlyMap<string, QualifiedName>;
-	defaultDatabase: string;
+	database: string;
+	joinGetDatabases: readonly [string, ...string[]];
 	calls: readonly FunctionUse[];
-	otherJoinGetDatabases?: readonly string[];
 };
 
 export type NamedSql = {
@@ -377,9 +379,9 @@ function renameTable(node: TableName, hasAlias: boolean, { renames }: RenameOpti
 
 function renameViewCall(
 	{ node, call, alias }: NameUse & { kind: 'view-call' },
-	{ renames, defaultDatabase }: RenameOptions,
+	{ renames, database }: RenameOptions,
 ): Renaming {
-	const reference = `${node.database?.text ?? defaultDatabase}.${node.table.text}`;
+	const reference = `${node.database?.text ?? database}.${node.table.text}`;
 	const renamed: QualifiedName | undefined = renames.get(reference);
 	const aliasEdit: Edit[] = alias
 		? []
@@ -392,8 +394,8 @@ function renameViewCall(
 	};
 }
 
-function renameFunctionTable(node: TableArgument, { renames, defaultDatabase }: RenameOptions): Renaming {
-	const reference: string = resolveArgument(node, defaultDatabase);
+function renameFunctionTable(node: TableArgument, { renames, database }: RenameOptions): Renaming {
+	const reference: string = resolveArgument(node, database);
 	const renamed: QualifiedName | undefined = renames.get(reference);
 
 	return {
@@ -430,25 +432,18 @@ function renameQualifier(
 	};
 }
 
-function renameJoinTable(
-	node: TableArgument,
-	{ renames, defaultDatabase, otherJoinGetDatabases = [] }: RenameOptions,
-): Renaming {
-	if (node.database !== null) {
-		return renameArgument(node, resolveArgument(node, defaultDatabase), renames);
-	}
-
-	const candidates: string[] = [defaultDatabase, ...otherJoinGetDatabases].map((database) =>
-		resolveArgument(node, database),
-	);
+function renameJoinTable(node: TableArgument, { renames, joinGetDatabases }: RenameOptions): Renaming {
+	const candidates: string[] = joinGetDatabases.map((database) => resolveArgument(node, database));
 
 	return renameArgument(node, candidates.find((candidate) => renames.has(candidate)) ?? candidates[0], renames);
 }
 
-function renameDictionary(node: TableArgument, { renames, defaultDatabase }: RenameOptions): Renaming {
-	const name: string = resolveArgument(node, defaultDatabase);
+function renameDictionary(node: TableArgument, { renames, database }: RenameOptions): Renaming {
+	const name: string = resolveArgument(node, database);
 
-	return node.database !== null || renames.has(name) ? renameArgument(node, name, renames) : { edits: [] };
+	const isUnknown: boolean = node.database === null && !renames.has(name);
+
+	return renameArgument(node, isUnknown ? `${node.table}` : name, renames);
 }
 
 function renameArgument(node: SourceRange, reference: string, renames: RenameOptions['renames']): Renaming {

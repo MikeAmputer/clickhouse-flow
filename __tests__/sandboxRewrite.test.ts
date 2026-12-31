@@ -16,7 +16,8 @@ import { resolveSourceNames, type SourceNames } from '../app/schema/setNames';
 
 const optionsFor = (names: string[]): RenameOptions => ({
 	renames: new Map(names.map((name) => [name, { database: 'box', table: `copy_${name.replace('.', ':')}` }])),
-	defaultDatabase: 'shop',
+	database: 'shop',
+	joinGetDatabases: ['shop'],
 	calls: [],
 });
 
@@ -303,7 +304,7 @@ describe('renameTables', () => {
 		expect(rename(sql, []).references).toEqual(['shop.s', 'shop.a']);
 	});
 
-	test.each(["'j'", 'j', '`j`'])('reads the table that joinGet names as %s in the default database', (name) => {
+	test.each(["'j'", 'j', '`j`'])('reads the table that joinGet names as %s in the database of the object', (name) => {
 		const sql = `SELECT joinGet(${name}, 'v', id) FROM crm.a AS a`;
 
 		expect(rename(sql, []).references).toEqual(['shop.j', 'crm.a']);
@@ -480,7 +481,11 @@ describe('the source of a dictionary', () => {
 
 		const { text: sql, condition } = definition.loading?.query as LoadingQuery;
 		const named = { sql, names: addDefaultDatabase(names) };
-		const options: RenameOptions = { ...optionsFor(['default.feed', 'shop.a']), defaultDatabase: 'default' };
+		const options: RenameOptions = {
+			...optionsFor(['default.feed', 'shop.a']),
+			database: 'default',
+			joinGetDatabases: ['default'],
+		};
 
 		return condition
 			? renameInLoadedTable({ ...named, range: condition }, options, tableMentions, {

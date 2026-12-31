@@ -132,6 +132,8 @@ Some table functions read a table that they name, and get a link only if we know
 
 The name of a dictionary may also be an alias. `names.ts` follows it once, for links, comparison, the sandbox and column lineage.
 
+A dictionary without a database that we did not load may come from the server config. The canvas and MCP do not report it as a broken link, and the sandbox does not create what reads it, because it would read real data.
+
 The source of a dictionary may read other tables and dictionaries, in its `QUERY` or in its `WHERE`. They get links like those of a view, but a name without a database is always in `default` there, not in the database of the dictionary. `references.ts` has the rules.
 
 A view with parameters is read like a function: `SELECT * FROM shop.recent(days = 7)`. `readViewCall` in `functions.ts` tells them apart: all arguments of such a view have names, and no function of this name is in the list. Newer versions of ClickHouse hide the values in a saved view, `shop.recent(days = '[HIDDEN]')`, so the sandbox cannot create a view that reads it. The query of a dictionary keeps them.

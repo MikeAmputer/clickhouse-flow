@@ -691,7 +691,12 @@ function composeEmptyValue({ columns }: TableEntry, name: string): string {
 }
 
 function composeLoadingOptions({ tree }: LoadingQuery, { renames }: PlanContext): RenameOptions {
-	return { renames, defaultDatabase: serverDefaultDatabase, calls: tree ? findQueryCalls(tree) : [] };
+	return {
+		renames,
+		database: serverDefaultDatabase,
+		joinGetDatabases: [serverDefaultDatabase],
+		calls: tree ? findQueryCalls(tree) : [],
+	};
 }
 
 function addStandInSource(entry: TableEntry, context: PlanContext): SourceLocation {
@@ -860,12 +865,10 @@ function checkIsolation(
 }
 
 function composeRenameOptions({ table, definition }: TableEntry, { renames }: PlanContext): RenameOptions {
-	const [defaultDatabase, ...otherJoinGetDatabases] = findJoinGetDatabases(table);
-
 	return {
 		renames,
-		defaultDatabase,
-		otherJoinGetDatabases,
+		database: table.database,
+		joinGetDatabases: findJoinGetDatabases(table),
 		calls: definition.statement ? findStatementCalls(definition.statement) : [],
 	};
 }

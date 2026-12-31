@@ -139,7 +139,10 @@ describe('a table in the arguments of a function or an engine', () => {
 			const renames = new Map([['shop.item', { database: 'box', table: 'copy' }]]);
 
 			expect(
-				renameTables({ sql, names: define(sql).definition.names }, { renames, defaultDatabase: 'main', calls: [] }).sql,
+				renameTables(
+					{ sql, names: define(sql).definition.names },
+					{ renames, database: 'main', joinGetDatabases: ['main'], calls: [] },
+				).sql,
 			).toBe(composeSql(copied, rule));
 		},
 	);

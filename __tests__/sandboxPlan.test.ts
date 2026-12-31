@@ -1025,6 +1025,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 		['joinGet with a bare name', "DEFAULT joinGet('j', 'v', id)"],
 		['joinGet with an identifier', "MATERIALIZED joinGet(j, 'v', id)"],
 		['a dictionary of another database', "DEFAULT dictGet('other.dict', 'v', id)"],
+		['a dictionary of the server config', "DEFAULT dictGet('config_dict', 'v', id)"],
 		['in() with a set', 'ALIAS in(id, d.s)'],
 		['IN with a set', 'DEFAULT id IN (d.s)'],
 		['an ephemeral value', "EPHEMERAL joinGet('d.j', 'v', id)"],
@@ -1184,6 +1185,63 @@ describe('a table function that reads one table', () => {
 		expect(statementOf(result, 'view', 'v')).toBeUndefined();
 		expect(result.problems.get('d.v')).toBe(problem);
 	});
+});
+
+describe('a name without a database', () => {
+	const inDefault = (object: ChTable): ChTable => ({
+		...object,
+		database: 'default',
+		createCommand: object.createCommand.replace(/\bd\./g, 'default.').replace("DB 'd'", "DB 'default'"),
+	});
+	const pv: ChTable = {
+		...view('pv', ''),
+		createCommand: 'CREATE VIEW d.pv AS SELECT id FROM d.feed WHERE id > {min:UInt32}',
+	};
+	const named: ChTable[] = [table('feed'), dictionary, pv];
+	const sameNames: ChTable[] = [
+		...named,
+		...named.map(inDefault),
+		view('bridge', "SELECT id FROM d.t, default.feed, default.pv(min = 1) WHERE dictHas('default.dict', id)"),
+	];
+	const copyOf = (kind: string, name: string): string => `chflow_sandbox_${id}_${kind}_d:${name}`;
+	const dictionaryCopy = `'box.${copyOf('dictionary', 'dict')}'`;
+	const reads: [string, string][] = [
+		['SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(feed))', `loop('box', '${copyOf('table', 'feed')}')`],
+		['SELECT id FROM d.t WHERE id IN (SELECT id FROM pv(min = 1))', `${nameOf('view', 'pv')}(min = 1)`],
+		["SELECT id FROM d.t WHERE id IN (SELECT id FROM dictionary('dict'))", `dictionary(${dictionaryCopy})`],
+		["WITH 'dict' AS n SELECT dictGet(n, 'id', id) AS id FROM d.t", `dictGet(${dictionaryCopy}, 'id', id)`],
+	];
+
+	test.each(reads)('is in the database of the materialized view: %s', (asSelect, expected) => {
+		[named, sameNames].forEach((objects) => {
+			const result = plan([table('t'), table('b'), ...objects, matView('mv', 'd.b', asSelect)], 't');
+
+			expect(result.problems.get('d.mv')).toBeUndefined();
+			expect(statementOf(result, 'view', 'mv')).toContain(expected);
+		});
+	});
+
+	test('is in the database of the table that uses it', () => {
+		const columns = "`id` UInt64, `x` UInt64 DEFAULT dictGet('dict', 'id', id)";
+		const engine = "MergeTree PARTITION BY dictGet('dict', 'id', id) ORDER BY id";
+		const statement = statementOf(plan([table('t', engine, columns), ...sameNames], 't'), 'table', 't');
+
+		expect(statement).toContain(`DEFAULT dictGet(${dictionaryCopy}, 'id', id)`);
+		expect(statement).toContain(`PARTITION BY dictGet(${dictionaryCopy}, 'id', id)`);
+	});
+
+	test.each(["dictGet('config_dict', 'id', id)", "(SELECT any(id) FROM dictionary('config_dict'))"])(
+		'may belong to a dictionary of the server config, which the sandbox does not read: %s',
+		(expression) => {
+			const asSelect = `SELECT ${expression} AS id FROM d.t`;
+			const result = plan([table('t'), table('b'), view('v', asSelect), matView('mv', 'd.b', asSelect)], 't');
+
+			['v', 'mv'].forEach((name) => {
+				expect(statementOf(result, 'view', name)).toBeUndefined();
+				expect(result.problems.get(`d.${name}`)).toBe('It reads config_dict, which is not part of the sandbox.');
+			});
+		},
+	);
 });
 
 describe('the name of a dictionary that is not a plain string', () => {
