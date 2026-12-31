@@ -1,6 +1,9 @@
 import { parseEnv } from 'znv';
 import { z } from 'zod';
 
+export const joinEdgeStyles = ['COMMON', 'DASHED'] as const;
+export const distributedEdgeStyles = ['COMMON', 'DASHED', 'DOTTED'] as const;
+
 export const ENV = parseEnv(process.env, {
 	CHF_CONFIG_PATH: z.string().nonempty().optional().default('/app/config/config.json'),
 	CHF_CACHE_CONFIG: z.coerce.boolean().optional().default(true),
@@ -26,8 +29,8 @@ export const ENV = parseEnv(process.env, {
 		})
 		.optional(),
 
-	CHF_STYLING_JOIN_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED']).optional(),
-	CHF_STYLING_DISTRIBUTED_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
+	CHF_STYLING_JOIN_EDGE_STYLE: z.enum(joinEdgeStyles).optional(),
+	CHF_STYLING_DISTRIBUTED_EDGE_STYLE: z.enum(distributedEdgeStyles).optional(),
 	CHF_STYLING_INFLUENCE_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
 	CHF_STYLING_ENGINE_ARGUMENTS_STYLE: z.enum(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']).optional(),
 	CHF_STYLING_MATERIALIZED_VIEW_STYLE: z.enum(['ROWS', 'AS_SELECT', 'CREATE_COMMAND']).optional(),

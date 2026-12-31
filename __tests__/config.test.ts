@@ -386,19 +386,12 @@ describe('styling config', () => {
 		expect(loadStyling({ joinEdgeStyle: 'COMMON' })).toEqual({ ...defaults, joinEdgeStyle: 'COMMON' });
 	});
 
-	test('NONE hid edges in older versions: it is replaced by the default, with a warning', () => {
-		const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-
-		expect(loadStyling({ joinEdgeStyle: 'NONE', distributedEdgeStyle: 'NONE' })).toEqual(defaults);
-		expect(warn.mock.calls).toEqual([
-			['Ignoring NONE as stylingConfig.joinEdgeStyle: these edges can no longer be hidden, using DASHED.'],
-			['Ignoring NONE as stylingConfig.distributedEdgeStyle: these edges can no longer be hidden, using DOTTED.'],
-		]);
-
-		const env = { CHF_STYLING_JOIN_EDGE_STYLE: 'NONE', CHF_STYLING_DISTRIBUTED_EDGE_STYLE: 'NONE' };
-
-		expect(loadStyling({ joinEdgeStyle: 'COMMON' }, env)).toEqual(defaults);
-		warn.mockRestore();
+	test.each([
+		['joinEdgeStyle', 'CHF_STYLING_JOIN_EDGE_STYLE', 'COMMON, DASHED'],
+		['distributedEdgeStyle', 'CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'COMMON, DASHED, DOTTED'],
+	])('NONE is an error for %s, in the file and in %s', (key, variable, styles) => {
+		expect(() => loadStyling({ [key]: 'NONE' })).toThrow(`Invalid stylingConfig.${key}: expected one of ${styles}.`);
+		expect(() => loadStyling({}, { [variable]: 'NONE' })).toThrow(variable);
 	});
 
 	test('is read from the file', () => {
