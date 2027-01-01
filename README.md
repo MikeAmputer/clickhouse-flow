@@ -81,8 +81,8 @@ It is especially useful in local and dev environments, where the schema changes 
 
 A real database is more than tables and simple views. This is what ch-flow takes care of:
 
-- **Tested on ClickHouse's own tests.** ch-flow has its own SQL parser, which is compared with the parser of a real server. Of 215,536 statements from the test suite of ClickHouse, in the form in which the server stores them, it reads all but 9 the same way. [Results](dev/tests/parser/README.md#results)
-- **Column lineage checked by a real server.** For 185,679 queries from the same tests, the sources of each column are compared with what ClickHouse says. 98.8% are the same, and the known differences are listed. [Results](dev/tests/columnLineage/README.md#results)
+- **Tested on ClickHouse's own tests.** ch-flow has its own SQL parser, which is compared with the parser of a real server. Of 215k+ statements from the test suite of ClickHouse, in the form in which the server stores them, it reads all but 9 the same way. [Results](dev/tests/parser/README.md#results)
+- **Column lineage checked by a real server.** For 185k+ queries from the same tests, the sources of each column are compared with what ClickHouse says. 98.8% are the same, and the known differences are listed. [Results](dev/tests/columnLineage/README.md#results)
 - **Open about gaps.** Column lineage lists what it could not follow under `Uncertain`, an MCP agent gets the same notes, and the sandbox says why it left something out or replaced it.
 - **More than `MergeTree` and views.** Views with parameters, refreshable materialized views, dictionaries, `Join` and `Set` tables, `Buffer`, `Distributed` and `TimeSeries` tables, and the inner tables that ClickHouse creates itself. A page of the wiki says how each [table engine](https://github.com/MikeAmputer/clickhouse-flow/wiki/Table-Engines) is handled and how far it was tested.
 - **Links that are easy to miss.** A view or a column default can also read a table through `dictGet`, `joinGet` or `IN`. These are links on the graph too.

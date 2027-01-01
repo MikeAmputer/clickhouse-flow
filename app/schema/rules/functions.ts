@@ -26,6 +26,8 @@
  *                     loop(shop.orders), loop(merge('shop', '^orders')) and viewIfPermitted(SELECT ... ELSE merge(...))
  *   returnsQuery      a table function that returns the rows of the query in its first argument: view(SELECT ...). In
  *                     url((SELECT ...)) the query only computes the address
+ *   describesQuery    a table function that does not read the rows of the query in its arguments. ClickHouse saves
+ *                     FROM (EXPLAIN SELECT ...) as viewExplain(..., (SELECT ...)), which only prints the plan
  *   isRemote          a table function that may read another server. A query in its arguments runs there
  *   generatesRows     a table function that makes its rows from its arguments, and reads nothing: numbers(10)
  *   reach             what the function uses outside of tables: files of the server, a service on the internet, a counter
@@ -75,6 +77,7 @@ export type FunctionRule = {
 	columns?: FunctionColumnsRule;
 	rowsFrom?: number;
 	returnsQuery?: boolean;
+	describesQuery?: boolean;
 	isRemote?: boolean;
 	generatesRows?: boolean;
 	reach?: FunctionReach;
@@ -322,7 +325,12 @@ export const functionRules: readonly FunctionRule[] = [
 		columns: { kind: 'fixed', names: ['generate_series'] },
 		generatesRows: true,
 	},
-	{ names: ['viewExplain'], columns: { kind: 'fixed', names: ['explain'] }, generatesRows: true },
+	{
+		names: ['viewExplain'],
+		columns: { kind: 'fixed', names: ['explain'] },
+		describesQuery: true,
+		generatesRows: true,
+	},
 	{ names: ['primes'], columns: { kind: 'fixed', names: ['prime'] }, generatesRows: true },
 	{
 		names: ['values'],
@@ -415,7 +423,9 @@ export function readTableFunction(call: FunctionCall): TableFunctionReading {
 	const [first]: readonly Expression[] = args;
 	const returned: Expression | null = rule?.returnsQuery && first?.kind === 'subquery' ? first : null;
 	const isConstant = (argument: Expression): boolean =>
-		argument !== returned && argument !== returnedCall && !(rule?.isRemote && listQueries([argument]).length > 0);
+		argument !== returned &&
+		argument !== returnedCall &&
+		!((rule?.isRemote || rule?.describesQuery) && listQueries([argument]).length > 0);
 
 	return {
 		columns: rule?.columns ? readFunctionColumns(call, rule.columns) : null,

@@ -598,6 +598,8 @@ describe('arguments of table functions', () => {
 		[`WITH ${top} AS least SELECT id FROM shop.prices(least = 5)`, []],
 		["SELECT number FROM numbers(joinGet('rates', 'rate', 'EUR'))", ['filter default.rates.rate']],
 		["SELECT number FROM numbers((SELECT count() FROM orders WHERE status = 'paid'))", ['filter orders.status']],
+		['SELECT explain FROM (EXPLAIN SELECT id FROM orders WHERE amount > 1)', []],
+		["SELECT * FROM viewExplain('EXPLAIN', '', (SELECT id FROM orders WHERE amount > 1))", []],
 		[
 			`SELECT o.id FROM orders AS o JOIN numbers(${top}) AS n ON n.number = o.amount`,
 			['filter orders.id', 'join orders.amount'],

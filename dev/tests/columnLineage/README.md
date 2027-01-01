@@ -41,16 +41,16 @@ The exit code is 1 only if the resolver threw an error, or a file failed for a r
 
 ## Results
 
-ClickHouse 26.12.9, with all 15,925 SQL tests, on 2026-12-31:
+ClickHouse 26.12.9, with all 15,925 SQL tests, on 2027-01-01:
 
 | Queries | Compared | Equal | Server shows only a value | Different, with a gap | Different, without a gap |
 |---|---|---|---|---|---|
 | Views | 1,410 | 1,403 (99.5%) | 0 | 6 | 1 |
-| `SELECT` | 166,326 | 164,153 (98.7%) | 308 | 1,370 | 495 |
+| `SELECT` | 166,333 | 164,156 (98.7%) | 308 | 1,376 | 493 |
 | `INSERT ... SELECT` | 14,392 | 14,319 (99.5%) | 0 | 69 | 4 |
 | `CREATE TABLE ... AS SELECT` | 775 | 769 (99.2%) | 0 | 3 | 3 |
 | `EXPLAIN SELECT` | 2,776 | 2,722 (98.1%) | 0 | 32 | 22 |
-| **All** | 185,679 | 183,366 (98.8%) | 308 | 1,480 | 525 |
+| **All** | 185,686 | 183,369 (98.8%) | 308 | 1,486 | 523 |
 
 Update the table after a full run that changes it. A few queries more or less are normal: heavy ones sometimes reach the time limit of the server.
 
