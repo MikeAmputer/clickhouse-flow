@@ -85,7 +85,7 @@ type OutsideNames = {
 
 const readingTableFunctions: ReadonlySet<string> = new Set(['dictionary', 'view']);
 
-export const systemDatabaseRegex = /^(?:system|information_schema)\./i;
+export const systemDatabaseRegex = /^(?:system|information_schema|INFORMATION_SCHEMA)\./;
 
 const functionReaches: Readonly<Record<FunctionReach, Reach>> = {
 	file: { reason: 'reads files of the server', setting: 'allowFileFunctions' },

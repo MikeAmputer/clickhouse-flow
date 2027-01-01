@@ -976,6 +976,7 @@ describe('isolation', () => {
 	test('constant system tables may be joined, and refreshable views may read any system table', () => {
 		expect(problemOf('SELECT id FROM d.a INNER JOIN system.one AS o ON o.dummy = a.id')).toBeUndefined();
 		expect(problemOf('SELECT 1 AS id FROM system.tables', ' REFRESH EVERY 1 HOUR')).toBeUndefined();
+		expect(problemOf('SELECT 1 AS id FROM System.tables', ' REFRESH EVERY 1 HOUR')).toMatch(/System\.tables/);
 	});
 
 	test('every statement creates an object of this sandbox', () => {
