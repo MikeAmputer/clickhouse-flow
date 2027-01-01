@@ -36,9 +36,12 @@
  *                     in Keeper. The sandbox does not run such a function by default
  *
  * `dictGet*` stands for every name that starts with dictGet, and `dictGet*OrDefault` for those that also end so. `*Cluster`
- * stands for s3Cluster, icebergS3Cluster and the like, but not for cluster. The first rule that matches is used, so the
- * rules for dictGetHierarchy and *Cluster stand before dictGet* and iceberg*. Names are compared as ClickHouse does: with the
- * case, unless `ignoresCase` is true.
+ * stands for s3Cluster, icebergS3Cluster and the like, but not for cluster. A full name such as dictGetHierarchy wins over
+ * dictGet*. Of the names with `*` the first one that matches wins, so *Cluster stands before iceberg*. Names are compared as
+ * ClickHouse does: with the case, unless `ignoresCase` is true, which works only for full names.
+ *
+ * A query is full of functions without a rule, such as plus or sum, so the rules are sorted once by how their names are
+ * compared, and `findFunctionRule` does not go through the whole list.
  *
  * `readCall` applies the rule to a call, and all features use its result. `values` are the arguments that are only values.
  * An argument that is the name of a table without quotes is not one of them, because it is never a column. `choosers` are
@@ -115,6 +118,12 @@ export type TableFunctionReading = {
 	refusesOutside: boolean;
 	remoteQueries: Query[];
 	generatesRows: boolean;
+};
+
+type NamePattern = {
+	start: string;
+	end: string;
+	rule: FunctionRule;
 };
 
 const dictionaryName: TableArgumentRule = { kind: 'dictionary', position: 0, form: 'full-name' };
@@ -380,8 +389,29 @@ export const functionRules: readonly FunctionRule[] = [
 	{ names: ['generateSerialID'], reach: 'counter' },
 ];
 
+const exactRules: ReadonlyMap<string, FunctionRule> = indexRules(() => true);
+const rulesIgnoringCase: ReadonlyMap<string, FunctionRule> = indexRules(({ ignoresCase }) => ignoresCase === true);
+const namePatterns: readonly NamePattern[] = functionRules.flatMap((rule) =>
+	rule.names
+		.filter((name) => name.includes('*'))
+		.map((name) => {
+			const [start, end]: string[] = name.split('*');
+
+			return { start, end, rule };
+		}),
+);
+
 export function findFunctionRule(name: string): FunctionRule | null {
-	return functionRules.find((rule) => rule.names.some((pattern) => matches(rule, pattern, name))) ?? null;
+	return (
+		exactRules.get(name) ??
+		rulesIgnoringCase.get(name.toLowerCase()) ??
+		namePatterns.find(({ start, end }) => name.startsWith(start) && name.endsWith(end))?.rule ??
+		null
+	);
+}
+
+function indexRules(isIncluded: (rule: FunctionRule) => boolean): Map<string, FunctionRule> {
+	return new Map(functionRules.filter(isIncluded).flatMap((rule) => rule.names.map((name) => [name, rule])));
 }
 
 export function readCall(call: FunctionCall): CallReading {
@@ -488,16 +518,6 @@ function splitName(name: Name): Name[] {
 	const dot: number = name.text.indexOf('.');
 
 	return dot > 0 ? [name.text.slice(0, dot), name.text.slice(dot + 1)].map((text) => ({ ...name, text })) : [name];
-}
-
-function matches({ ignoresCase }: FunctionRule, pattern: string, name: string): boolean {
-	const [start, end]: string[] = pattern.split('*');
-
-	if (end !== undefined) {
-		return name.startsWith(start) && name.endsWith(end);
-	}
-
-	return name === pattern || (ignoresCase === true && name.toLowerCase() === pattern);
 }
 
 function findSet(args: readonly Expression[], rule: FunctionRule | null): Expression | null {
