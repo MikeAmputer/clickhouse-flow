@@ -6,7 +6,9 @@
  *   columnsAt         an argument names the columns to read from that table: 'title' or ('title', 'code')
  *   lookup            the call also reads the key of its dictionary or Join table, which it does not name, and in a hierarchy
  *                     the parent column. Each one gives the value or only chooses it: dictGetChildren() returns keys, and the
- *                     parent chooses which
+ *                     parent chooses which. `named` are the columns of columnsAt, which give the value, except in
+ *                     dictGetKeys('shop.countries', 'title', name). A function that reads a dictionary and has no `lookup`
+ *                     is not supported: column lineage has a gap for it
  *   setAt             an argument may be a table: in(id, shop.orders), the same as id IN shop.orders
  *   ignoresAsterisk   count(*) is the number of rows, and does not read the columns. count(DISTINCT *) does
  *   countsRows        EXISTS (SELECT ...) only asks if there are rows
@@ -80,7 +82,7 @@ export type FunctionRule = {
 
 export type LookupRole = 'key' | 'parent';
 
-export type LookupRule = Partial<Record<LookupRole, 'value' | 'chooser'>>;
+export type LookupRule = Partial<Record<LookupRole | 'named', 'value' | 'chooser'>>;
 
 export type CallReading = {
 	values: Expression[];
@@ -121,6 +123,13 @@ export const functionRules: readonly FunctionRule[] = [
 		names: ['dictGetChildren', 'dictGetDescendants'],
 		table: dictionaryName,
 		lookup: { key: 'value', parent: 'chooser' },
+		isChooser: () => true,
+	},
+	{
+		names: ['dictGetKeys'],
+		table: dictionaryName,
+		columnsAt: 1,
+		lookup: { key: 'value', named: 'chooser' },
 		isChooser: () => true,
 	},
 	{

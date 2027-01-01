@@ -46,6 +46,7 @@ import {
 	type LookupRole,
 	type LookupRule,
 } from '@/app/schema/rules/functions';
+import { isLookup } from '@/app/schema/rules/possibleTables';
 import { findCommonTable } from './commonTables';
 import {
 	addGap,
@@ -307,9 +308,9 @@ function findLookupSources(
 	call: FunctionCall,
 	{ tableName, tableColumns, lookup }: CallReading,
 ): ColumnSource[] {
-	const use: ArgumentUse | null = lookup && findArgumentUse(context, tableName);
+	const use: ArgumentUse | null = isLookup(call) ? findArgumentUse(context, tableName) : null;
 
-	if (!lookup || !use) {
+	if (!use) {
 		return [];
 	}
 
@@ -318,8 +319,8 @@ function findLookupSources(
 			reads: [
 				{
 					call: use.call,
-					columns: tableColumns?.length === 0 ? null : new Set(tableColumns),
-					lookupRoles: (['key', 'parent'] as const).filter((role) => lookup[role]),
+					columns: !lookup || tableColumns?.length === 0 ? null : new Set(tableColumns),
+					lookupRoles: (['key', 'parent'] as const).filter((role) => lookup?.[role]),
 				},
 			],
 		});
@@ -342,18 +343,26 @@ function findLookupSources(
 		return [];
 	}
 
-	if (tableColumns?.length === 0) {
-		addGap(context, 'unsupported', textOf(context.sql, call));
+	const compose = (column: string, part: LookupRule[LookupRole]): ColumnSource => ({
+		table,
+		column,
+		transform: 'derive',
+		...(part === 'chooser' && { onlyChooses: true }),
+	});
+	const sources: ColumnSource[] = [
+		...(tableColumns ?? []).map((column) => compose(column, lookup?.named)),
+		...columns.flatMap(({ name, lookupRole }) =>
+			lookupRole && lookup?.[lookupRole] ? [compose(name, lookup[lookupRole])] : [],
+		),
+	];
+
+	if (!lookup || tableColumns?.length === 0) {
+		addGap(context, 'unsupported', textOf(context.sql, call), {
+			columns: columns
+				.filter(({ name }) => !sources.some(({ column }) => column === name))
+				.map(({ name }) => ({ table, column: name })),
+		});
 	}
 
-	return [
-		...(tableColumns ?? []).map((column): ColumnSource => ({ table, column, transform: 'derive' })),
-		...columns.flatMap(({ name, lookupRole }): ColumnSource[] => {
-			const part: LookupRule[LookupRole] = lookupRole ? lookup[lookupRole] : undefined;
-
-			return part
-				? [{ table, column: name, transform: 'derive', ...(part === 'chooser' && { onlyChooses: true }) }]
-				: [];
-		}),
-	];
+	return sources;
 }

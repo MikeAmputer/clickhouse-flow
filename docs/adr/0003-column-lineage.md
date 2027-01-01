@@ -100,6 +100,7 @@ Some sources only choose the value, and their own value never gets into the resu
 | `arrayFilter(x -> x > n, prices)`, `arrayFirst`, `arraySort`, `mapFilter` | `n` | `prices` |
 | `topKWeighted(3)(price, n)`, `quantileExactWeighted(0.5)(price, n)`, `groupArrayInsertAt(price, n)` | `n` | `price` |
 | `lagInFrame(price, n) OVER ()`, `nth_value(price, n) OVER ()` | `n` | `price` |
+| `dictGetKeys('shop.countries', 'title', name)` | `name`, and `title` of the dictionary | The key of the dictionary |
 | `dictGetChildren('shop.regions', id)`, `dictGetDescendants` | `id`, and the `HIERARCHICAL` attribute | The key of the dictionary |
 
 - They are not influences: they change one column, and every row stays.
@@ -209,13 +210,15 @@ An edge between two tables exists only if the schema model has an edge between t
 | `ambiguous-name` | A name in a subquery that may be a column of the function there, or of the `SELECT` around it. See [below](#columns-of-the-select-around-a-subquery) |
 | `unmatched-column` | A column of a view that its query does not return |
 | `computed-name` | `dictGet(concat('shop', '.countries'), 'title', id)`, `joinGet`. See [below](#columns-that-may-be-read) |
-| `unsupported` | `untuple(...)`, pipes, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries`, `ENGINE = Merge` and `ENGINE = Alias` |
+| `unsupported` | `untuple(...)`, `naiveBayesClassifier('shop.words', text)`, pipes, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries`, `ENGINE = Merge` and `ENGINE = Alias` |
 | `unreadable` | Text that the parser could not read |
 | `too-complex` | A query that needs more steps than `maxSteps` in `columnLineageConfig` |
 
 ### Columns that a gap may hide
 
 A gap may hide the use of any column of the tables that the object reads. Sometimes we know more. In `untuple(tuple(id, status)) AS t` we do not know which column became `t.1`, but only `id` and `status` go in. Such a gap has `columns`, and does not count for `amount`. The same goes for `unmatched-column`: the missing column must be one that the query returns and the view does not have. If there are too few of those, the gap may hide any column.
+
+`naiveBayesClassifier('shop.words', text)` may use any column of `shop.words`, so its gap has all of them. There is no list of such functions: a function gets this gap if its rule in `functions.ts` says that it reads a dictionary or a `Join` table, but not which columns. An `unsupported` gap with `columns` has a text for each side: `depends on ..., which ch-flow cannot follow` for what the view returns, and `may read it through ...` for a column that goes in.
 
 ### Columns of the `SELECT` around a subquery
 

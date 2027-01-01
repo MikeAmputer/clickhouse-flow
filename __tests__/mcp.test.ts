@@ -1695,10 +1695,43 @@ describe('find_usages with a qualified name', () => {
 					{
 						table: 'flow.v',
 						uncertain: true,
-						mayBeIncomplete: ['depends on untuple(tuple(*)), which ch-flow cannot follow'],
+						mayBeIncomplete: ['may read it through untuple(tuple(*))'],
 						lines: [],
 					},
 				],
+			});
+		});
+
+		test('says from both sides that a function is not supported', async () => {
+			const call = "naiveBayesClassifier('flow.words', ref)";
+
+			useView(`${call} AS topic FROM flow.orders`, ['topic']);
+			jest.mocked(getTables).mockResolvedValue([
+				...(await getTables({} as never, [])),
+				{
+					...makeTable(
+						'words',
+						'Dictionary',
+						'CREATE DICTIONARY flow.words (word String, topic String) PRIMARY KEY word SOURCE(NULL()) LAYOUT(NAIVE_BAYES()) LIFETIME(0)',
+					),
+					engineFull: '',
+				},
+			]);
+			jest
+				.mocked(getColumns)
+				.mockResolvedValue([
+					...(await getColumns({} as never, [])),
+					makeColumn('words', 'word'),
+					makeColumn('words', 'topic'),
+				]);
+
+			expect(await find('words.word')).toMatchObject({
+				matches: [{}, { table: 'flow.v', uncertain: true, mayBeIncomplete: [`may read it through ${call}`] }],
+			});
+			expect(
+				await callJson('get_lineage', { connection: 'flow', table: 'v', column: 'topic', direction: 'upstream' }),
+			).toMatchObject({
+				upstream: { mayBeIncomplete: [{ table: 'flow.v', reason: `depends on ${call}, which ch-flow cannot follow` }] },
 			});
 		});
 
@@ -1710,7 +1743,7 @@ describe('find_usages with a qualified name', () => {
 			expect(matches[1]).toMatchObject({
 				table: 'flow.v',
 				madeFromIt: ['ref'],
-				mayBeIncomplete: ['depends on untuple(tuple(*)), which ch-flow cannot follow'],
+				mayBeIncomplete: ['may read it through untuple(tuple(*))'],
 			});
 			expect(matches[1]).not.toHaveProperty('uncertain');
 		});
@@ -1963,7 +1996,7 @@ describe('get_lineage with a column', () => {
 				tables: [{ table: 'flow.report' }, { table: 'flow.mixed' }, { table: 'flow.strange' }],
 				affectsRowsOf: [{ column: 'flow.totals.total', table: 'flow.report', kinds: ['sort'] }],
 				mayBeIncomplete: expect.arrayContaining([
-					{ table: 'flow.strange', reason: expect.stringContaining('cannot follow') },
+					{ table: 'flow.strange', reason: 'may read it through untuple(tuple(total))' },
 				]),
 			},
 		});

@@ -564,6 +564,11 @@ describe('the key that a lookup reads without naming it', () => {
 			.edges.filter(({ source, target }) => target.table === 'shop.v' && source.table !== 'shop.orders')
 			.map(({ source, onlyChooses }) => `${shorten(source.table)}.${source.column}${onlyChooses ? ' chooses' : ''}`);
 
+	const listViewGaps = (item: string): TableGap[] =>
+		resolve(...objects, defineView('v', 'x', `SELECT ${item} AS x FROM shop.orders`)).gaps.filter(
+			({ table }) => table === 'shop.v',
+		);
+
 	test.each([
 		["dictGet('shop.regions', 'title', customer)", ['regions.title', 'regions.id chooses']],
 		["dictGetOrDefault('shop.regions', 'title', customer, '')", ['regions.title', 'regions.id chooses']],
@@ -573,6 +578,7 @@ describe('the key that a lookup reads without naming it', () => {
 			['prices.price', 'prices.shop chooses', 'prices.sku chooses', 'prices.since chooses', 'prices.until chooses'],
 		],
 		["joinGet('shop.stock', 'left', customer, customer)", ['stock.left', 'stock.sku chooses', 'stock.shop chooses']],
+		["dictGetKeys('shop.regions', 'title', customer)", ['regions.title chooses', 'regions.id']],
 		["dictHas('shop.regions', customer)", ['regions.id']],
 		[
 			"dictHas('shop.prices', (customer, customer), day)",
@@ -594,6 +600,38 @@ describe('the key that a lookup reads without naming it', () => {
 				({ source, kind }) => `${kind} ${shorten(source.table)}.${source.column}`,
 			),
 		).toEqual(['filter orders.customer', 'filter regions.id']);
+	});
+
+	test.each([
+		["naiveBayesClassifier('shop.regions', customer)", [], ['id', 'parent', 'title']],
+		["predictXGBoost('shop.regions', customer, day)", [], ['id', 'parent', 'title']],
+		["assignCentroid(customer, 'shop.regions')", [], ['id', 'parent', 'title']],
+		["dictGet('shop.regions', concat('ti', 'tle'), customer)", ['regions.id chooses'], ['parent', 'title']],
+	])('a function that reads a dictionary in an unknown way has a gap: %s', (item, sources, columns) => {
+		expect(listSources(item)).toEqual(sources);
+		expect(listViewGaps(item)).toEqual([
+			{
+				table: 'shop.v',
+				kind: 'unsupported',
+				name: item,
+				columns: columns.map((column) => ({ table: 'shop.regions', column })),
+			},
+		]);
+	});
+
+	test.each(['assignCentroid(customer, [[1, 2], [3, 4]])', "hasColumnInTable('shop', 'regions', 'title')"])(
+		'a function without a dictionary has no gap: %s',
+		(item) => {
+			expect(listViewGaps(item)).toEqual([]);
+		},
+	);
+
+	test('a computed name of such a function may be any dictionary', () => {
+		const [{ kind, mayRead }]: TableGap[] = listViewGaps("naiveBayesClassifier(concat('shop', '.regions'), customer)");
+
+		expect(kind).toBe('computed-name');
+		expect(mayRead?.({ table: 'shop.regions', column: 'parent' })).toBe(true);
+		expect(mayRead?.({ table: 'shop.stock', column: 'left' })).toBe(false);
 	});
 
 	test('of a dictionary that is not loaded is a gap', () => {

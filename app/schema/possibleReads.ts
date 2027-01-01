@@ -15,7 +15,6 @@ import type { NameUse } from './names';
 import type { FunctionCall } from './parser';
 import { serverDefaultDatabase } from './references';
 import { readUnlinkedTable } from './rules/engines';
-import { readCall } from './rules/functions';
 import { isLookup, readPossibleTables, type LookupKind, type TableTest } from './rules/possibleTables';
 import type { TableEntry } from './SchemaModel';
 
@@ -60,7 +59,7 @@ export function mayComputeNameOf({ table, definition }: TableEntry, target: Tabl
 	const { names, loading }: ObjectDefinition = definition;
 	const isPossible = (uses: readonly NameUse[], database: string): boolean =>
 		uses.some((use) => {
-			if (use.kind !== 'computed-name' || readCall(use.call).lookup) {
+			if (use.kind !== 'computed-name' || isLookup(use.call)) {
 				return false;
 			}
 

@@ -107,7 +107,7 @@ function listUniqueSummaries(summaries: readonly GapSummary[]): GapSummary[] {
 	return [...new Map(summaries.map((summary) => [JSON.stringify(summary), summary])).values()];
 }
 
-function describeGap({ kind, name, from = [], mayRead }: TableGap, direction: TraceDirection): string {
+function describeGap({ kind, name, from = [], columns, mayRead }: TableGap, direction: TraceDirection): string {
 	const places: string = new Intl.ListFormat('en', { type: 'disjunction' }).format(from);
 
 	if (mayRead && (kind === 'external-source' || kind === 'unknown-columns')) {
@@ -138,7 +138,9 @@ function describeGap({ kind, name, from = [], mayRead }: TableGap, direction: Tr
 		case 'unmatched-column':
 			return `has the column ${name}, which was not found in its query`;
 		case 'unsupported':
-			return `depends on ${name}, which ch-flow cannot follow`;
+			return direction === 'downstream' && columns
+				? `may read it through ${name}`
+				: `depends on ${name}, which ch-flow cannot follow`;
 		case 'unreadable':
 			return `has a part that could not be read: ${name}`;
 		case 'too-complex':
