@@ -375,6 +375,22 @@ describe('aliases', () => {
 		['SELECT sum(amount) AS amount FROM orders', ['amount: aggregate orders.amount']],
 		['SELECT status AS id, id AS other FROM orders', ['id: copy orders.status', 'other: copy orders.status']],
 		['SELECT upper(status AS s) AS u, s FROM orders', ['u: derive orders.status', 's: copy orders.status']],
+		[
+			'SELECT sum(amount) OVER (PARTITION BY (status AS c)) AS s, c FROM orders',
+			['s: aggregate orders.amount aggregate orders.status', 'c: copy orders.status'],
+		],
+		[
+			'SELECT sum(amount) OVER (ORDER BY status AS id ASC) AS s, id AS b FROM orders',
+			['s: aggregate orders.amount aggregate orders.status', 'b: copy orders.status'],
+		],
+		[
+			'SELECT sum(amount) FILTER (WHERE (status AS c) = 1) AS s, c FROM orders',
+			['s: aggregate orders.amount aggregate orders.status', 'c: copy orders.status'],
+		],
+		[
+			'SELECT sum(amount) FILTER (WHERE status AS c) AS s, c FROM orders',
+			['s: aggregate orders.amount aggregate orders.status', 'c: copy orders.status'],
+		],
 		['WITH amount * 2 AS double SELECT double AS d FROM orders', ['d: derive orders.amount']],
 		['SELECT o.id AS o, o.amount AS a FROM orders AS o', ['o: copy orders.id', 'a: copy orders.amount']],
 	])('%s', (sql, expected) => {
@@ -782,7 +798,19 @@ describe('influences', () => {
 		['SELECT id, amount FROM orders ORDER BY ALL', ['sort orders.amount', 'sort orders.id']],
 		['SELECT status, sum(amount) AS s FROM orders GROUP BY ALL', ['group orders.status']],
 		['SELECT concat(status, toString(count(amount))) AS s FROM orders GROUP BY ALL', ['group orders.status']],
+		['SELECT status, rank() OVER (ORDER BY sum(amount)) AS r FROM orders GROUP BY ALL', ['group orders.status']],
+		['SELECT sum(sum(amount)) OVER (PARTITION BY status) + id AS r FROM orders GROUP BY ALL', ['group orders.id']],
+		[
+			'SELECT arrayMap(id -> id + amount + count(), tags) AS r FROM events, orders GROUP BY ALL',
+			['group events.tags', 'group orders.amount'],
+		],
 		['SELECT id, concat(status, toString(count())) AS s FROM orders LIMIT 1 BY ALL', ['filter orders.id']],
+		[
+			'SELECT status, rank() OVER (ORDER BY sum(amount)) AS r FROM orders GROUP BY 1 LIMIT 1 BY ALL',
+			['filter orders.status', 'group orders.status'],
+		],
+		['SELECT id, sum(amount) OVER () AS s FROM orders LIMIT 1 BY ALL', ['filter orders.amount', 'filter orders.id']],
+		['SELECT sum(amount) OVER (PARTITION BY (status AS c)) AS s FROM orders WHERE c = 1', ['filter orders.status']],
 		['SELECT id, amount, status FROM orders LIMIT 1 BY 1, -2', ['filter orders.amount', 'filter orders.id']],
 		['SELECT DISTINCT ON (2) id, amount FROM orders', ['filter orders.amount']],
 		['SELECT id, amount FROM orders ORDER BY - 1 DESC WITH FILL STEP 2', ['sort orders.amount']],

@@ -987,7 +987,7 @@ function parseFilter(cursor: Cursor): Expression {
 	return cursor.parenthesized(() => {
 		cursor.expectKeyword('WHERE');
 
-		return parseExpression(cursor);
+		return parseExpression(cursor, 'explicit');
 	});
 }
 

@@ -38,7 +38,7 @@ import {
 } from '@/app/schema/parser';
 import type { ArgumentUse } from '@/app/schema/names';
 import { resolveArgument } from '@/app/schema/references';
-import { isLambda, listParts, type LambdaCall } from '@/app/schema/rules/expressions';
+import { isLambda, listLambdaArguments, listParts, type LambdaCall } from '@/app/schema/rules/expressions';
 import {
 	isAggregateFunction,
 	readCall,
@@ -133,13 +133,26 @@ export function hasAggregate(expression: Expression): boolean {
 }
 
 export function listGroupKeys(expression: Expression): Expression[] {
-	if (!hasAggregate(expression)) {
-		return [expression];
+	return listKeys(expression, []);
+}
+
+function listKeys(expression: Expression, lambdaArguments: readonly string[]): Expression[] {
+	if (isLambda(expression)) {
+		return listKeys(expression.arguments[1], [...lambdaArguments, ...listLambdaArguments(expression)]);
 	}
 
-	return expression.kind === 'function' && isAggregateFunction(expression.name)
-		? []
-		: listParts(expression).flatMap(listGroupKeys);
+	const isNeverKey = (part: Expression): boolean =>
+		(part.kind === 'function' && (part.window !== null || isAggregateFunction(part.name))) ||
+		(part.kind === 'identifier' && lambdaArguments.includes(part.parts[0].text));
+	const hasNeverKey = (part: Expression): boolean => isNeverKey(part) || listParts(part).some(hasNeverKey);
+
+	if (isNeverKey(expression)) {
+		return [];
+	}
+
+	return hasNeverKey(expression)
+		? listParts(expression).flatMap((part) => listKeys(part, lambdaArguments))
+		: [expression];
 }
 
 function evaluateNew(context: Context, expression: Expression, environment: Environment): ColumnSource[] {

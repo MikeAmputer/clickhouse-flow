@@ -75,7 +75,12 @@ export function readPosition(expression: Expression, columnCount: number): numbe
 export function listParts(expression: Expression): Expression[] {
 	switch (expression.kind) {
 		case 'function':
-			return [...(expression.parameters ?? []), ...(expression.arguments ?? [])];
+			return [
+				...(expression.parameters ?? []),
+				...(expression.arguments ?? []),
+				...(expression.filter ? [expression.filter] : []),
+				...(expression.window && 'kind' in expression.window ? expression.window.expressions : []),
+			];
 		case 'cast':
 			return [expression.value];
 		case 'unreadable':
