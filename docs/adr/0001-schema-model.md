@@ -163,7 +163,7 @@ node --no-warnings dev/tests/parser/run.mjs <path to a checkout of ClickHouse>
 
 The lineage of columns is built from the finished model, see [ADR 0003](0003-column-lineage.md). The canvas shows it for one column at a time.
 
-Display settings can hide `join` and `distributed` edges on the canvas and in the comparison. MCP and the sandbox always use all edges.
+Every feature gets a model with all edges. Display settings only change how `join` and `distributed` edges look on the canvas and in exports.
 
 ### More requests
 
