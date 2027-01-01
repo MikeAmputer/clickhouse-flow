@@ -206,6 +206,7 @@ class ToolError extends Error {}
 
 const instructions = `ch-flow exposes the schema, data lineage and table stats of ClickHouse databases: tables, views, materialized views and dictionaries, and how data flows between them. It is read-only and never returns table rows.
 Start with list_databases to get the connection names. Use list_tables to see what a database contains, search to find a table by its name, its columns or their Enum values, get_table for its definition, and get_lineage to trace where its data comes from or what depends on it, for a whole table or for one column. Before renaming or dropping a column or table, use find_usages: search only matches names and Enum values and does not look inside definitions. For a column, write it with its table, as in "orders.amount", and then use get_lineage with this column to see what is affected further away. Use get_table_stats for size and freshness, and compare to see how the schemas of two connections differ.
+The ClickHouse server is case-sensitive for the names of databases, tables and columns: events.id and events.ID are two different columns. Write names exactly as the tools return them. Only search ignores case, so use it when you are not sure how a name is written.
 For questions about a whole database, such as the biggest tables, failing refreshes or broken references, use list_tables with sortBy, stats or brokenReferences instead of reading tables one by one.
 ClickHouse creates some tables itself, to keep the rows of a materialized view or of a TimeSeries table. createdBy names that object. Read from it and not from the created table.
 Lineage is inferred by parsing CREATE statements. It can miss dependencies, so never present an empty result as proof that a table or column is unused.`;
@@ -226,7 +227,9 @@ const columnLineage =
 	'With "column", one column is traced instead: edges then lead from column to column. transform is "copy" (the value as it is), "derive" (computed from it) or "aggregate" (computed from many rows). expressions is how the column "to" is computed, one per SELECT of a UNION. via is "query", "write" (passed on by name to another table), "distributed" (the same column of a Distributed table and its local table), "computed" (a MATERIALIZED or ALIAS column) or "default" (only when an insert leaves the column out). onlyChooses marks an edge whose column decides which value "to" gets, but whose own value never gets there: the condition of if(), sumIf() or arrayFilter(), the key of dictGet(), or n in prices[n]. Columns that filter, join, multiply (ARRAY JOIN), group or sort rows give no value, so they are not in edges: rowsAffectedBy lists those that decide which rows the traced column is made from, affectsRowsOf the objects whose rows are chosen by the traced column or by one made from it. "through" means the same there as in edges. Changing a column can break those too. namesInExpressions explains aliases used in expressions and conditions. mayBeIncomplete lists what could not be followed: say so when you present the result. unresolvedReferences and the paging work as without a column, but totalColumns is counted.';
 
 const connection = z.string().describe('Connection name, as returned by list_databases');
-const table = z.string().describe('Table, view or dictionary, as "database.name" or just "name" if unambiguous');
+const table = z
+	.string()
+	.describe('Table, view or dictionary, as "database.name" or just "name" if unambiguous. Case-sensitive');
 
 const annotations = { readOnlyHint: true, openWorldHint: false };
 
@@ -500,16 +503,13 @@ function describeWalk(
 function findColumn({ fullName, columns }: TableEntry, name: string): TracedColumn {
 	const names: string[] = columns.map((column) => column.name);
 	const unquoted: string = withoutBackticks(name);
-	const wanted: string = unquoted.toLowerCase();
-	const exact: string | undefined =
-		names.find((candidate) => [name, unquoted].includes(candidate)) ??
-		names.find((candidate) => candidate.toLowerCase() === wanted);
+	const exact: string | undefined = names.find((candidate) => [name, unquoted].includes(candidate));
 
 	if (exact !== undefined) {
 		return { name: exact };
 	}
 
-	const whole: string | undefined = names.find((candidate) => wanted.startsWith(`${candidate.toLowerCase()}.`));
+	const whole: string | undefined = names.find((candidate) => unquoted.startsWith(`${candidate}.`));
 
 	if (whole !== undefined) {
 		return {
@@ -518,12 +518,12 @@ function findColumn({ fullName, columns }: TableEntry, name: string): TracedColu
 		};
 	}
 
-	const parts: string[] = names.filter((candidate) => candidate.toLowerCase().startsWith(`${wanted}.`));
+	const parts: string[] = names.filter((candidate) => candidate.startsWith(`${unquoted}.`));
 
 	throw new ToolError(
 		parts.length > 0
 			? `"${name}" is stored in ${fullName} as several columns. Use one of: ${parts.join(', ')}`
-			: `"${name}" is not a column of ${fullName}. Use get_table to see its columns.`,
+			: `"${name}" is not a column of ${fullName}. Names are case-sensitive. Use get_table to see its columns.`,
 	);
 }
 
@@ -629,10 +629,10 @@ function describeTableLineage(
 	};
 }
 
-function composeUsageRegex(name: string): RegExp {
+function composeUsageRegex(name: string, caseSensitive: boolean): RegExp {
 	const escaped: string = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll("'", "\\\\?'");
 
-	return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu');
+	return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, caseSensitive ? 'u' : 'iu');
 }
 
 function findUsageLines(entry: TableEntry, usageRegex: RegExp): UsageLine[] {
@@ -664,8 +664,8 @@ function describeUsageLines(entry: TableEntry, usageRegex: RegExp): UsageLine[] 
 	});
 }
 
-function findUsages(schema: Schema, name: string): TableEntry[] {
-	const usageRegex: RegExp = composeUsageRegex(name);
+function findUsages(schema: Schema, name: string, caseSensitive: boolean): TableEntry[] {
+	const usageRegex: RegExp = composeUsageRegex(name, caseSensitive);
 	const isUnaffectedByFormatting: boolean = plainNameRegex.test(name);
 
 	return [...schema.entries.values()]
@@ -683,7 +683,11 @@ function listThrough(reads: FlowEdge[], reader: string): string[] {
 	return names.includes(undefined) ? [] : [...new Set(names.flatMap((name) => name ?? []))];
 }
 
-function describeUsage(entry: TableEntry, { name, uses, reads, uncertain, possible }: UsageSearch): UsageMatch {
+function describeUsage(
+	entry: TableEntry,
+	{ name, uses, reads, uncertain, possible }: UsageSearch,
+	caseSensitive: boolean,
+): UsageMatch {
 	const reasons: string[] | undefined = possible?.get(entry.fullName);
 	const through: string[] = listThrough(reads ?? [], entry.fullName);
 
@@ -695,7 +699,7 @@ function describeUsage(entry: TableEntry, { name, uses, reads, uncertain, possib
 		...(through.length > 0 && { through }),
 		...(uncertain?.has(entry.fullName) && { uncertain: true }),
 		...(reasons && { mayBeIncomplete: reasons }),
-		lines: describeUsageLines(entry, composeUsageRegex(name)),
+		lines: describeUsageLines(entry, composeUsageRegex(name, caseSensitive)),
 	};
 }
 
@@ -704,15 +708,11 @@ function listFieldsAtAnyDepth(column: NestedField): NestedField[] {
 }
 
 function findField(entry: TableEntry, name: string): NestedField | null {
-	const wanted: string = name.toLowerCase();
-
 	return (
 		entry.columns
 			.flatMap(listFieldsAtAnyDepth)
 			.find((field) =>
-				[field.name, `${entry.table.name}.${field.name}`, `${entry.fullName}.${field.name}`].some(
-					(path) => path.toLowerCase() === wanted,
-				),
+				[field.name, `${entry.table.name}.${field.name}`, `${entry.fullName}.${field.name}`].includes(name),
 			) ?? null
 	);
 }
@@ -724,23 +724,19 @@ function isEnumValue(entry: TableEntry, name: string): boolean {
 }
 
 function findQualifiedColumns(schema: Schema, name: string): ColumnRef[] {
-	const wanted: string = name.toLowerCase();
-
 	return [...schema.entries.values()].flatMap(({ fullName, table: { name: tableName }, columns }) =>
 		columns
-			.filter((column) =>
-				[tableName, fullName].some((qualifier) => `${qualifier}.${column.name}`.toLowerCase() === wanted),
-			)
+			.filter((column) => [tableName, fullName].some((qualifier) => `${qualifier}.${column.name}` === name))
 			.map((column): ColumnRef => ({ table: fullName, column: column.name })),
 	);
 }
 
-function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string): UsageSearch {
+function searchColumnUsages(schema: Schema, columns: ColumnRef[], name: string, caseSensitive: boolean): UsageSearch {
 	const owners: ReadonlySet<string> = new Set(columns.map((column) => column.table));
 	const flow: ColumnFlow = loadColumnFlow(schema);
 	const uses: ReadonlyMap<string, ColumnUse> = findColumnUses(flow.lineage, columns);
 	const possible: ReadonlyMap<string, string[]> = findPossibleUses(flow, columns);
-	const mentions: ReadonlySet<TableEntry> = new Set(findUsages(schema, name));
+	const mentions: ReadonlySet<TableEntry> = new Set(findUsages(schema, name, caseSensitive));
 	const sorted: TableEntry[] = [...schema.entries.values()].sort((a, b) => a.fullName.localeCompare(b.fullName));
 	const written: ReadonlySet<string> = new Set(
 		[...schema.entries.values()]
@@ -783,23 +779,23 @@ function describeOtherMentions(names: string[], limit: number): OtherMentions {
 	return { total: names.length, tables: names.slice(0, limit) };
 }
 
-function searchUsages(schema: Schema, identifier: string): UsageSearch {
+function searchUsages(schema: Schema, identifier: string, caseSensitive: boolean): UsageSearch {
 	const name: string = withoutBackticks(identifier);
 	const dot: number = name.lastIndexOf('.');
 
 	if (dot <= 0 || dot === name.length - 1) {
-		return { name, matches: findUsages(schema, name) };
+		return { name, matches: findUsages(schema, name, caseSensitive) };
 	}
 
 	const last: string = name.slice(dot + 1);
 	const searchFor = (text: string, note: string): UsageSearch => {
-		const asWritten: Set<string> = new Set(findUsages(schema, name).map((entry) => entry.fullName));
+		const asWritten: Set<string> = new Set(findUsages(schema, name, caseSensitive).map((entry) => entry.fullName));
 
 		return {
 			name: text,
 			searchedFor: text,
 			note,
-			matches: findUsages(schema, text).sort(
+			matches: findUsages(schema, text, caseSensitive).sort(
 				(a, b) => Number(asWritten.has(b.fullName)) - Number(asWritten.has(a.fullName)),
 			),
 		};
@@ -815,7 +811,7 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 	const columns: ColumnRef[] = findQualifiedColumns(schema, name);
 
 	if (columns.length > 0) {
-		return searchColumnUsages(schema, columns, last);
+		return searchColumnUsages(schema, columns, last, caseSensitive);
 	}
 
 	const field: NestedField | undefined = [...schema.entries.values()].flatMap(
@@ -836,16 +832,22 @@ function searchUsages(schema: Schema, identifier: string): UsageSearch {
 	}
 
 	const isDottedColumn: boolean = [...schema.entries.values()].some((entry) =>
-		entry.columns.some((column) => column.name.toLowerCase() === name.toLowerCase()),
+		entry.columns.some((column) => column.name === name),
 	);
 
 	if (isDottedColumn || [...schema.entries.values()].some((entry) => isEnumValue(entry, name))) {
-		return { name, matches: findUsages(schema, name) };
+		return { name, matches: findUsages(schema, name, caseSensitive) };
 	}
 
 	return searchLast(
-		`Searched for "${last}", because definitions can refer to a table or column without its qualifier, for example in the arguments of a Distributed table or the source of a dictionary. Matches can include other objects with that name.`,
+		`No table or column is named exactly "${name}". Searched for "${last}" instead, because definitions can refer to a table or column without its qualifier, for example in the arguments of a Distributed table or the source of a dictionary. Matches can include other objects with that name.`,
 	);
+}
+
+function describeOtherCase(schema: Schema, { name, matches }: UsageSearch, caseSensitive: boolean): string | null {
+	return caseSensitive && matches.length === 0 && findUsages(schema, name, false).length > 0
+		? `Nothing contains "${name}" written exactly like this, but some definitions contain it in another case. ClickHouse names are case-sensitive: use search to find the right spelling, or set caseSensitive to false to see these definitions.`
+		: null;
 }
 
 function parseWords(query: string): string[] {
@@ -1230,7 +1232,7 @@ export function createChFlowMcpServer(): McpServer {
 		'search',
 		{
 			description:
-				'Find tables, views and dictionaries by their name, by the name of one of their columns or by the values of an Enum column (case-insensitive). A column found by its Enum values lists them in matchedValues; without matchedValues, it was found by its name. Tables found only by Enum values come last. Fields of Nested and Tuple columns are matched by their path, such as orders.items.sku, and returned with the type they are declared with. Fields of a Tuple without names are numbered from 1, such as point.1. When a column itself matches, its fields are not listed separately: they are in its type. Does not look inside definitions: to find what uses a column or an Enum value, use find_usages.',
+				'Find tables, views and dictionaries by their name, by the name of one of their columns or by the values of an Enum column. Ignores case, unlike all other tools, and returns the names as they are written in ClickHouse. A column found by its Enum values lists them in matchedValues; without matchedValues, it was found by its name. Tables found only by Enum values come last. Fields of Nested and Tuple columns are matched by their path, such as orders.items.sku, and returned with the type they are declared with. Fields of a Tuple without names are numbered from 1, such as point.1. When a column itself matches, its fields are not listed separately: they are in its type. Does not look inside definitions: to find what uses a column or an Enum value, use find_usages.',
 			inputSchema: z.object({
 				connection,
 				query: z
@@ -1256,10 +1258,16 @@ export function createChFlowMcpServer(): McpServer {
 		'find_usages',
 		{
 			description:
-				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words, case-insensitively, so results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). through marks an object whose definition does not read the table itself, but names these materialized views, Buffer or Distributed tables, which return its rows. uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. uncertain also marks an object that may use the column in a way that ch-flow cannot follow, such as a view with untuple() or merge(), a dictGet() or joinGet() that computes the name of its table, a Merge or Alias table, or a dictionary that loads from another server. mayBeIncomplete of a match then says why, and its lines can be empty. A match without uncertain can have it too: it uses the column, and may use it in more places. Not found and not reported: a column that only SELECT * inside a UNION in a subquery reads, as in SELECT id FROM (SELECT * FROM a UNION ALL SELECT * FROM b), although dropping it from one of the tables breaks that query. otherMentions names objects that contain the name, but have no link to the table and no way to use it that ch-flow knows. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
+				'Find every table, view and dictionary whose CREATE statement mentions an identifier, such as a column or table name, or an Enum value, with the matching lines. columns in a line tells which columns, or fields of a Nested or Tuple column, the definition on that line belongs to. Use it before renaming or dropping something. Matches whole words. ClickHouse names are case-sensitive, id and ID are two columns, so only the exact spelling matches, unless caseSensitive is false. Results can include unrelated objects that use the same name. A qualified name such as "table.column" is searched by its last part, and the response says so in searchedFor. The same goes for the path of a field in a Nested or Tuple column, such as orders.items.sku. For a column written with its table, such as "orders.amount", matches are the objects that really use this column, also through SELECT *: madeFromIt lists their columns that take their value from it, feedsIt their columns that are written into it, and affectsRows tells how it chooses or orders their rows ("filter", "join", "multiply" for ARRAY JOIN, "group", "sort"). through marks an object whose definition does not read the table itself, but names these materialized views, Buffer or Distributed tables, which return its rows. uncertain marks an object that reads from or writes to the table and contains the name, but where no use of this column was found. It is usually a column of another table, but it can also be one that a subquery reads and nothing uses, so look at the lines. uncertain also marks an object that may use the column in a way that ch-flow cannot follow, such as a view with untuple() or merge(), a dictGet() or joinGet() that computes the name of its table, a Merge or Alias table, or a dictionary that loads from another server. mayBeIncomplete of a match then says why, and its lines can be empty. A match without uncertain can have it too: it uses the column, and may use it in more places. Not found and not reported: a column that only SELECT * inside a UNION in a subquery reads, as in SELECT id FROM (SELECT * FROM a UNION ALL SELECT * FROM b), although dropping it from one of the tables breaks that query. otherMentions names objects that contain the name, but have no link to the table and no way to use it that ch-flow knows. For any other identifier, an object that reads with SELECT * uses columns without naming them and will not match: check get_lineage as well.',
 			inputSchema: z.object({
 				connection,
 				identifier: z.string().trim().min(1).describe('Column, table or other name, or an Enum value, to look for'),
+				caseSensitive: z
+					.boolean()
+					.default(true)
+					.describe(
+						'ClickHouse names are case-sensitive, so keep the default when you know how the name is written. With false, lines that contain the name in another case match too, and they can belong to another column. It changes only this search for words: a column written with its table, such as "orders.amount", is always followed by its exact name.',
+					),
 				limit: z.number().int().min(1).max(500).default(50),
 			}),
 			annotations,
@@ -1267,14 +1275,17 @@ export function createChFlowMcpServer(): McpServer {
 		(args) =>
 			respond(async () => {
 				const schema: Schema = await loadSchema(args.connection);
-				const search: UsageSearch = searchUsages(schema, args.identifier);
-				const { searchedFor, note, matches, otherMentions = [] }: UsageSearch = search;
+				const search: UsageSearch = searchUsages(schema, args.identifier, args.caseSensitive);
+				const { searchedFor, matches, otherMentions = [] }: UsageSearch = search;
+				const note: string = [search.note, describeOtherCase(schema, search, args.caseSensitive)]
+					.filter(Boolean)
+					.join(' ');
 
 				return {
 					...(searchedFor !== undefined && { searchedFor }),
-					...(note !== undefined && { note }),
+					...(note && { note }),
 					total: matches.length,
-					matches: matches.slice(0, args.limit).map((entry) => describeUsage(entry, search)),
+					matches: matches.slice(0, args.limit).map((entry) => describeUsage(entry, search, args.caseSensitive)),
 					...(otherMentions.length > 0 && { otherMentions: describeOtherMentions(otherMentions, args.limit) }),
 				};
 			}),
@@ -1307,7 +1318,7 @@ export function createChFlowMcpServer(): McpServer {
 					.trim()
 					.min(1)
 					.optional()
-					.describe('Trace only this column of the table. Without it, whole tables are traced.'),
+					.describe('Trace only this column of the table. Case-sensitive. Without it, whole tables are traced.'),
 				direction: z.enum(['upstream', 'downstream', 'both']).default('both'),
 				depth: z.number().int().min(1).optional().describe('Maximum number of hops. Unlimited when omitted.'),
 				limit: z

@@ -259,8 +259,15 @@ describe('tools', () => {
 			});
 		});
 
-		test('ignores case', async () => {
-			expect(await find('USER_AGENT')).toMatchObject({ total: 2 });
+		test('ignores case only if asked to, and says that there is another spelling', async () => {
+			expect(await find('USER_AGENT')).toEqual({
+				note: expect.stringContaining('set caseSensitive to false'),
+				total: 0,
+				matches: [],
+			});
+			expect(
+				await callJson('find_usages', { connection: 'flow', identifier: 'USER_AGENT', caseSensitive: false }),
+			).toMatchObject({ total: 2, matches: [{ lines: [{ line: 4 }] }, { lines: [{ line: 1 }] }] });
 		});
 
 		test.each(['user', 'agent', 'user_agen'])('matches whole words only: %s', async (identifier) => {
@@ -1463,13 +1470,13 @@ describe('find_usages with a qualified name', () => {
 		jest.mocked(getColumns).mockResolvedValue(agentColumns);
 	});
 
-	test.each(['events.user_agent', 'flow.events.user_agent', '`events`.`user_agent`', 'EVENTS.User_Agent'])(
+	test.each(['events.user_agent', 'flow.events.user_agent', '`events`.`user_agent`'])(
 		'follows the column in %s',
 		async (identifier) => {
 			const result = await find(identifier);
 
 			expect(result).toMatchObject({
-				searchedFor: expect.stringMatching(/^user_agent$/i),
+				searchedFor: 'user_agent',
 				note: expect.stringContaining('flow.events.user_agent'),
 				total: 2,
 				matches: [
@@ -1480,6 +1487,84 @@ describe('find_usages with a qualified name', () => {
 			expect(result).not.toHaveProperty('otherMentions');
 		},
 	);
+
+	test('does not follow a column written in another case', async () => {
+		expect(await find('EVENTS.User_Agent')).toMatchObject({
+			searchedFor: 'User_Agent',
+			note: expect.stringMatching(/No table or column is named exactly "EVENTS\.User_Agent".*caseSensitive to false/),
+			total: 0,
+		});
+
+		const { note, matches } = (await callJson('find_usages', {
+			connection: 'flow',
+			identifier: 'EVENTS.User_Agent',
+			caseSensitive: false,
+		})) as { note: string; matches: object[] };
+
+		expect(note).not.toContain('caseSensitive');
+		expect(matches).toHaveLength(2);
+		expect(matches[0]).not.toHaveProperty('madeFromIt');
+	});
+
+	describe('when names differ only in case', () => {
+		beforeEach(() => {
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					makeTable('events', 'MergeTree', 'CREATE TABLE flow.events (id Date, ID Date) ENGINE = MergeTree'),
+					makeTable('Events', 'MergeTree', 'CREATE TABLE flow.Events (id Date) ENGINE = MergeTree'),
+					makeTable('lower_view', 'View', 'CREATE VIEW flow.lower_view AS SELECT id AS a FROM flow.events'),
+					makeTable('upper_view', 'View', 'CREATE VIEW flow.upper_view AS SELECT ID AS a FROM flow.events'),
+					makeTable('other_view', 'View', 'CREATE VIEW flow.other_view AS SELECT id AS a FROM flow.Events'),
+				]);
+			jest
+				.mocked(getColumns)
+				.mockResolvedValue([
+					makeColumn('events', 'id'),
+					{ ...makeColumn('events', 'ID'), position: 2 },
+					makeColumn('Events', 'id'),
+					...['lower_view', 'upper_view', 'other_view'].map((name) => makeColumn(name, 'a')),
+				]);
+		});
+
+		const listUses = async (identifier: string, caseSensitive?: boolean): Promise<string[]> => {
+			const { matches } = (await callJson('find_usages', { connection: 'flow', identifier, caseSensitive })) as {
+				matches: { table: string; madeFromIt?: string[]; uncertain?: boolean }[];
+			};
+
+			return matches.map(
+				({ table, madeFromIt, uncertain }) => `${table}${madeFromIt ? ' uses' : ''}${uncertain ? ' uncertain' : ''}`,
+			);
+		};
+
+		test.each([
+			['events.id', ['flow.events', 'flow.lower_view uses']],
+			['events.ID', ['flow.events', 'flow.upper_view uses']],
+			['flow.Events.id', ['flow.Events', 'flow.other_view uses']],
+			['EVENTS.ID', ['flow.events', 'flow.upper_view']],
+		])('find_usages keeps them apart: %s', async (identifier, expected) => {
+			expect(await listUses(identifier)).toEqual(expected);
+		});
+
+		test('find_usages follows only the exact column without caseSensitive too', async () => {
+			expect(await listUses('events.id', false)).toEqual([
+				'flow.events',
+				'flow.lower_view uses',
+				'flow.upper_view uncertain',
+			]);
+		});
+
+		test('get_lineage traces the field of the exact column', async () => {
+			jest.mocked(getColumns).mockResolvedValue([
+				{ ...makeColumn('events', 'id'), type: 'Tuple(x UInt8)' },
+				{ ...makeColumn('events', 'ID'), type: 'Tuple(x UInt8)', position: 2 },
+			]);
+
+			expect(await callJson('get_lineage', { connection: 'flow', table: 'events', column: 'ID.x' })).toMatchObject({
+				column: 'ID',
+			});
+		});
+	});
 
 	test('finds a view that reads the column through a materialized view with TO', async () => {
 		jest
@@ -2118,11 +2203,8 @@ describe('get_lineage with a column', () => {
 		});
 	});
 
-	test.each([
-		['`total`', 'total'],
-		['TOTAL', 'total'],
-	])('accepts the column written as %s', async (column, expected) => {
-		expect(await trace({ table: 'totals', column })).toMatchObject({ column: expected });
+	test('accepts a column in backticks', async () => {
+		expect(await trace({ table: 'totals', column: '`total`' })).toMatchObject({ column: 'total' });
 	});
 
 	test('traces the whole column for a field of it, and says so', async () => {
@@ -2134,6 +2216,7 @@ describe('get_lineage with a column', () => {
 
 	test.each([
 		['nope', 'not a column of flow.orders'],
+		['PAYLOAD', 'Names are case-sensitive'],
 		['items', 'Use one of: items.sku, items.size'],
 	])('explains why %s cannot be traced', async (column, expected) => {
 		const result = await callTool('get_lineage', { connection: 'flow', table: 'orders', column });
