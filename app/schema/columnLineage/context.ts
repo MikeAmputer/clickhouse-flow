@@ -6,7 +6,8 @@
  *                 the start of the argument. `relations` are found by their start in FROM
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `withAliases` are the aliases that come from WITH,
  *                 and `parent` is the SELECT around it. If this is `isClosed`, ClickHouse lets nobody use its columns
- *                 from here, because the subquery is in FROM, JOIN or IN
+ *                 from here, because the subquery is in FROM, JOIN or IN. `commonTables` keep the `columns` of a name from
+ *                 WITH once it is resolved
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
@@ -65,13 +66,19 @@ export type Resolved = {
 	outerArguments: ReadonlySet<string>;
 };
 
+export type CommonTableEntry = {
+	element: CommonTable;
+	isRecursive: boolean;
+	columns: OutputColumn[] | null;
+};
+
 export type Scope = {
 	parent: Scope | null;
 	relations: JoinedRelation[];
 	aliases: Map<string, Expression>;
 	withAliases: Set<Expression>;
 	arrayJoined: Set<Expression>;
-	commonTables: Map<string, { element: CommonTable; isRecursive: boolean }>;
+	commonTables: Map<string, CommonTableEntry>;
 	recursiveColumns: Map<string, OutputColumn[]>;
 	windows: Map<string, WindowDefinition>;
 	resolved: Map<Expression, Resolved>;
@@ -108,7 +115,6 @@ export type Context = {
 	influences: Map<string, Influence>;
 	gaps: Map<string, LineageGap>;
 	openCommonTables: Set<CommonTable>;
-	commonTableColumns: Map<CommonTable, OutputColumn[]>;
 	setMeanings: Map<number, SetMeaning>;
 	tableMentions: Map<number, TableMention>;
 	relations: Map<number, Relation>;
@@ -133,7 +139,6 @@ export function createContext(
 		influences: new Map(),
 		gaps: new Map(),
 		openCommonTables: new Set(),
-		commonTableColumns: new Map(),
 		setMeanings: new Map(),
 		tableMentions: new Map(),
 		relations: new Map(),
@@ -178,7 +183,7 @@ export function closeAllScopes(scope: Scope): Scope {
 export function addCommonTables(scope: Scope, { with: elements, isRecursive }: Select): void {
 	elements.forEach((element) => {
 		if (element.kind === 'common-table') {
-			scope.commonTables.set(element.name.text, { element, isRecursive });
+			scope.commonTables.set(element.name.text, { element, isRecursive, columns: null });
 		}
 	});
 }

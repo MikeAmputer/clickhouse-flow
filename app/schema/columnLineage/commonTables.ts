@@ -3,11 +3,16 @@
  *
  * Inside its own query, a name from WITH means something else: in WITH orders AS (SELECT * FROM orders) the second
  * `orders` is a table. With RECURSIVE it is the result so far, which starts as the first SELECT of the UNION. So such a
- * query is resolved again until it finds no new sources and expressions.
+ * query is resolved again until nothing changes: in SELECT b, c, c + 1 FROM r the third column reaches the first one only
+ * after two rounds.
+ *
+ * A result is kept in the SELECT that declares the name. A recursive query is a new SELECT in each round, so a name from its
+ * own WITH, as in WITH s AS (SELECT * FROM r), never keeps the result of an earlier round.
  */
 import type { CommonTable, Select, Query } from '@/app/schema/parser';
-import { createScope, listScopes, type Context, type Scope } from './context';
+import { createScope, listScopes, type CommonTableEntry, type Context, type Scope } from './context';
 import { resolveQuery, resolveSelectOrQuery } from './queries';
+import { strengths } from './sources';
 import type { OutputColumn } from './types';
 
 export function findCommonTable(context: Context, name: string, scope: Scope): OutputColumn[] | null {
@@ -21,7 +26,9 @@ export function findCommonTable(context: Context, name: string, scope: Scope): O
 		const found = owner.commonTables.get(name);
 
 		if (found && !context.openCommonTables.has(found.element)) {
-			return resolveCommonTable(context, found.element, found.isRecursive, owner);
+			found.columns ??= resolveCommonTable(context, found, owner);
+
+			return found.columns;
 		}
 	}
 
@@ -30,16 +37,9 @@ export function findCommonTable(context: Context, name: string, scope: Scope): O
 
 function resolveCommonTable(
 	context: Context,
-	element: CommonTable,
-	isRecursive: boolean,
+	{ element, isRecursive }: CommonTableEntry,
 	owner: Scope,
 ): OutputColumn[] {
-	const known: OutputColumn[] | undefined = context.commonTableColumns.get(element);
-
-	if (known) {
-		return known;
-	}
-
 	context.openCommonTables.add(element);
 
 	const base: Select | Query | undefined = element.query.selects[0];
@@ -49,7 +49,6 @@ function resolveCommonTable(
 		: renameColumns(resolveQuery(context, element.query, owner), element);
 
 	context.openCommonTables.delete(element);
-	context.commonTableColumns.set(element, columns);
 
 	return columns;
 }
@@ -66,13 +65,18 @@ function resolveRecursive(
 
 	const next: OutputColumn[] = renameColumns(resolveQuery(context, element.query, scope), element);
 
-	return countOrigins(next) > countOrigins(previous) ? resolveRecursive(context, element, next, owner) : next;
+	return countFindings(next) > countFindings(previous) ? resolveRecursive(context, element, next, owner) : next;
 }
 
-function countOrigins(columns: readonly OutputColumn[]): number {
+function countFindings(columns: readonly OutputColumn[]): number {
 	return columns.reduce(
-		(count, { sources, expressions }) =>
-			count + sources.length + sources.filter(({ onlyChooses }) => !onlyChooses).length + expressions.length,
+		(count, { sources, expressions, explanations }) =>
+			count +
+			sources.length +
+			sources.filter(({ onlyChooses }) => !onlyChooses).length +
+			sources.reduce((sum, { transform }) => sum + strengths[transform], 0) +
+			expressions.length +
+			explanations.length,
 		0,
 	);
 }

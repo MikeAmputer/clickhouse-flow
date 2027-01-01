@@ -1,7 +1,7 @@
 import type { FunctionCall } from '@/app/schema/parser';
 import type { ColumnSource, OutsideRead, ReadColumn, Transform } from './types';
 
-const strengths: Record<Transform, number> = { copy: 0, derive: 1, aggregate: 2 };
+export const strengths: Record<Transform, number> = { copy: 0, derive: 1, aggregate: 2 };
 
 export function keyOfSource({ table, column, call }: ReadColumn): string {
 	return JSON.stringify([table, column, call?.start]);

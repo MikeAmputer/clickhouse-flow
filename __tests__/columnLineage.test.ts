@@ -1125,6 +1125,44 @@ describe('explanations of the names in an expression', () => {
 	});
 });
 
+describe('recursive WITH', () => {
+	const start = 'WITH RECURSIVE r AS (SELECT id AS a, amount AS b, status AS c FROM orders UNION ALL ';
+	const expected: string[] = [
+		'a: copy orders.amount copy orders.id copy orders.status',
+		'b: copy orders.amount copy orders.status',
+		'c: copy orders.status',
+	];
+
+	it.each([
+		'SELECT b, c, c FROM r',
+		'(WITH s AS (SELECT * FROM r) SELECT b, c, c FROM s)',
+		'WITH s AS (SELECT * FROM r) SELECT b, c, c FROM s',
+		'SELECT b, c, c FROM (WITH s AS (SELECT * FROM r) SELECT * FROM s)',
+		'WITH s AS (SELECT * FROM r), t AS (SELECT * FROM s) SELECT b, c, c FROM t',
+	])('a value moves through all columns: %s', (recursive) => {
+		expect(describeColumns(`${start}${recursive}) SELECT * FROM r`)).toEqual(expected);
+	});
+
+	it('an inner WITH filters by everything that reaches the column', () => {
+		const recursive = "WITH s AS (SELECT * FROM r) SELECT b, c, c FROM s WHERE a != ''";
+
+		expect(describeInfluences(`${start}${recursive}) SELECT * FROM r`)).toEqual([
+			'filter orders.amount',
+			'filter orders.id',
+			'filter orders.status',
+		]);
+	});
+
+	it('a value that is computed in one column is computed in the columns that it moves to', () => {
+		const sql =
+			'WITH RECURSIVE r AS (SELECT id AS a, id AS b, id AS c FROM orders UNION ALL SELECT b, c, c + 1 FROM r) SELECT a FROM r';
+		const [{ explanations }] = resolve(sql).columns;
+
+		expect(describeColumns(sql)).toEqual(['a: derive orders.id']);
+		expect(explanations.map(({ range }) => textOf(sql, range))).toContain('c + 1');
+	});
+});
+
 describe('aliases and lambdas', () => {
 	it.each<[string, string, string]>([
 		[
