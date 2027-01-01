@@ -54,8 +54,6 @@ import { addRelations, expandAsterisk } from './relations';
 import { mergeSources, strengthen } from './sources';
 import type { ColumnExpression, ColumnSource, InfluenceClause, InfluenceKind, OutputColumn } from './types';
 
-type Aliases = ReadonlyMap<string, Expression>;
-
 type ClauseInfluence = {
 	kind: InfluenceKind;
 	clause: InfluenceClause;
@@ -81,7 +79,7 @@ export function resolveQuery(
 	context: Context,
 	query: Query,
 	parent: Scope | null,
-	copiedAliases: Aliases = new Map(),
+	copied: readonly Select[] = [],
 ): OutputColumn[] {
 	const [first, ...others] = query.selects;
 
@@ -93,19 +91,12 @@ export function resolveQuery(
 		return [];
 	}
 
-	const shared: Scope = createScope(parent);
-	const sharedSelect: Select | null = findSharedSelect(query);
-
-	if (sharedSelect) {
-		addCommonTables(shared, sharedSelect);
-		addWithAliases(shared, sharedSelect);
-	}
-
-	const sharedAliases: Aliases = new Map([...copiedAliases, ...shared.aliases]);
+	const shared: Select | null = findSharedSelect(query);
+	const copiedToOthers: readonly Select[] = shared ? [...copied, shared] : copied;
 
 	return others.reduce(
 		(columns, select, index) => {
-			const right: OutputColumn[] = resolveSelectOrQuery(context, select, shared, sharedAliases);
+			const right: OutputColumn[] = resolveSelectOrQuery(context, select, parent, copiedToOthers);
 			const operator: SetOperator = query.operators[index];
 
 			if (operator === 'UNION') {
@@ -124,7 +115,7 @@ export function resolveQuery(
 
 			return columns;
 		},
-		resolveSelectOrQuery(context, first, parent, copiedAliases),
+		resolveSelectOrQuery(context, first, parent, copied),
 	);
 }
 
@@ -141,26 +132,31 @@ export function resolveSelectOrQuery(
 	context: Context,
 	select: Select | Query,
 	parent: Scope | null,
-	copiedAliases: Aliases = new Map(),
+	copied: readonly Select[] = [],
 ): OutputColumn[] {
 	return select.kind === 'query'
-		? resolveQuery(context, select, parent, copiedAliases)
-		: resolveSelect(context, select, parent, copiedAliases);
+		? resolveQuery(context, select, parent, copied)
+		: resolveSelect(context, select, parent, copied);
 }
 
-function resolveSelect(context: Context, select: Select, parent: Scope | null, copiedAliases: Aliases): OutputColumn[] {
+function resolveSelect(
+	context: Context,
+	select: Select,
+	parent: Scope | null,
+	copied: readonly Select[],
+): OutputColumn[] {
 	const scope: Scope = createScope(parent);
 	const environment: Environment = createEnvironment(scope);
 	const items: Expression[] = select.clauses
 		.filter(({ keyword }) => keyword === 'SELECT')
 		.flatMap(({ expressions }) => expressions);
 
-	addCommonTables(scope, select);
+	[...copied, select].forEach((declaring) => addCommonTables(scope, declaring));
 	addWithAliases(scope, select);
 	[...select.clauses.flatMap(({ expressions }) => expressions), ...listTableExpressions(select.tables)].forEach(
 		(expression) => collectAliases(expression, scope.aliases),
 	);
-	copiedAliases.forEach((expression, name) => {
+	listWithAliases(copied).forEach((expression, name) => {
 		if (!scope.aliases.has(name)) {
 			scope.aliases.set(name, expression);
 			scope.withAliases.add(expression);
@@ -229,6 +225,16 @@ function addInterpolated(
 function addWithAliases(scope: Scope, select: Select): void {
 	listWithExpressions(select).forEach((expression) => collectAliases(expression, scope.aliases));
 	scope.aliases.forEach((expression) => scope.withAliases.add(expression));
+}
+
+function listWithAliases(selects: readonly Select[]): Map<string, Expression> {
+	const aliases: Map<string, Expression> = new Map();
+
+	selects
+		.toReversed()
+		.forEach((select) => listWithExpressions(select).forEach((expression) => collectAliases(expression, aliases)));
+
+	return aliases;
 }
 
 function addClause(

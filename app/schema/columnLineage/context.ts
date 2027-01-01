@@ -7,7 +7,8 @@
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `withAliases` are the aliases that come from WITH,
  *                 and `parent` is the SELECT around it. If this is `isClosed`, ClickHouse lets nobody use its columns
  *                 from here, because the subquery is in FROM, JOIN or IN, without LATERAL. `commonTables` keep
- *                 the `columns` of a name from WITH once it is resolved, see commonTables.ts
+ *                 the `columns` of a name from WITH once it is resolved, see commonTables.ts. `usage` says if a name was looked
+ *                 for here, and all copies of a Scope share it
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
@@ -83,6 +84,7 @@ export type Scope = {
 	windows: Map<string, WindowDefinition>;
 	resolved: Map<Expression, Resolved>;
 	resolving: ReadonlySet<Expression>;
+	usage: { isUsed: boolean };
 	isClosed?: boolean;
 };
 
@@ -115,6 +117,7 @@ export type Context = {
 	influences: Map<string, Influence>;
 	gaps: Map<string, LineageGap>;
 	openCommonTables: Set<CommonTable>;
+	commonTableColumns: Map<CommonTable, OutputColumn[]>;
 	setMeanings: Map<number, SetMeaning>;
 	tableMentions: Map<number, TableMention>;
 	relations: Map<number, Relation>;
@@ -139,6 +142,7 @@ export function createContext(
 		influences: new Map(),
 		gaps: new Map(),
 		openCommonTables: new Set(),
+		commonTableColumns: new Map(),
 		setMeanings: new Map(),
 		tableMentions: new Map(),
 		relations: new Map(),
@@ -161,6 +165,7 @@ export function createScope(parent: Scope | null): Scope {
 		windows: new Map(),
 		resolved: new Map(),
 		resolving: parent?.resolving ?? new Set(),
+		usage: { isUsed: false },
 	};
 }
 

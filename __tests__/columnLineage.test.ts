@@ -194,6 +194,11 @@ describe('sources of an expression', () => {
 			'copy cities.id',
 		],
 		[
+			'and uses its own table in a subquery from WITH',
+			'WITH q AS (SELECT max(concat(city, n)) AS m FROM cities) SELECT (SELECT m FROM q) AS x FROM (SELECT status AS n FROM orders) UNION ALL SELECT (SELECT m FROM q) FROM (SELECT name AS n FROM customers)',
+			'aggregate cities.city aggregate customers.name aggregate orders.status',
+		],
+		[
 			'and the name of a dictionary',
 			"WITH 'countries' AS d SELECT dictGet(d, 'title', id) AS x FROM orders UNION ALL SELECT dictGet(d, 'region', id) FROM customers",
 			'derive countries.region derive countries.title derive customers.id derive orders.id',
@@ -1263,6 +1268,23 @@ describe('aliases that are used twice at every level', () => {
 				.sources.map(({ column }) => column)
 				.sort(),
 		).toEqual(['id', 'prices']);
+	});
+
+	it.each<[string, (name: string) => string]>([
+		['every SELECT of a UNION', (name) => `SELECT id FROM ${name} UNION ALL SELECT id FROM ${name}`],
+		[
+			'FROM and a subquery that returns a value',
+			(name) => `SELECT id + (SELECT max(id) FROM ${name}) AS id FROM ${name}`,
+		],
+	])('a WITH in a WITH is resolved once, also if it is used in %s', (_, use) => {
+		const sql: string = Array.from({ length: levels }).reduce<string>(
+			(query, _level, index) => `WITH c${index} AS (${query}) ${use(`c${index}`)}`,
+			'SELECT id FROM events',
+		);
+		const { columns, gaps }: QueryLineage = resolveUpTo(1000, sql);
+
+		expect(gaps).toEqual([]);
+		expect(columns[0].sources.map(({ column }) => column)).toEqual(['id']);
 	});
 
 	it.each<[string, string]>([

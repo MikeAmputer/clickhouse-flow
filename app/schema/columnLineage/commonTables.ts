@@ -9,9 +9,10 @@
  * The place where the name is used decides which columns from outside its query may use. After FROM orders JOIN q there are
  * none, but in SELECT (SELECT m FROM q) FROM orders it may use the columns of orders.
  *
- * Results are kept in the SELECT that declares the name, one for each combination of open and closed SELECTs around it. A
- * recursive query is a new SELECT in each round, so a name from its own WITH, as in WITH s AS (SELECT * FROM r), never keeps
- * the result of an earlier round.
+ * A query that used no name from outside means the same everywhere, so it is resolved only once. `usage` of the SELECTs
+ * around it tells this. Any other result is kept in the SELECT that declares the name, one for each combination of open and
+ * closed SELECTs around it. A recursive query is a new SELECT in each round, so a name from its own WITH, as in
+ * WITH s AS (SELECT * FROM r), never keeps the result of an earlier round.
  */
 import type { CommonTable, Select, Query } from '@/app/schema/parser';
 import { createScope, listScopes, type CommonTableEntry, type Context, type Scope } from './context';
@@ -20,28 +21,59 @@ import { strengths } from './sources';
 import type { OutputColumn } from './types';
 
 export function findCommonTable(context: Context, name: string, scope: Scope): OutputColumn[] | null {
-	for (const owner of listScopes(scope)) {
+	const scopes: Scope[] = listScopes(scope);
+
+	for (const [index, owner] of scopes.entries()) {
 		const recursive: OutputColumn[] | undefined = owner.recursiveColumns.get(name);
 
 		if (recursive) {
+			markUsed(scopes.slice(0, index + 1));
+
 			return recursive;
 		}
 
 		const found = owner.commonTables.get(name);
 
 		if (found && !context.openCommonTables.has(found.element)) {
-			const visible: string = listScopes(owner)
-				.map(({ isClosed }) => (isClosed ? 'closed' : 'open'))
-				.join();
-			const columns: OutputColumn[] = found.columns.get(visible) ?? resolveCommonTable(context, found, owner);
-
-			found.columns.set(visible, columns);
-
-			return columns;
+			return context.commonTableColumns.get(found.element) ?? findColumns(context, found, scopes.slice(index));
 		}
 	}
 
 	return null;
+}
+
+function findColumns(context: Context, entry: CommonTableEntry, scopes: readonly Scope[]): OutputColumn[] {
+	const [owner]: readonly Scope[] = scopes;
+	const visible: string = scopes.map(({ isClosed }) => (isClosed ? 'closed' : 'open')).join();
+	const known: OutputColumn[] | undefined = entry.columns.get(visible);
+
+	if (known) {
+		markUsed(scopes);
+
+		return known;
+	}
+
+	const { isUsed }: Scope['usage'] = owner.usage;
+
+	owner.usage.isUsed = false;
+
+	const columns: OutputColumn[] = resolveCommonTable(context, entry, owner);
+
+	if (owner.usage.isUsed) {
+		entry.columns.set(visible, columns);
+	} else {
+		context.commonTableColumns.set(entry.element, columns);
+	}
+
+	owner.usage.isUsed ||= isUsed;
+
+	return columns;
+}
+
+function markUsed(scopes: readonly Scope[]): void {
+	scopes.forEach(({ usage }) => {
+		usage.isUsed = true;
+	});
 }
 
 function resolveCommonTable(

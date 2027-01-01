@@ -186,6 +186,8 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 	let unknown: Scope | null = null;
 
 	for (const scope of listScopes(environment.scope)) {
+		scope.usage.isUsed = true;
+
 		const alias: FoundAlias | null = findAlias(identifier, parts, scope.aliases, scope, outsideLambdas);
 
 		if (alias) {
