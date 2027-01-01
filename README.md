@@ -5,9 +5,9 @@
 [![GHCR](https://img.shields.io/badge/ghcr.io-ch--flow-blue?logo=github)](https://github.com/MikeAmputer/clickhouse-flow/pkgs/container/ch-flow)
 [![Wiki](https://img.shields.io/badge/wiki-docs-lightgrey?logo=github)](https://github.com/MikeAmputer/clickhouse-flow/wiki)
 
-Web service for visualizing ClickHouse data flows. It helps developers understand how data moves through their tables, views and materialized views, and how one database differs from another.
+See how data moves through your ClickHouse database: which tables feed which views, what each column is made from, and what a change would affect.
 
-It is especially useful in local and dev environments, where the schema changes often and you want to see what a new materialized view or migration did. With secure connections and database comparison, it works for staging and production too.
+ch-flow reads your schema and draws it as a graph. Run one Docker container and point it at your server: [Quick Setup](#quick-setup), or [try the demo](#demo) in your browser.
 
 > [!NOTE]
 > This is an unofficial tool and is not affiliated with or endorsed by ClickHouse Inc.
@@ -18,17 +18,20 @@ It is especially useful in local and dev environments, where the schema changes 
   <img src="docs/screenshots/data-flow.png" alt="Data flow graph of a demo shop database" width="75%"/>
 </p>
 
-- **Data flow graph.** Trace where the data of a table comes from and what depends on it as a directed acyclic graph (DAG), including joins, dictionaries and `Distributed` tables.
-- **Column lineage.** Pick a column to see what it is made from and where it is used, across all tables and views, with the expression of each step and the columns that filter, join, group or sort its rows. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#column-lineage)
-- **Database comparison.** See added, removed and changed tables, columns and dependencies between two databases, such as dev and prod, with a side-by-side diff of each definition. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison)
-- **Sandbox.** Run test data through an empty copy of a data flow and see what every view does to it. Type, paste, generate or copy rows. Off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Sandbox)
-- **MCP server for AI agents.** Let an agent explore your schema, the lineage of tables and columns, table stats and differences between two databases. Read-only, and off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/MCP-Server)
-- **Search.** Find tables and columns, fields of `Nested` columns and values of `Enum` columns with `Ctrl+F`.
-- **Nested, Tuple and Enum columns.** Expand them into a row per field or value, at any depth. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-tuple-and-enum-columns)
-- **Live table stats.** Check size, rows, parts and last modified on demand, or the refresh state of refreshable materialized views.
-- **Multiple environments.** Switch between several databases, on the same or different servers.
-- **Secure connections.** Connect over TLS with a public or private certificate authority, with mutual TLS, or with a client certificate login. Optional. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections)
-- **Export.** Save the whole graph, the selected tables or the lineage of a column as `PDF` or `SVG`.
+- **Data flow graph.** See where the data of a table comes from and what depends on it, through materialized views, joins, dictionaries and `Distributed` tables. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#reading-the-graph)
+- **Column lineage.** Before you change a column, see what it is made from and where it is used, with the expression of each step and the columns that filter, join, group or sort its rows. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#column-lineage)
+- **Sandbox.** Try your materialized views on test rows before production does. ch-flow makes an empty copy of a data flow, you type, paste, generate or copy rows, and see the result of every step. Off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Sandbox)
+- **Database comparison.** See on the graph what differs between two databases, such as dev and prod, with a side-by-side diff of each definition. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Database-Comparison)
+- **MCP server for AI agents.** Let an agent check the lineage of a column before it changes your schema. It can also read table stats and compare databases. Read-only, and off by default. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/MCP-Server)
+
+There is also:
+
+- [Search](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#search) for tables, columns, fields of `Nested` columns and values of `Enum` columns
+- [Table stats](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#table-stats) on demand: size, rows, parts, last modified, and the state of refreshable materialized views
+- [`Nested`, `Tuple` and `Enum` columns](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#nested-tuple-and-enum-columns) as a row per field or value, at any depth
+- [Several databases](https://github.com/MikeAmputer/clickhouse-flow/wiki/Config-File#databaseconfigs) to switch between, on the same or different servers
+- [Secure connections](https://github.com/MikeAmputer/clickhouse-flow/wiki/Secure-Connections) over TLS, with mutual TLS or a client certificate login
+- [Export](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#export) of the graph, the selected tables or the lineage of a column as `PDF` or `SVG`
 
 **Follow a column from its sources to its uses**
 
@@ -36,16 +39,16 @@ It is especially useful in local and dev environments, where the schema changes 
   <img src="docs/screenshots/column-lineage.png" alt="Path of the total column of the orders table through the data flow, with a panel that lists its sources and uses" width="75%"/>
 </p>
 
-**Compare two databases**
-
-<p align="center">
-  <img src="docs/screenshots/comparison.png" alt="Two databases compared in one graph, with added, removed and changed tables marked" width="75%"/>
-</p>
-
 **Try test data in the sandbox**
 
 <p align="center">
   <img src="docs/screenshots/sandbox.png" alt="Sandbox with test rows in the orders table below its data flow" width="75%"/>
+</p>
+
+**Compare two databases**
+
+<p align="center">
+  <img src="docs/screenshots/comparison.png" alt="Two databases compared in one graph, with added, removed and changed tables marked" width="75%"/>
 </p>
 
 <details>
@@ -77,31 +80,18 @@ It is especially useful in local and dev environments, where the schema changes 
 
 </details>
 
-## Built for real schemas
+## Why trust it
 
-A real database is more than tables and simple views. This is what ch-flow takes care of:
-
-- **Tested on ClickHouse's own tests.** ch-flow has its own SQL parser, which is compared with the parser of a real server. Of 215k+ statements from the test suite of ClickHouse, in the form in which the server stores them, it reads all but 9 the same way. [Results](dev/tests/parser/README.md#results)
-- **Column lineage checked by a real server.** For 185k+ queries from the same tests, the sources of each column are compared with what ClickHouse says. 98.8% are the same, and the known differences are listed. [Results](dev/tests/columnLineage/README.md#results)
-- **Open about gaps.** Column lineage lists what it could not follow under `Uncertain`, an MCP agent gets the same notes, and the sandbox says why it left something out or replaced it.
-- **More than `MergeTree` and views.** Views with parameters, refreshable materialized views, dictionaries, `Join` and `Set` tables, `Buffer`, `Distributed` and `TimeSeries` tables, and the inner tables that ClickHouse creates itself. A page of the wiki says how each [table engine](https://github.com/MikeAmputer/clickhouse-flow/wiki/Table-Engines) is handled and how far it was tested.
-- **Links that are easy to miss.** A view or a column default can also read a table through `dictGet`, `joinGet` or `IN`. These are links on the graph too.
-- **Every column type.** 256-bit integers and long decimals keep all their digits, and arrays, maps and tuples can be edited item by item in the sandbox, at any depth.
-- **Few rights on your server.** The graph, column lineage, comparisons, table stats and MCP never read rows of your tables, and never write anything. Every query and the rights it needs are [listed](https://github.com/MikeAmputer/clickhouse-flow/wiki/Queries-and-Permissions).
-- **An isolated sandbox.** Views and dictionaries run on copies and never write into your tables. Functions that could reach real data, files or outside services are refused unless you allow them. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Sandbox#functions-that-reach-outside)
-
-## Actions
-
-- Most actions live in the right-click context menu. Its entries differ depending on what you click (the background, a table or a stats node) and on what is selected. Among them are `Show stats`, which opens a temporary stats node next to a table (times are in UTC, hover one to see it in your browser time zone), `Export as` / `Export selected as` (PDF or SVG), `Fit view` and `Lock`, which protects edges or the whole layout from accidental changes. See the [wiki](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#context-menu) for the full list.
-- `Ctrl+F` (`Cmd+F` on macOS) searches table and column names, fields of `Nested` columns and values of `Enum` columns. Matches are highlighted and other tables are faded.
-- `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
-- To follow a column, right-click its row and choose `Show column lineage`. Click another column to follow that one instead, and press `Esc` to leave.
-- To compare two databases, open one, click `Add to comparison` next to the dropdown and pick the second. Click a count such as `12 changed` to step through those tables, and `view diff` on a table to compare its definitions.
-- Hold `Shift` and click tables to select several of them, or hold `Shift` and drag over the canvas to select an area. Selected tables can be dragged together.
-- `Ctrl+A` (`Cmd+A` on macOS) selects every node on the canvas.
-- `Esc` clears the table selection. With nothing selected, it closes the search.
+- **Safe to point at production.** The graph, column lineage and comparisons need only the right `SHOW COLUMNS`, which gives no access to rows. Table stats and MCP never read your rows either, and none of them writes anything. Every query and the rights it needs are listed. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Queries-and-Permissions)
+- **Checked against a real server.** ch-flow is tested on the SQL tests of ClickHouse itself, and the results are compared with what ClickHouse 26.12 says. Its parser reads all but 9 of 215k+ statements the same way ([results](dev/tests/parser/README.md#results)), and column lineage finds the same sources for 99.5% of the views ([results](dev/tests/columnLineage/README.md#results)).
+- **Says what it does not know.** What column lineage could not follow is listed under `Uncertain`, an MCP agent gets the same notes, and the sandbox says what it replaced or left out, and why.
+- **Finds links that are easy to miss.** A view or a column default can also read a table through `dictGet`, `joinGet` or `IN`, and ClickHouse creates inner tables itself. All of these are on the graph.
+- **Knows more than `MergeTree`.** Refreshable materialized views, views with parameters, dictionaries, `Buffer`, `Join`, `Set`, `TimeSeries` and more. See how each [table engine](https://github.com/MikeAmputer/clickhouse-flow/wiki/Table-Engines) is handled and how far it was tested.
+- **Keeps the sandbox isolated.** Views and dictionaries run on copies and never write into your tables. Functions that could reach real data, files or outside services are refused unless you allow them. [Learn more](https://github.com/MikeAmputer/clickhouse-flow/wiki/Sandbox#functions-that-reach-outside)
 
 ## Quick Setup
+
+Replace the address, the user, the password and the database with yours, then open http://localhost:3000.
 
 bash:
 ```bash
@@ -111,7 +101,7 @@ docker run -d -p 3000:3000 \
   -e CHF_DB_PASSWORD="developer" \
   -e CHF_DB_NAME="my_db" \
   mikeamputer/ch-flow:latest
-``` 
+```
 
 PowerShell:
 ```powershell
@@ -136,6 +126,14 @@ services:
     ports:
       - "3000:3000"
 ```
+
+What to put in `CHF_DB_URL` depends on where ClickHouse runs. `localhost` does not work, because inside a container it is the container itself.
+
+| ClickHouse runs | `CHF_DB_URL` |
+| --- | --- |
+| On another server | Its address, such as `https://clickhouse.example.com:8443` |
+| In another container, on the same Docker network | The name of the container or the Compose service, such as `http://clickhouse:8123`. With `docker run`, add `--network <name>` to join its network |
+| On the same machine, or in a container with a published port | `http://host.docker.internal:8123`, with the published port. On Linux, add `--add-host=host.docker.internal:host-gateway` |
 
 You can customize behavior using [environment variables](https://github.com/MikeAmputer/clickhouse-flow/wiki/Environment-Variables) or mounting a custom [config file](https://github.com/MikeAmputer/clickhouse-flow/wiki/Config-File).
 
@@ -166,6 +164,17 @@ The demo is a small music streaming service with some test data, in two versions
 - **Compare prod with dev.** Click `Add to comparison` and pick `music_dev` to see what the next release would change.
 - **Run test data.** Right-click `plays_queue` and choose `Open in sandbox`. Import the real `songs`, generate rows in `plays_queue`, save them and look at `top_songs`.
 
+## Actions
+
+- Most actions live in the right-click context menu. Its entries differ depending on what you click (the background, a table or a stats node) and on what is selected. Among them are `Show stats`, which opens a temporary stats node next to a table (times are in UTC, hover one to see it in your browser time zone), `Export as` / `Export selected as` (PDF or SVG), `Fit view` and `Lock`, which protects edges or the whole layout from accidental changes. See the [wiki](https://github.com/MikeAmputer/clickhouse-flow/wiki/Usage#context-menu) for the full list.
+- `Ctrl+F` (`Cmd+F` on macOS) searches table and column names, fields of `Nested` columns and values of `Enum` columns. Matches are highlighted and other tables are faded.
+- `Enter` / `Shift+Enter` steps to the next or previous match, lineage by lineage.
+- To follow a column, right-click its row and choose `Show column lineage`. Click another column to follow that one instead, and press `Esc` to leave.
+- To compare two databases, open one, click `Add to comparison` next to the dropdown and pick the second. Click a count such as `12 changed` to step through those tables, and `view diff` on a table to compare its definitions.
+- Hold `Shift` and click tables to select several of them, or hold `Shift` and drag over the canvas to select an area. Selected tables can be dragged together.
+- `Ctrl+A` (`Cmd+A` on macOS) selects every node on the canvas.
+- `Esc` clears the table selection. With nothing selected, it closes the search.
+
 ## Development
 
 ```bash
@@ -183,3 +192,7 @@ To test a specific published version, set `CH_FLOW_VERSION` first, e.g. `CH_FLOW
 To find your way around the code, start with [One schema model, built by own ClickHouse parser](docs/adr/0001-schema-model.md): it explains how ch-flow reads a schema and where to look for what. The tests against a real ClickHouse server are in [dev/tests](dev/tests), each with a README of its own.
 
 Before opening a PR run `npm test`, `npm run lint` and `npm run typecheck`.
+
+## License
+
+[MIT](LICENSE)
