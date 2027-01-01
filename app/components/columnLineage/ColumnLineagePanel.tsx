@@ -4,10 +4,11 @@ import CloseIcon from '@mui/icons-material/Close';
 import type { ColumnRef } from '@/app/schema/columnLineage';
 import {
 	listExplanations,
-	summarizeGaps,
+	summarizeUncertain,
 	type ExplainedTable,
 	type GapSummary,
 	type InfluenceSummary,
+	type UncertainSummary,
 } from '@/app/schema/columnSummary';
 import { keyOfColumn, type ColumnPath, type ColumnTrace, type TraceDirection } from '@/app/schema/columnTrace';
 import { menuHighlightColor, menuSelectedColor } from '@/app/ui/menuColors';
@@ -40,7 +41,17 @@ export type ColumnLineagePanelProps = {
 	onClose: () => void;
 };
 
-type ColumnButtonProps = Pick<ColumnLineagePanelProps, 'nameOf' | 'isOnCanvas' | 'onShow'> & {
+type TableProps = Pick<ColumnLineagePanelProps, 'nameOf' | 'isOnCanvas' | 'onShow'>;
+
+type RowButtonProps = Pick<TableProps, 'isOnCanvas' | 'onShow'> & {
+	target: LineEnd;
+	paddingLeft?: number;
+	isHighlighted?: boolean;
+	onHover?: (isHovered: boolean) => void;
+	children: React.ReactNode;
+};
+
+type ColumnButtonProps = TableProps & {
 	column: ColumnRef;
 	target?: LineEnd;
 	depth?: number;
@@ -54,15 +65,16 @@ type ExpressionProps = {
 	hasNext?: boolean;
 };
 
-type PathSectionProps = Omit<
-	ColumnButtonProps,
-	'column' | 'target' | 'depth' | 'openLevels' | 'isStep' | 'children'
-> & {
+type PathSectionProps = TableProps & {
 	trace: ColumnTrace;
 	direction: TraceDirection;
 };
 
 type ExplanationSectionProps = Pick<ColumnLineagePanelProps, 'nameOf'> & {
+	trace: ColumnTrace;
+};
+
+type UncertainSectionProps = TableProps & {
 	trace: ColumnTrace;
 };
 
@@ -104,11 +116,17 @@ const influenceTexts: Record<TraceDirection, SectionText> = {
 };
 
 const emptyTexts: Record<TraceDirection, string> = {
-	upstream: 'No sources in the loaded definitions',
-	downstream: 'No uses in the loaded definitions',
+	upstream: 'No known sources, but see Uncertain below',
+	downstream: 'No known uses, but see Uncertain below',
 };
 
 const plainRowStyle: React.CSSProperties = { padding: `2px 12px 2px ${stepPadding}px`, overflowWrap: 'anywhere' };
+
+const groupTitleStyle: React.CSSProperties = {
+	padding: `2px 12px 0 ${stepPadding}px`,
+	color: 'rgba(0, 0, 0, 0.6)',
+	fontSize: 12,
+};
 
 const codeStyle: React.CSSProperties = {
 	marginTop: 2,
@@ -145,6 +163,38 @@ const Expression: React.FC<ExpressionProps> = ({ origin, hasNext = false }) =>
 		</div>
 	);
 
+const RowButton: React.FC<RowButtonProps> = ({
+	target,
+	paddingLeft = stepPadding,
+	isHighlighted = false,
+	onHover,
+	isOnCanvas,
+	onShow,
+	children,
+}) => (
+	<ButtonBase
+		disabled={!isOnCanvas(target.table)}
+		onClick={() => onShow(target)}
+		onMouseEnter={() => onHover?.(true)}
+		onMouseLeave={() => onHover?.(false)}
+		onFocus={() => onHover?.(true)}
+		onBlur={() => onHover?.(false)}
+		sx={{
+			backgroundColor: isHighlighted ? menuSelectedColor : undefined,
+			display: 'block',
+			width: '100%',
+			padding: '3px 12px',
+			paddingLeft: `${paddingLeft}px`,
+			textAlign: 'left',
+			fontSize: 13,
+			overflowWrap: 'anywhere',
+			'&:hover, &.Mui-focusVisible': { backgroundColor: menuHighlightColor },
+		}}
+	>
+		{children}
+	</ButtonBase>
+);
+
 const ColumnButton: React.FC<ColumnButtonProps> = ({
 	column,
 	target = column,
@@ -158,28 +208,15 @@ const ColumnButton: React.FC<ColumnButtonProps> = ({
 }) => {
 	const { hovered, setHovered }: HoveredColumnContextValue = useContext(HoveredColumnContext);
 	const key: string | null = isStep ? keyOfColumn(column) : null;
-	const highlight = (): void => setHovered(key);
-	const clear = (): void => setHovered(null);
 
 	return (
-		<ButtonBase
-			disabled={!isOnCanvas(target.table)}
-			onClick={() => onShow(target)}
-			onMouseEnter={highlight}
-			onMouseLeave={clear}
-			onFocus={highlight}
-			onBlur={clear}
-			sx={{
-				backgroundColor: key !== null && hovered === key ? menuSelectedColor : undefined,
-				display: 'block',
-				width: '100%',
-				padding: '3px 12px',
-				paddingLeft: `${stepPadding + depth * stepIndent}px`,
-				textAlign: 'left',
-				fontSize: 13,
-				overflowWrap: 'anywhere',
-				'&:hover, &.Mui-focusVisible': { backgroundColor: menuHighlightColor },
-			}}
+		<RowButton
+			target={target}
+			paddingLeft={stepPadding + depth * stepIndent}
+			isHighlighted={key !== null && hovered === key}
+			onHover={(isHovered) => setHovered(isHovered ? key : null)}
+			isOnCanvas={isOnCanvas}
+			onShow={onShow}
 		>
 			{openLevels.map((level) => (
 				<span
@@ -205,7 +242,7 @@ const ColumnButton: React.FC<ColumnButtonProps> = ({
 				<span style={{ fontWeight: 600 }}>{column.column}</span>
 			</span>
 			{children}
-		</ButtonBase>
+		</RowButton>
 	);
 };
 
@@ -215,11 +252,10 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 	const steps: TraceStep[] = listSteps(trace, direction);
 	const influences: InfluenceSummary[] = listInfluences(trace, direction);
 	const { nameOf } = table;
-	const gaps: GapSummary[] = summarizeGaps(trace[direction].gaps, direction);
 
 	return (
 		<>
-			{(steps.length > 0 || gaps.length > 0) && (
+			{(steps.length > 0 || trace[direction].gaps.length > 0) && (
 				<PanelSection kind={direction} {...pathTexts[direction]} count={countColumns(steps, trace.start)}>
 					{steps.length === 0 && <div style={{ ...plainRowStyle, color: '#777' }}>{emptyTexts[direction]}</div>}
 					{steps.map((step, index) => {
@@ -276,22 +312,6 @@ const PathSections: React.FC<PathSectionProps> = ({ trace, direction, ...table }
 					))}
 				</PanelSection>
 			)}
-
-			{gaps.length > 0 && (
-				<PanelSection
-					kind="gap"
-					title="May be incomplete"
-					hint="What could not be followed: columns may be missing from the list above"
-					count={gaps.length}
-				>
-					{gaps.map(({ table: name, reason }) => (
-						<div key={`${name} ${reason}`} style={plainRowStyle}>
-							<span data-searchable>{nameOf(name)}</span>
-							{` ${reason}`}
-						</div>
-					))}
-				</PanelSection>
-			)}
 		</>
 	);
 };
@@ -327,6 +347,41 @@ const ExplanationSection: React.FC<ExplanationSectionProps> = ({ trace, nameOf }
 	);
 };
 
+const UncertainSection: React.FC<UncertainSectionProps> = ({ trace, nameOf, ...button }) => {
+	const { possibleUses, notFollowed }: UncertainSummary = summarizeUncertain(trace);
+	const groups: [string, GapSummary[]][] = [
+		['May be used in', possibleUses],
+		['Not followed', notFollowed],
+	];
+
+	return (
+		possibleUses.length + notFollowed.length > 0 && (
+			<PanelSection
+				kind="gap"
+				title="Uncertain"
+				hint="What ch-flow cannot know for sure: sources and uses may be missing from the lists above"
+				count={possibleUses.length + notFollowed.length}
+			>
+				{groups
+					.filter(([, summaries]) => summaries.length > 0)
+					.map(([title, summaries]) => (
+						<div key={title} role="group" aria-label={title}>
+							<div style={groupTitleStyle}>{title}</div>
+							{summaries.map(({ table, reason }) => (
+								<RowButton key={`${table} ${reason}`} target={{ table, column: null }} {...button}>
+									<span data-searchable style={{ fontWeight: 600 }}>
+										{nameOf(table)}
+									</span>
+									{` ${reason}`}
+								</RowButton>
+							))}
+						</div>
+					))}
+			</PanelSection>
+		)
+	);
+};
+
 const TraceContent: React.FC<TraceContentProps> = ({ trace, onClose, ...table }) => {
 	const listRef = useRef<HTMLDivElement>(null);
 	const search: PanelSearch = usePanelSearch(listRef);
@@ -354,6 +409,7 @@ const TraceContent: React.FC<TraceContentProps> = ({ trace, onClose, ...table })
 					<PathSections key={direction} trace={trace} direction={direction} {...table} />
 				))}
 				<ExplanationSection trace={trace} nameOf={table.nameOf} />
+				<UncertainSection trace={trace} {...table} />
 			</div>
 		</HoveredColumnProvider>
 	);

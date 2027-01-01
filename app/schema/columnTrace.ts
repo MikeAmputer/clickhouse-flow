@@ -17,6 +17,9 @@
  * `mayRead` and `mayWrite` of a gap say if an object may use a column without a link, as in merge('shop', '^orders'). Such a
  * gap counts if a column of the path passes: downstream if it may be read, and upstream if it may be written.
  *
+ * `possibleUses` are the gaps downstream that may hide a use of exactly this column, or of one made from it: those with
+ * `columns` or `mayRead`. The other ones only say that something of the object is not known.
+ *
  * An influence with `repeats` counts only without the one that it repeats.
  *
  * If the picked table is a Distributed table that is written, its local table is upstream too, because a read returns its
@@ -55,6 +58,7 @@ export type ColumnTrace = Record<TraceDirection, ColumnPath> & {
 	start: ColumnRef;
 	returnedTables: string[];
 	keepsRows: boolean;
+	possibleUses: TableGap[];
 };
 
 export type EdgeEnd = 'source' | 'target';
@@ -103,8 +107,12 @@ export function traceColumn(
 		tableEdges.filter(({ source }) => down.tables.has(source)).map(({ target }) => target),
 	);
 
+	const isPossibleUse = ({ table, columns, mayRead }: TableGap): boolean =>
+		(readers.has(table) && columns?.some((column) => down.columns.has(keyOfColumn(column)))) || mayUse(mayRead, down);
+
 	return {
 		start,
+		possibleUses: lineage.gaps.filter(isPossibleUse),
 		returnedTables: listReturnedTables(tableEdges, start.table),
 		keepsRows: !rowlessViews.has(start.table),
 		upstream: {
@@ -130,12 +138,11 @@ export function traceColumn(
 					!(repeats && down.columns.has(keyOfColumn({ table: repeats, column: source.column }))),
 			),
 			gaps: lineage.gaps.filter(
-				({ table, kind, columns, mayRead }) =>
-					(kind === 'missing-target'
-						? down.tables.has(table)
-						: readers.has(table) &&
-							!gapsOfOtherSources.has(kind) &&
-							(columns?.some((column) => down.columns.has(keyOfColumn(column))) ?? true)) || mayUse(mayRead, down),
+				(gap) =>
+					isPossibleUse(gap) ||
+					(gap.kind === 'missing-target'
+						? down.tables.has(gap.table)
+						: readers.has(gap.table) && !gapsOfOtherSources.has(gap.kind) && !gap.columns),
 			),
 			isTruncated: down.isTruncated,
 		},

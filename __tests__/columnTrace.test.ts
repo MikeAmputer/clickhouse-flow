@@ -7,7 +7,7 @@ import type {
 	TableInfluence,
 } from '@/app/schema/columnEdges';
 import type { ColumnRef } from '@/app/schema/columnLineage';
-import { listExplanations, summarizeGaps, summarizeInfluences } from '@/app/schema/columnSummary';
+import { listExplanations, summarizeGaps, summarizeInfluences, summarizeUncertain } from '@/app/schema/columnSummary';
 import { traceColumn, type ColumnFlow, type ColumnTrace } from '@/app/schema/columnTrace';
 import {
 	composeCanvasTrace,
@@ -756,6 +756,51 @@ test('a function that may read a loaded table is not called outside of the schem
 	expect(describe({ kind: 'ambiguous-name', name: 'amount', from: ['merge()'] })[0]).toBe(
 		'may use amount in a subquery, if merge() has no such column',
 	);
+});
+
+test('uses of exactly this column are kept apart from what could not be followed', () => {
+	const flow: ColumnFlow = composeFlow([link('raw.amount', 'orders.amount'), link('orders.amount', 'totals.total')], {
+		tables: [
+			['raw', 'orders'],
+			['orders', 'totals'],
+			['totals', 'report'],
+			['orders', 'pivot'],
+			['orders', 'broken'],
+		],
+		gaps: [
+			{ table: 'every', kind: 'external-source', name: 'merge()', mayRead: ({ column }) => column === 'amount' },
+			{ table: 'other', kind: 'external-source', name: 'merge()', mayRead: () => false },
+			{ table: 'report', kind: 'ambiguous-name', name: 'total', columns: [toRef('totals.total')], from: ['s3()'] },
+			{ table: 'pivot', kind: 'unsupported', name: 'untuple(t)', columns: [toRef('orders.status')] },
+			{ table: 'broken', kind: 'unreadable', name: '???' },
+			{ table: 'orders', kind: 'unresolved-name', name: 'lost' },
+			{ table: 'orders', kind: 'missing-target', name: 'archive' },
+		],
+	});
+
+	expect(summarizeUncertain(traceColumn(flow, toRef('orders.amount')))).toEqual({
+		possibleUses: [
+			{ table: 'every', reason: 'may read it through merge()' },
+			{ table: 'report', reason: 'may use total in a subquery, if s3() has no such column' },
+		],
+		notFollowed: [
+			{ table: 'orders', reason: 'uses lost, which is not a known column' },
+			{ table: 'broken', reason: 'has a part that could not be read: ???' },
+			{ table: 'orders', reason: 'writes to archive, which is not loaded' },
+		],
+	});
+});
+
+test('a gap of both directions is listed once', () => {
+	const flow: ColumnFlow = composeFlow([link('orders.amount', 'orders.total')], {
+		tables: [['orders', 'orders']],
+		gaps: [{ table: 'orders', kind: 'unreadable', name: '???' }],
+	});
+
+	expect(summarizeUncertain(traceColumn(flow, toRef('orders.amount')))).toEqual({
+		possibleUses: [],
+		notFollowed: [{ table: 'orders', reason: 'has a part that could not be read: ???' }],
+	});
 });
 
 test('names in expressions are listed once per view', () => {

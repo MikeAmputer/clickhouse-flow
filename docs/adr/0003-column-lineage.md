@@ -274,6 +274,8 @@ The default is 100,000 steps for one query or one default expression, which take
 | Influences | Of the tables on the path: they choose the rows of the value | Of the columns on the path: they choose rows somewhere else |
 | Gaps | Of the tables on the path, but not their missing targets, and the gaps that may write a column on the path | Of the tables that read from the path, if the gap may hide a use, the missing targets of the tables on the path, and the gaps that may read a column on the path |
 
+The panel shows all gaps in one last list, `Uncertain`, with two groups. `May be used in` has the `possibleUses` of the trace: gaps with `columns` or a passing `mayRead`, so they are about this column. `Not followed` has the others, from both directions. A new kind of gap goes into one of them and never gets a list of its own. MCP does not split them.
+
 ### In MCP
 
 `get_lineage` with a `column` returns the same trace as the panel, with the same names: `rowsAffectedBy`, `affectsRowsOf`, `mayBeIncomplete` and `namesInExpressions`. There is one difference: MCP already has `unresolvedReferences` for tables that are not loaded. A table that is listed there is not repeated in `mayBeIncomplete`. A local table on another cluster is not a broken reference, so it stays in `mayBeIncomplete`.
