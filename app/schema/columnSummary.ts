@@ -131,6 +131,10 @@ function describeGap({ kind, name, from = [], mayRead }: TableGap, direction: Tr
 			return places ? `uses ${name}, which may come from ${places}` : `uses ${name}, which is not a known column`;
 		case 'ambiguous-name':
 			return `may use ${name} in a subquery, if ${places} has no such column`;
+		case 'computed-name':
+			return direction === 'downstream'
+				? `may read it through a computed name: ${name}`
+				: `reads a dictionary or a table through a computed name: ${name}`;
 		case 'unmatched-column':
 			return `has the column ${name}, which was not found in its query`;
 		case 'unsupported':

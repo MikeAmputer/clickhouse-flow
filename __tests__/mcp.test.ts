@@ -1595,6 +1595,77 @@ describe('find_usages with a qualified name', () => {
 		});
 	});
 
+	describe('when the name of a dictionary is computed', () => {
+		const useDictionaries = (): void => {
+			const dictionary = (name: string): ChTable => ({
+				...makeTable(
+					name,
+					'Dictionary',
+					`CREATE DICTIONARY flow.${name} (id UInt64, rate String) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0)`,
+				),
+				engineFull: '',
+			});
+
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					makeTable('orders', 'MergeTree', 'CREATE TABLE flow.orders (id UInt64, rate String) ENGINE = MergeTree'),
+					makeTable('prices', 'MergeTree', 'CREATE TABLE flow.prices (id UInt64, rate String) ENGINE = MergeTree'),
+					dictionary('rates'),
+					makeTable(
+						'v',
+						'View',
+						"CREATE VIEW flow.v AS SELECT dictGet(concat('flow', '.rates'), 'rate', id) AS r FROM flow.orders",
+					),
+				]);
+			jest
+				.mocked(getColumns)
+				.mockResolvedValue([
+					...['orders', 'prices', 'rates'].flatMap((table) => [makeColumn(table, 'id'), makeColumn(table, 'rate')]),
+					makeColumn('v', 'r'),
+				]);
+		};
+
+		test('says that the view may read a column of a dictionary', async () => {
+			useDictionaries();
+
+			expect(await find('rates.rate')).toMatchObject({
+				total: 2,
+				matches: [
+					{ table: 'flow.rates' },
+					{
+						table: 'flow.v',
+						uncertain: true,
+						mayBeIncomplete: ["may read it through a computed name: concat('flow', '.rates')"],
+					},
+				],
+			});
+			expect(await find('rates.id')).toMatchObject({ matches: [{}, { table: 'flow.v', uncertain: true }] });
+		});
+
+		test('leaves out the same word in a table that is not a dictionary', async () => {
+			useDictionaries();
+
+			expect(await find('prices.rate')).toMatchObject({
+				total: 1,
+				matches: [{ table: 'flow.prices' }],
+				otherMentions: { tables: ['flow.orders', 'flow.rates', 'flow.v'] },
+			});
+		});
+
+		test('lists the view as a possible reader of the dictionary', async () => {
+			useDictionaries();
+
+			const readDownstream = (table: string): Promise<unknown> =>
+				callJson('get_lineage', { connection: 'flow', table, direction: 'downstream' });
+
+			expect(await readDownstream('rates')).toMatchObject({
+				downstream: { possibleReaders: [{ table: 'flow.v', through: ['dictGet()'], mayRead: ['flow.rates'] }] },
+			});
+			expect(await readDownstream('prices')).not.toHaveProperty(['downstream', 'possibleReaders']);
+		});
+	});
+
 	describe('when a use may be hidden', () => {
 		const ordersOnly: ChTable = makeTable(
 			'orders',

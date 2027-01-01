@@ -73,6 +73,7 @@ type Walk = {
 const gapsOfOtherSources: ReadonlySet<TableGap['kind']> = new Set([
 	'missing-table',
 	'missing-local-table',
+	'computed-name',
 	'unknown-columns',
 	'external-source',
 	'other-server',

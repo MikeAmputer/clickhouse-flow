@@ -70,7 +70,7 @@ export function findPossibleReaders(
 			const found = listPossibleReads(entry)
 				.map(({ through, isPossible }) => ({
 					through,
-					tables: candidates.filter(({ table }) => isPossible(table.database, table.name)),
+					tables: candidates.filter(isPossible),
 				}))
 				.filter(({ tables }) => tables.length > 0);
 

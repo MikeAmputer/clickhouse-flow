@@ -925,12 +925,9 @@ describe('gaps', () => {
 		["SELECT dictGet('countries', status, id) AS t FROM orders", ["unsupported dictGet('countries', status, id)"]],
 		[
 			"SELECT dictGet(concat('shop', '.countries'), 'title', id) AS t FROM orders",
-			["unsupported dictGet(concat('shop', '.countries'), 'title', id)"],
+			["computed-name concat('shop', '.countries')"],
 		],
-		[
-			"WITH concat('shop', '.countries') AS d SELECT dictGet(d, 'title', id) AS t FROM orders",
-			["unsupported dictGet(d, 'title', id)"],
-		],
+		["WITH concat('shop', '.countries') AS d SELECT dictGet(d, 'title', id) AS t FROM orders", ['computed-name d']],
 	])('%s', (sql, expected) => {
 		expect(describeGaps(sql)).toEqual(expected);
 	});

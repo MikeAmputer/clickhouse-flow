@@ -11,7 +11,7 @@
  *   join-table         joinGet('shop.prices', ...)
  *   other-argument     remote('host', shop.orders), ENGINE = Buffer('shop', 'orders', ...)
  *   computed-name      dictGet(concat('shop', '.countries'), ...), FROM loop(currentDatabase(), 'orders'). It is some
- *                      dictionary or table, we don't know which
+ *                      dictionary or table, we don't know which. An alias in `call` is replaced by what it stands for
  *   column             shop.orders.id, shop.orders.*
  *
  * It only finds names. references.ts decides which tables they are. The files in `rules` know which functions and engines
@@ -84,7 +84,7 @@ export type NameUse =
 	| { kind: 'dictionary'; node: TableArgument }
 	| { kind: 'join-table'; node: TableArgument }
 	| { kind: 'other-argument'; node: TableArgument }
-	| { kind: 'computed-name'; node: Expression }
+	| { kind: 'computed-name'; node: Expression; call: FunctionCall }
 	| { kind: 'column'; node: Identifier };
 
 export type CalledFunction = {
@@ -384,7 +384,16 @@ function findTableArgument(call: FunctionCall, join: JoinKind | null, findAlias:
 		name && value ? readNameArgument(call, rule, name, value) : readTableArgument(call, rule);
 
 	if (!node) {
-		return name && { kind: 'computed-name', node: name };
+		return (
+			name && {
+				kind: 'computed-name',
+				node: name,
+				call: {
+					...call,
+					arguments: call.arguments?.map((argument) => (argument === name && value ? value : argument)) ?? null,
+				},
+			}
+		);
 	}
 
 	switch (rule.kind) {
@@ -409,5 +418,5 @@ function findFunctionTable(call: FunctionCall, rule: TableArgumentRule, join: Jo
 	const parts: Expression[] = readTableFunction(call).returnedCall ? [] : listNameParts(call, rule);
 	const unknown: Expression | undefined = parts.find((part) => readArgumentText(part) === null) ?? parts[0];
 
-	return unknown ? { kind: 'computed-name', node: unknown } : null;
+	return unknown ? { kind: 'computed-name', node: unknown, call } : null;
 }

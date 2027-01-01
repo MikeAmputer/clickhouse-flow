@@ -114,7 +114,7 @@ The parser does not know what a function means: `dictGet(d, 'title', id)` is onl
 | `functionColumns.ts` | The columns that a table function returns: always the same ones, or those written in the call |
 | `expressions.ts` | Lambdas, `AND`, tuples and arguments with names, which the parser also returns as calls. Also positions, as in `ORDER BY 1` |
 | `tableArguments.ts` | All ways to write the name of a table in an argument |
-| `possibleTables.ts` | The tables that `merge()`, `remote()` or `ENGINE = Alias` may read without a link |
+| `possibleTables.ts` | The tables that `merge()`, `remote()`, `ENGINE = Alias` or a `dictGet()` with a computed name may read without a link |
 | `aggregates.ts` | The list of aggregate functions |
 
 To support a new function or engine, add one line to the list in `functions.ts` or `engines.ts`. The lists of those that take a table follow `src/Databases/DDLDependencyVisitor.cpp`, and the tests take their cases from them.

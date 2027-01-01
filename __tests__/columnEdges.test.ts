@@ -744,6 +744,59 @@ describe('gaps', () => {
 		expect(listPassed(lineage.gaps[0].mayRead, objects)).toEqual(['refunds.amount']);
 	});
 
+	describe('a computed name', () => {
+		const objects: TestObject[] = [
+			defineTable('orders', 'id; title; rate'),
+			defineDictionary('countries', 'id; title; region', "TABLE 'orders'"),
+			defineDictionary('cities', 'id; title', "TABLE 'orders'"),
+			defineTable('rates', 'id; rate; title', 'Join(ANY, LEFT, id)'),
+			defineTable('d', 'id; title'),
+		];
+
+		test.each([
+			["SELECT dictGet(concat('shop', '.countries'), 'title', id) AS x", ['countries.title', 'cities.title']],
+			[
+				"SELECT dictGet(concat('shop', '.c'), ('title', 'region'), id) AS x",
+				['countries.title', 'countries.region', 'cities.title'],
+			],
+			["WITH concat('shop', '.c') AS d SELECT dictGet(d, 'region', id) AS x", ['countries.region']],
+			[
+				"SELECT dictGetOrDefault(if(id = '1', 'shop.countries', 'shop.cities'), 'region', id, title) AS x",
+				['countries.region'],
+			],
+			[
+				"SELECT dictGet(concat('shop', '.cities'), lower('REGION'), id) AS x",
+				['countries.id', 'countries.title', 'countries.region', 'cities.id', 'cities.title'],
+			],
+			["SELECT joinGet(concat('shop', '.rates'), 'title', id) AS x", ['rates.title']],
+		])('may read only dictionaries, or only Join tables: %s', (query, expected) => {
+			const lineage: ColumnLineage = resolve(...objects, defineView('v', 'x', `${query} FROM shop.orders`));
+			const gaps: TableGap[] = lineage.gaps.filter(({ table }) => table === 'shop.v');
+
+			expect(gaps.map(({ kind }) => kind)).toEqual(['computed-name']);
+			expect(listPassed(gaps[0].mayRead, objects)).toEqual(expected);
+		});
+
+		test('in FROM dictionary() may be any dictionary', () => {
+			const view: TestObject = defineView('v', 'title', "SELECT title FROM dictionary(concat('shop', '.cities'))");
+			const lineage: ColumnLineage = resolve(...objects, view);
+
+			expect(listPassed(lineage.gaps.find(({ table }) => table === 'shop.v')?.mayRead, objects)).toEqual([
+				'countries.title',
+				'cities.title',
+			]);
+		});
+
+		test('in a default is a gap of its table', () => {
+			const table: TestObject = defineTable('t', "id; x DEFAULT dictGet(concat('shop', '.cities'), 'region', id)");
+			const { gaps }: ColumnLineage = resolve(...objects, table);
+
+			expect(listPassed(gaps.find(({ table: name }) => name === 'shop.t')?.mayRead, objects)).toEqual([
+				'countries.region',
+			]);
+		});
+	});
+
 	describe('a column that a subquery may take from the table around it', () => {
 		const objects: TestObject[] = [
 			defineTable('visits', 'id; paid; status'),

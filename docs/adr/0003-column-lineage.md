@@ -207,7 +207,8 @@ An edge between two tables exists only if the schema model has an edge between t
 | `unresolved-name` | A name that is not a known column, or that may come from several table functions |
 | `ambiguous-name` | A name in a subquery that may be a column of the function there, or of the `SELECT` around it. See [below](#columns-of-the-select-around-a-subquery) |
 | `unmatched-column` | A column of a view that its query does not return |
-| `unsupported` | `untuple(...)`, pipes, `dictGet(concat('shop', '.countries'), ...)`, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries`, `ENGINE = Merge` and `ENGINE = Alias` |
+| `computed-name` | `dictGet(concat('shop', '.countries'), 'title', id)`, `joinGet`. See [below](#columns-that-may-be-read) |
+| `unsupported` | `untuple(...)`, pipes, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries`, `ENGINE = Merge` and `ENGINE = Alias` |
 | `unreadable` | Text that the parser could not read |
 | `too-complex` | A query that needs more steps than `maxSteps` in `columnLineageConfig` |
 
@@ -236,6 +237,8 @@ Some objects read a loaded table without a link: `merge('shop', '^orders')`, `re
 So such a gap has `mayRead`, a test for one column. A column passes if its table is possible and the object reads this name. If a view writes to such a table, the gap has the same test as `mayWrite`. These are not edges, because the table may be another one, or one of many.
 
 It is a test and not a list, because `merge('shop', '')` may read every table. A trace only tests the columns on its path.
+
+`dictGet(concat('shop', '.countries'), 'title', id)` has such a gap too. We do not know the name, but `dictGet` can only read a dictionary, `joinGet` only a `Join` table, and both name the columns. So `title` of every dictionary passes, and nothing else.
 
 The resolver returns `outsideReads`: each table function that the query reads, with the columns that it takes from it. Two calls of the same function are kept apart. In `merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r`, a column of `o` cannot be one of `refunds`.
 
@@ -285,7 +288,7 @@ The panel shows all gaps in one last list, `Uncertain`, with two groups. `May be
 | Object | In the answer |
 |---|---|
 | Uses the column, also with `SELECT *` | A match that says how |
-| Reads from or writes to the table and contains the word, but no use was found | A match with `uncertain` |
+| Reads from or writes to the table, or may read it by a computed name, and contains the word, but no use was found | A match with `uncertain` |
 | Has a gap that may hide a use of the column | A match with `uncertain` |
 | Contains the word and is not linked to the table | Only its name, in `otherMentions` |
 

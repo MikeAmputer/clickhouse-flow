@@ -756,6 +756,10 @@ test('a function that may read a loaded table is not called outside of the schem
 	expect(describe({ kind: 'ambiguous-name', name: 'amount', from: ['merge()'] })[0]).toBe(
 		'may use amount in a subquery, if merge() has no such column',
 	);
+	expect(describe({ kind: 'computed-name', name: 'concat(a, b)', mayRead })).toEqual([
+		'may read it through a computed name: concat(a, b)',
+		'reads a dictionary or a table through a computed name: concat(a, b)',
+	]);
 });
 
 test('uses of exactly this column are kept apart from what could not be followed', () => {
@@ -775,6 +779,7 @@ test('uses of exactly this column are kept apart from what could not be followed
 			{ table: 'broken', kind: 'unreadable', name: '???' },
 			{ table: 'orders', kind: 'unresolved-name', name: 'lost' },
 			{ table: 'orders', kind: 'missing-target', name: 'archive' },
+			{ table: 'totals', kind: 'computed-name', name: 'concat(a, b)', mayRead: () => false },
 		],
 	});
 

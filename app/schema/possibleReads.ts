@@ -1,6 +1,6 @@
 /**
- * Says which loaded columns an object may read without a link: through merge(), remote(), ENGINE = Alias and the like. A
- * gap of column lineage keeps the answer as a test, so that the trace of such a column says who may use it.
+ * Says which loaded columns an object may read without a link: through merge(), remote(), ENGINE = Alias, a dictionary
+ * whose name is computed and the like. A gap of column lineage keeps the answer as a test, so that the trace of such a column says who may use it.
  *
  * A column passes if its table is possible, see rules/possibleTables.ts, and its name is one of `columns`. If they are not
  * known, as in SELECT * FROM merge('shop', '^orders'), every name passes.
@@ -13,25 +13,34 @@ import type { ObjectDefinition } from './definition';
 import type { NameUse } from './names';
 import type { FunctionCall } from './parser';
 import { serverDefaultDatabase } from './references';
-import { readUnlinkedTable } from './rules/engines';
-import { readPossibleTables, type TableTest } from './rules/possibleTables';
+import { isJoinEngine, readUnlinkedTable } from './rules/engines';
+import { isLookup, readPossibleTables, type LookupKind, type TableTest } from './rules/possibleTables';
 import type { TableEntry } from './SchemaModel';
 
 export type ColumnTest = (column: ColumnRef) => boolean;
 
 export type PossibleRead = {
 	through: string;
-	isPossible: TableTest;
+	isPossible: (entry: TableEntry) => boolean;
 };
 
 export function listPossibleReads({ table, definition }: TableEntry): PossibleRead[] {
 	const { statement, names, storage, loading }: ObjectDefinition = definition;
 	const listCalls = (uses: readonly NameUse[]): FunctionCall[] =>
-		uses.flatMap((use) => (use.kind === 'table-function' ? [use.node] : []));
+		uses.flatMap((use) => {
+			switch (use.kind) {
+				case 'table-function':
+					return [use.node];
+				case 'computed-name':
+					return isLookup(use.call) ? [use.call] : [];
+				default:
+					return [];
+			}
+		});
 	const compose = (call: FunctionCall, name: string, database: string): PossibleRead[] => {
 		const isPossible: TableTest | null = readPossibleTables(call, database);
 
-		return isPossible ? [{ through: name, isPossible }] : [];
+		return isPossible ? [{ through: name, isPossible: (entry) => testEntry(isPossible, entry) }] : [];
 	};
 
 	return [
@@ -45,6 +54,18 @@ export function listPossibleReads({ table, definition }: TableEntry): PossibleRe
 	];
 }
 
+export function mayComputeNameOf({ table, definition }: TableEntry, target: TableEntry): boolean {
+	const { names, loading }: ObjectDefinition = definition;
+	const isPossible = (uses: readonly NameUse[], database: string): boolean =>
+		uses.some((use) => {
+			const test: TableTest | null = use.kind === 'computed-name' ? readPossibleTables(use.call, database) : null;
+
+			return use.kind === 'computed-name' && (test === null || testEntry(test, target));
+		});
+
+	return isPossible(names, table.database) || isPossible(loading?.query?.names ?? [], serverDefaultDatabase);
+}
+
 export function createReadTest(
 	call: FunctionCall,
 	columns: ReadonlySet<string> | null,
@@ -56,13 +77,13 @@ export function createReadTest(
 	return (
 		isPossible &&
 		(({ table: fullName, column }) => {
-			const table: TableEntry['table'] | undefined = entries.get(fullName)?.table;
+			const entry: TableEntry | undefined = entries.get(fullName);
 
 			return (
-				table !== undefined &&
+				entry !== undefined &&
 				fullName !== reader &&
 				(columns === null || isRead(column, columns)) &&
-				isPossible(table.database, table.name)
+				testEntry(isPossible, entry)
 			);
 		})
 	);
@@ -72,6 +93,14 @@ export function uniteTests(tests: readonly (ColumnTest | null)[]): ColumnTest | 
 	const known: ColumnTest[] = tests.filter((test) => test !== null);
 
 	return known.length > 0 ? (column) => known.some((test) => test(column)) : null;
+}
+
+function testEntry(isPossible: TableTest, { table, kind, definition }: TableEntry): boolean {
+	const engine: FunctionCall | null = definition.storage?.engine ?? null;
+	const lookup: LookupKind | null =
+		kind === 'dictionary' ? 'dictionary' : engine && isJoinEngine(engine) ? 'join-table' : null;
+
+	return isPossible(table.database, table.name, lookup);
 }
 
 function isRead(column: string, columns: ReadonlySet<string>): boolean {

@@ -100,6 +100,10 @@ export function readUnlinkedTable(engine: FunctionCall): UnlinkedTable | null {
 	return { table: table?.table ? table : null, isRemote };
 }
 
+export function isJoinEngine({ name }: FunctionCall): boolean {
+	return name === 'Join';
+}
+
 export function findPathArgument({ name, arguments: args }: FunctionCall): Expression | null {
 	const position: number | undefined = findBaseEngine(name) ? 0 : findEngineRule(name)?.pathAt;
 

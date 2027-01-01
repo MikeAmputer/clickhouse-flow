@@ -308,7 +308,9 @@ function findLookupSources(
 	}
 
 	if (use.kind === 'computed-name') {
-		addGap(context, 'unsupported', textOf(context.sql, call));
+		addGap(context, 'computed-name', textOf(context.sql, use.node), {
+			reads: [{ call: use.call, columns: tableColumns.length > 0 ? new Set(tableColumns) : null }],
+		});
 
 		return [];
 	}

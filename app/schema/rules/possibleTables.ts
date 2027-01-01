@@ -7,6 +7,8 @@
  *   remote('host', shop.orders), loop(shop.orders), Alias('shop', 'orders')   this table, if it is loaded
  *   remote('host', merge('shop', '^orders'))                      a function in the arguments is read in the same way
  *
+ *   dictGet(concat('shop', '.countries'), ...)                    every dictionary, and joinGet() every Join table
+ *
  * If a name is computed, any table is possible: remote('host', currentDatabase(), 'orders') reads `orders` in the database of
  * the object itself, and remote('host', concat('sh', 'op'), 'orders') an `orders` in any database.
  */
@@ -19,12 +21,27 @@ import {
 	readArgumentText,
 	readTableArgument,
 	type TableArgument,
+	type TableArgumentKind,
 	type TableArgumentRule,
 } from './tableArguments';
 
-export type TableTest = (database: string, table: string) => boolean;
+export type LookupKind = 'dictionary' | 'join-table';
+
+export type TableTest = (database: string, table: string, lookup: LookupKind | null) => boolean;
 
 const isAnything: TextTest = () => true;
+
+const lookupKinds: Partial<Record<TableArgumentKind, LookupKind>> = {
+	dictionary: 'dictionary',
+	'dictionary-table': 'dictionary',
+	'join-table': 'join-table',
+};
+
+export function isLookup({ name }: FunctionCall): boolean {
+	const kind: TableArgumentKind | undefined = findFunctionRule(name)?.table?.kind;
+
+	return kind === 'dictionary' || kind === 'join-table';
+}
 
 export function readPossibleTables(call: FunctionCall, ownDatabase: string): TableTest | null {
 	const rule: TableArgumentRule | null = findFunctionRule(call.name)?.table ?? findEngineRule(call.name)?.table ?? null;
@@ -37,7 +54,7 @@ export function readPossibleTables(call: FunctionCall, ownDatabase: string): Tab
 		),
 	].filter((test) => test !== null);
 
-	return tests.length > 0 ? (database, table) => tests.some((test) => test(database, table)) : null;
+	return tests.length > 0 ? (...table) => tests.some((test) => test(...table)) : null;
 }
 
 function readTable(call: FunctionCall, rule: TableArgumentRule, ownDatabase: string): TableTest | null {
@@ -48,6 +65,11 @@ function readTable(call: FunctionCall, rule: TableArgumentRule, ownDatabase: str
 	}
 
 	const [first, second]: Expression[] = listNameParts(call, rule);
+	const kind: LookupKind | undefined = lookupKinds[rule.kind];
+
+	if (first && kind) {
+		return (database, table, lookup) => lookup === kind;
+	}
 
 	if (!first || !second) {
 		return null;

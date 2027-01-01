@@ -29,6 +29,8 @@
  *                     have it, if there are more than one
  *   ambiguous-name    a name in a subquery that may be a column of the SELECT around it. `from` are the tables and
  *                     functions in the subquery that may have it too, and come first. See identifiers.ts
+ *   computed-name     an expression that gives the name of a dictionary or a Join table: dictGet(concat('shop', '.countries'),
+ *                     ...). `reads` has that call
  *   unsupported       text that the resolver does not follow, or an engine
  *   unmatched-column  a column of a view that its query does not return
  *   unreadable        text that the parser could not read
@@ -77,6 +79,7 @@ export type GapKind =
 	| 'unknown-columns'
 	| 'unresolved-name'
 	| 'ambiguous-name'
+	| 'computed-name'
 	| 'unsupported'
 	| 'unmatched-column'
 	| 'unreadable'
