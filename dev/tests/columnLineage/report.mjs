@@ -58,5 +58,5 @@ export const report = createReport({
 		['notParsed', 'Queries that our parser could not read', 'list'],
 	],
 	describeDifference,
-	hide: (text) => text.replaceAll(/\blineage_\d+(?=[._\b\\"'`]|$)\.?/g, ''),
+	hide: (text) => text.replaceAll(/\blineage_\d+\.?/g, ''),
 });
