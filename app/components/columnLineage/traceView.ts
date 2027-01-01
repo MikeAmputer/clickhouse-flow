@@ -53,6 +53,8 @@ export type ExpressionPart = {
 
 type LinkedPath = Pick<ColumnPath, 'edges' | 'influences'>;
 
+type EdgesByColumn = ReadonlyMap<string, readonly ColumnEdge[]>;
+
 export type ColumnRole = 'start' | TraceDirection | 'influence';
 
 export type ColumnMark = {
@@ -155,9 +157,13 @@ function splitNames(prefix: string, { text: expression, nameUses }: ExplainedTex
 
 export function findOrigin(edges: readonly ColumnEdge[], column: ColumnRef): ColumnOrigin | null {
 	const key: string = keyOfColumn(column);
-	const all: ColumnEdge[] = edges.filter(({ target }) => keyOfColumn(target) === key);
+
+	return chooseOrigin(edges.filter(({ target }) => keyOfColumn(target) === key));
+}
+
+function chooseOrigin(all: readonly ColumnEdge[] = []): ColumnOrigin | null {
 	const written: ColumnEdge[] = all.filter(({ via }) => via !== 'default');
-	const [first, ...others]: ColumnEdge[] = written.length > 0 ? written : all;
+	const [first, ...others]: readonly ColumnEdge[] = written.length > 0 ? written : all;
 
 	if (!first) {
 		return null;
@@ -173,6 +179,10 @@ export function findOrigin(edges: readonly ColumnEdge[], column: ColumnRef): Col
 		expressions: transform === 'copy' ? [] : expressions,
 		isDefault: via === 'default',
 	};
+}
+
+function groupByColumn(edges: readonly ColumnEdge[], end: EdgeEnd): EdgesByColumn {
+	return Map.groupBy(edges, (edge) => keyOfColumn(edge[end]));
 }
 
 const keyOfEdge = ({ source, target }: Pick<ColumnEdge, 'source' | 'target'>): string =>
@@ -264,11 +274,11 @@ export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean)
 		return columns;
 	};
 
-	const markColumn = ({ table, column }: ColumnRef, role: ColumnRole, edges: readonly ColumnEdge[]): void => {
+	const markColumn = ({ table, column }: ColumnRef, role: ColumnRole, origin: ColumnOrigin | null): void => {
 		const columns: Map<string, ColumnMark> = markTable(table);
 
 		if (!columns.has(column)) {
-			columns.set(column, { role, origin: findOrigin(edges, { table, column }) });
+			columns.set(column, { role, origin });
 		}
 	};
 
@@ -283,13 +293,16 @@ export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean)
 		}
 	};
 
-	markColumn(trace.start, 'start', trace.upstream.edges);
+	markColumn(trace.start, 'start', findOrigin(trace.upstream.edges, trace.start));
 
 	paths.forEach(([direction, { edges }]) => {
+		const incoming: EdgesByColumn = groupByColumn(edges, 'target');
+
 		edges.forEach((edge) => {
 			const { source, target, via, onlyChooses = false }: ColumnEdge = edge;
+			const marked: ColumnRef = edge[farEnds[direction]];
 
-			markColumn(edge[farEnds[direction]], direction, edges);
+			markColumn(marked, direction, chooseOrigin(incoming.get(keyOfColumn(marked))));
 			addLine({
 				source,
 				target,
@@ -305,7 +318,7 @@ export function composeCanvasTrace(trace: ColumnTrace, showsInfluences: boolean)
 		paths
 			.flatMap(([, { influences }]) => influences)
 			.forEach(({ source, target }) => {
-				markColumn(source, 'influence', []);
+				markColumn(source, 'influence', null);
 				markTable(target);
 				addLine({
 					source,
@@ -327,18 +340,18 @@ export function listInfluences(trace: ColumnTrace, direction: TraceDirection): I
 
 export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceStep[] {
 	const { edges }: LinkedPath = linkDistributed(trace[direction], direction);
-	const near: EdgeEnd = nearEnds[direction];
+	const incoming: EdgesByColumn = groupByColumn(edges, 'target');
+	const nextEdges: EdgesByColumn = groupByColumn(edges, nearEnds[direction]);
 	const far: EdgeEnd = farEnds[direction];
 	const opened: Set<string> = new Set();
 	const steps: TraceStep[] = [];
 
-	const listNext = (column: ColumnRef): ColumnEdge[] => {
-		const key: string = keyOfColumn(column);
+	const listNext = (key: string): ColumnEdge[] => {
 		const next: Map<string, ColumnEdge> = new Map();
 
-		edges
-			.filter((edge) => keyOfColumn(edge[near]) === key)
-			.toSorted((left, right) => Number(left.onlyChooses ?? false) - Number(right.onlyChooses ?? false))
+		nextEdges
+			.get(key)
+			?.toSorted((left, right) => Number(left.onlyChooses ?? false) - Number(right.onlyChooses ?? false))
 			.forEach((edge) => {
 				const farKey: string = keyOfColumn(edge[far]);
 
@@ -349,12 +362,15 @@ export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceS
 	};
 
 	const open = (column: ColumnRef, depth: number, outerLevels: readonly number[]): void => {
-		opened.add(keyOfColumn(column));
+		const key: string = keyOfColumn(column);
 
-		listNext(column).forEach((edge, index, columns) => {
+		opened.add(key);
+
+		listNext(key).forEach((edge, index, columns) => {
 			const next: ColumnRef = edge[far];
-			const isOpened: boolean = opened.has(keyOfColumn(next));
-			const hasColumns: boolean = listNext(next).length > 0;
+			const nextKey: string = keyOfColumn(next);
+			const isOpened: boolean = opened.has(nextKey);
+			const hasColumns: boolean = nextEdges.has(nextKey);
 			const isLast: boolean = index === columns.length - 1;
 			const { through, localTable, onlyChooses = false }: ColumnEdge = edge;
 			const openLevels: readonly number[] = depth === 0 || isLast ? outerLevels : [...outerLevels, depth - 1];
@@ -362,7 +378,7 @@ export function listSteps(trace: ColumnTrace, direction: TraceDirection): TraceS
 			steps.push({
 				column: next,
 				depth,
-				origin: findOrigin(edges, next),
+				origin: chooseOrigin(incoming.get(nextKey)),
 				through: through ?? null,
 				pair: localTable ? { table: column.table, isLocal: localTable === column.table } : null,
 				onlyChooses,

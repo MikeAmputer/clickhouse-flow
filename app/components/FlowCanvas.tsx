@@ -403,28 +403,47 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		[searchSuspended, searchQuery, matches, activeTable],
 	);
 
-	const centerOnTable = (id: string, target?: LineEnd): void => {
-		const node = reactFlowInstance.getNode(id);
+	const centerOnTable = useCallback(
+		(id: string, target?: LineEnd): void => {
+			const node = reactFlowInstance.getNode(id);
 
-		if (!node) {
-			return;
-		}
+			if (!node) {
+				return;
+			}
 
-		const width: number = node.measured?.width ?? 250;
-		const height: number = node.measured?.height ?? 100;
+			const width: number = node.measured?.width ?? 250;
+			const height: number = node.measured?.height ?? 100;
 
-		const offset: number = target ? measureOffset(id, target.column, height) : height / 2;
+			const offset: number = target ? measureOffset(id, target.column, height) : height / 2;
 
-		reactFlowInstance.setCenter(node.position.x + width / 2, node.position.y + offset, {
-			zoom: Math.min(1, Math.max(reactFlowInstance.getZoom(), 0.7)),
-			duration: 300,
-		});
-	};
+			reactFlowInstance.setCenter(node.position.x + width / 2, node.position.y + offset, {
+				zoom: Math.min(1, Math.max(reactFlowInstance.getZoom(), 0.7)),
+				duration: 300,
+			});
+		},
+		[reactFlowInstance],
+	);
 
-	const showLineageTarget = (target: LineEnd): void => {
-		centerOnTable(target.table, target);
-		flashTarget(target);
-	};
+	const showLineageTarget = useCallback(
+		(target: LineEnd): void => {
+			centerOnTable(target.table, target);
+			flashTarget(target);
+		},
+		[centerOnTable],
+	);
+
+	const nameOfTable = useCallback(
+		(table: string): string => tablesByName.get(table)?.presentationName ?? table,
+		[tablesByName],
+	);
+
+	const nodeIds: string = JSON.stringify(nodes.map(({ id }) => id));
+
+	const isOnCanvas = useMemo<(table: string) => boolean>(() => {
+		const existing: ReadonlySet<string> = new Set(JSON.parse(nodeIds) as string[]);
+
+		return (table) => existing.has(table) && (!lineage || lineage.has(table));
+	}, [nodeIds, lineage]);
 
 	const closeSearch = useCallback((): void => {
 		setSearchOpen(false);
@@ -914,8 +933,8 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 											{isPickingColumns && (
 												<ColumnLineagePanel
 													trace={columnTrace}
-													nameOf={(table) => tablesByName.get(table)?.presentationName ?? table}
-													isOnCanvas={(table) => isShown(table) && reactFlowInstance.getNode(table) !== undefined}
+													nameOf={nameOfTable}
+													isOnCanvas={isOnCanvas}
 													onShow={showLineageTarget}
 													onClose={closeColumnLineage}
 												/>

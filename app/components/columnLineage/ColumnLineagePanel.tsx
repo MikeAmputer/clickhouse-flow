@@ -1,4 +1,4 @@
-import React, { useContext, useRef } from 'react';
+import React, { memo, useContext, useRef } from 'react';
 import { ButtonBase, IconButton, Paper } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import type { ColumnRef } from '@/app/schema/columnLineage';
@@ -466,4 +466,4 @@ const ColumnLineagePanel: React.FC<ColumnLineagePanelProps> = ({ trace, onClose,
 	</Paper>
 );
 
-export default ColumnLineagePanel;
+export default memo(ColumnLineagePanel);
