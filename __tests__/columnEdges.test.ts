@@ -1004,6 +1004,18 @@ describe('gaps', () => {
 				"SELECT (SELECT max(status) FROM merge('shop', '^(src|refunds)$')) AS x FROM shop.visits",
 			],
 			[
+				'the function must have it for the same WITH in a JOIN',
+				"WITH q AS (SELECT max(status) AS m, max(a) AS k FROM file('a.csv')) SELECT (SELECT m FROM q) AS x FROM shop.visits AS v JOIN q ON q.k = v.id",
+			],
+			[
+				'the function must have it for the same WITH after IN',
+				"WITH q AS (SELECT max(status) AS m, max(a) AS k FROM file('a.csv')) SELECT (id IN (SELECT k FROM q), (SELECT m FROM q)) AS x FROM shop.visits",
+			],
+			[
+				'the function must have it for the same WITH in a UNION',
+				"WITH q AS (SELECT max(status) AS m FROM file('a.csv')) SELECT m AS x FROM q UNION ALL SELECT (SELECT m FROM q) AS x FROM shop.visits",
+			],
+			[
 				'loop() returns the columns of its table',
 				"SELECT (SELECT max(status) FROM loop(currentDatabase(), 'refunds')) AS x FROM shop.visits",
 			],

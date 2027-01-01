@@ -13,6 +13,11 @@
  * around it tells this: a name found outside marks every SELECT up to the one that has it. A name found nowhere, such as a
  * column of url(), marks only the open ones, because their tables may still have it.
  *
+ * If all of them are closed, the result is right for a later place too, also if a table there has the name. ClickHouse
+ * refuses the whole query if a name is not found in one place. So here `status` is certainly a column of url():
+ *
+ *   WITH q AS (SELECT max(status) AS m FROM url(...)) SELECT (SELECT m FROM q) FROM orders JOIN q ON ...
+ *
  * Any other result is kept in the SELECT that declares the name, one for each combination of open and closed SELECTs around
  * it. A recursive query is a new SELECT in each round, so a name from its own WITH, as in WITH s AS (SELECT * FROM r), never
  * keeps the result of an earlier round.

@@ -234,6 +234,7 @@ Most subqueries only use their own columns, so there is no such gap if:
 - the function certainly reads a loaded table that has the column, as `merge('shop', '^src')` does. Then the function has it too. A computed name, as in `merge(concat('sh', 'op'), '^src')`, is not certain, and `mergeTreeIndex('shop', 'src')` returns other columns than the table.
 - the function is `remote`, `cluster`, or one such as `s3Cluster`. It sends work to other servers, and ClickHouse refuses columns from outside next to it. So the name is always a column of the function.
 - the query certainly uses the column in another place. The view depends on it anyway.
+- the subquery reads a name from `WITH` that was read before in `FROM`, `JOIN` or `IN`, as in `SELECT (SELECT m FROM q) FROM orders JOIN q`. ClickHouse refuses the whole query if the function does not have the column there. So the function has it, and it comes first in the other place too.
 
 For a name from `WITH`, it matters where the name is used, and not where it is declared. With `q AS (SELECT max(status) AS m FROM s3(...))`, `orders.status` is possible in `SELECT (SELECT m FROM q) FROM orders`, but not in `FROM orders JOIN q` or `id IN q`. If a `SELECT` between the two places has the same name again, ClickHouse takes that one. We take the outer one, because queries like this are rare, and following them would need much more work.
 
