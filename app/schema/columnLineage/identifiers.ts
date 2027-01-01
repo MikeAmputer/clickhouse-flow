@@ -20,8 +20,14 @@
  *
  * Such a name is `hidden`, if a SELECT around it has it too. `unknown` is the SELECT that may have it. If it does not, the
  * name is a column of the SELECT around it, `outside`. We do not know which one it is, so this is a gap with the columns from
- * outside. Nothing outside is possible in a subquery in FROM, JOIN or IN: ClickHouse refuses it, except after
- * JOIN LATERAL. So in FROM orders AS t JOIN (SELECT t.status FROM s3(...)), `t` is a column of s3() and not the table.
+ * outside.
+ *
+ * A subquery in FROM, JOIN or IN cannot use a column of the SELECT around it, or an alias of its ARRAY JOIN: ClickHouse
+ * refuses it, except after JOIN LATERAL. So such a name is not found there, and in
+ * FROM orders AS t JOIN (SELECT t.status FROM s3(...)), `t` is a column of s3() and not the table. Other aliases are
+ * visible, and their columns are looked for in the subquery:
+ *
+ *   SELECT id + 1 AS next FROM orders JOIN (SELECT next FROM refunds) AS r ON ...      refunds.id + 1
  *
  * In one table, a name with dots is tried as the whole name of a column, then without the table in front of it, and
  * then as a part of a column: payload.user of a JSON column `payload`, or `items` of the Nested columns `items.sku`.
@@ -125,7 +131,7 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 	}
 
 	const parts: string[] = readParts(identifier);
-	const scopes: Scope[] = name ? [name.unknown] : listScopes(environment.scope);
+	const scopes: Scope[] = name ? [name.unknown] : listScopes(environment.scope).filter(({ isClosed }) => !isClosed);
 	const owner: Scope | undefined = scopes.find(({ relations }) =>
 		relations.some(({ relation }) => countOwnQualifiers(relation, parts) > 0),
 	);
@@ -199,6 +205,10 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 				: { kind: 'hidden', unknown, outside: scope.isClosed ? null : alias };
 		}
 
+		if (scope.isClosed) {
+			continue;
+		}
+
 		const found: FoundColumns | null = findInRelations(scope, parts);
 
 		if (found) {
@@ -206,9 +216,7 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 
 			const columns: FoundOutside = { kind: 'columns', ...found };
 
-			return unknown && (found.qualifiers === 0 || scope.isClosed)
-				? { kind: 'hidden', unknown, outside: scope.isClosed ? null : columns }
-				: columns;
+			return unknown && found.qualifiers === 0 ? { kind: 'hidden', unknown, outside: columns } : columns;
 		}
 
 		unknown ??= scope.relations.some(({ relation }) => relation.hasUnknownColumns) ? scope : null;
@@ -311,7 +319,10 @@ function findAlias(
 	const environmentOf = (expression: Expression): Environment =>
 		owner !== scope && owner.arrayJoined.has(expression) ? createEnvironment(owner, resolving) : user;
 	const isVisible = (expression: Expression | undefined): expression is Expression =>
-		expression !== undefined && expression !== identifier && !resolving.has(expression);
+		expression !== undefined &&
+		expression !== identifier &&
+		!resolving.has(expression) &&
+		!(owner.isClosed && owner.arrayJoined.has(expression));
 	const name: string = parts.join('.');
 	const whole: Expression | undefined = aliases.get(name);
 

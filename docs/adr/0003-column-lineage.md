@@ -237,6 +237,14 @@ Most subqueries only use their own columns, so there is no such gap if:
 
 For a name from `WITH`, it matters where the name is used, and not where it is declared. With `q AS (SELECT max(status) AS m FROM s3(...))`, `orders.status` is possible in `SELECT (SELECT m FROM q) FROM orders`, but not in `FROM orders JOIN q` or `id IN q`. If a `SELECT` between the two places has the same name again, ClickHouse takes that one. We take the outer one, because queries like this are rare, and following them would need much more work.
 
+The rule for `IN`, `FROM` and `JOIN` is the same when all columns are known. A view may still have such a name, because ClickHouse keeps the view when a column that it reads is dropped:
+
+```sql
+SELECT s.total FROM orders AS o JOIN (SELECT id, amount AS total FROM refunds) AS s ON s.id = o.id
+```
+
+If `refunds` has no `amount`, this is an `unresolved-name`, and not `orders.amount`: the view does not work. Only aliases of the outer `SELECT` are visible in such a subquery, except those of `ARRAY JOIN`.
+
 ### Columns that may be read
 
 Some objects read a loaded table without a link: `merge('shop', '^orders')`, `remote('host', shop.orders)`, `ENGINE = Alias`, a dictionary from another server. A gap at the object itself is not enough. Someone who wants to drop `orders.amount` looks at `orders` and must see it there.

@@ -588,6 +588,80 @@ describe('table functions', () => {
 	});
 });
 
+describe('a subquery that cannot use the columns of the SELECT around it', () => {
+	const join = (columns: string, from = 'cities'): string =>
+		`SELECT s.a FROM orders AS o JOIN (SELECT id, ${columns} AS a FROM ${from}) AS s ON s.id = o.id`;
+
+	it.each<[string, string, string]>([
+		['a column of the table outside', join('amount'), 'amount'],
+		['the same with its table', join('o.amount'), 'o.amount'],
+		['a name that may be a virtual column', join('_version', '(SELECT * FROM cities)'), '_version'],
+		['such a name with its table', join('o._version'), 'o._version'],
+		[
+			'a column of a table function outside',
+			"SELECT s.a FROM url('http://a') AS u JOIN (SELECT id, size AS a FROM cities) AS s ON s.id = u.id",
+			'size',
+		],
+		['an alias from WITH', `WITH amount > 5 AS big ${join('big')}`, 'amount'],
+	])('does not find %s', (_, sql, name) => {
+		expect(describeKnownColumns(sql)).toEqual(['a:']);
+		expect(describeGaps(sql)).toEqual([`unresolved-name ${name}`]);
+	});
+
+	it.each<[string, string, string]>([
+		['a subquery', 'SELECT id FROM orders WHERE id IN (SELECT amount FROM cities)', 'amount'],
+		['a name from WITH', 'WITH q AS (SELECT amount FROM cities) SELECT id FROM orders WHERE id IN q', 'amount'],
+		['a virtual column', 'SELECT id FROM orders WHERE id IN (SELECT _part FROM (SELECT * FROM cities))', '_part'],
+		[
+			'an alias of ARRAY JOIN',
+			'SELECT id FROM orders ARRAY JOIN [1, 2] AS item WHERE id IN (SELECT item FROM cities)',
+			'item',
+		],
+	])('does not find it after IN: %s', (_, sql, name) => {
+		expect(resolve(sql).influences.map(({ table, column }) => `${shorten(table)}.${column}`)).toEqual(['orders.id']);
+		expect(describeGaps(sql)).toEqual([`unresolved-name ${name}`]);
+	});
+
+	it.each<[string, string, string]>([
+		['its own column', join('city'), 'a: copy cities.city'],
+		['its own virtual column', join('_part'), 'a: copy cities._part'],
+		['an alias outside', join('next').replace('s.a', 's.a, o.id + 1 AS n, id + 1 AS next'), 'a: derive cities.id'],
+	])('finds %s', (_, sql, expected) => {
+		expect(describeColumns(sql)[0]).toBe(expected);
+	});
+
+	it.each<[string, string, string]>([
+		['a value', 'SELECT (SELECT max(amount) FROM cities) AS a FROM orders', 'a: aggregate orders.amount'],
+		[
+			'a value with a virtual column',
+			'SELECT (SELECT max(_part) FROM (SELECT * FROM cities)) AS a FROM orders',
+			'a: aggregate orders._part',
+		],
+		[
+			'JOIN LATERAL',
+			'SELECT s.a FROM orders AS o JOIN LATERAL (SELECT max(o._part) AS a FROM cities) AS s ON true',
+			'a: aggregate orders._part',
+		],
+		[
+			'a value with an alias of ARRAY JOIN',
+			'SELECT (SELECT max(item) FROM cities) AS a FROM orders ARRAY JOIN [amount] AS item',
+			'a: aggregate orders.amount',
+		],
+	])('%s can use them', (_, sql, expected) => {
+		expect(describeColumns(sql)).toEqual([expected]);
+	});
+
+	const joined = 'SELECT q.a FROM orders AS o JOIN q ON q.id = o.id';
+	const alone = 'SELECT a FROM q';
+
+	it.each([[[joined, alone]], [[alone, joined]]])('the order of a UNION does not matter: %s', (parts) => {
+		const sql = `WITH q AS (SELECT id, _version AS a FROM (SELECT * FROM cities)) ${parts.join(' UNION ALL ')}`;
+
+		expect(describeKnownColumns(sql)).toEqual(['a:']);
+		expect(describeGaps(sql)).toEqual(['unresolved-name _version']);
+	});
+});
+
 describe('arguments of table functions', () => {
 	const top = '(SELECT max(id) FROM orders)';
 
