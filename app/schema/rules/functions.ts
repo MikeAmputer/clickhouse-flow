@@ -29,13 +29,16 @@
  *   describesQuery    a table function that does not read the rows of the query in its arguments. ClickHouse saves
  *                     FROM (EXPLAIN SELECT ...) as viewExplain(..., (SELECT ...)), which only prints the plan
  *   isRemote          a table function that may read another server. A query in its arguments runs there
+ *   refusesOutside    a table function that sends work to other servers. A subquery that reads it cannot use the columns of
+ *                     the SELECT around it: ClickHouse refuses this
  *   generatesRows     a table function that makes its rows from its arguments, and reads nothing: numbers(10)
  *   reach             what the function uses outside of tables: files of the server, a service on the internet, a counter
  *                     in Keeper. The sandbox does not run such a function by default
  *
- * `dictGet*` stands for every name that starts with dictGet, and `dictGet*OrDefault` for those that also end so. The
- * first rule that matches is used, so the rule for dictGetHierarchy stands before it. Names are compared as ClickHouse
- * does: with the case, unless `ignoresCase` is true.
+ * `dictGet*` stands for every name that starts with dictGet, and `dictGet*OrDefault` for those that also end so. `*Cluster`
+ * stands for s3Cluster, icebergS3Cluster and the like, but not for cluster. The first rule that matches is used, so the
+ * rules for dictGetHierarchy and *Cluster stand before dictGet* and iceberg*. Names are compared as ClickHouse does: with the
+ * case, unless `ignoresCase` is true.
  *
  * `readCall` applies the rule to a call, and all features use its result. `values` are the arguments that are only values.
  * An argument that is the name of a table without quotes is not one of them, because it is never a column. `choosers` are
@@ -79,6 +82,7 @@ export type FunctionRule = {
 	returnsQuery?: boolean;
 	describesQuery?: boolean;
 	isRemote?: boolean;
+	refusesOutside?: boolean;
 	generatesRows?: boolean;
 	reach?: FunctionReach;
 };
@@ -108,6 +112,7 @@ export type TableFunctionReading = {
 	returnedQuery: Query | null;
 	returnedTable: Expression | null;
 	returnedCall: FunctionCall | null;
+	refusesOutside: boolean;
 	remoteQueries: Query[];
 	generatesRows: boolean;
 };
@@ -177,6 +182,7 @@ export const functionRules: readonly FunctionRule[] = [
 		names: ['remote', 'remoteSecure', 'cluster', 'clusterAllReplicas'],
 		table: { kind: 'other', position: 1, form: 'by-dot' },
 		isRemote: true,
+		refusesOutside: true,
 	},
 	{
 		names: ['loop'],
@@ -347,20 +353,16 @@ export const functionRules: readonly FunctionRule[] = [
 		generatesRows: true,
 	},
 	{ names: ['input'], columns: { kind: 'structure', from: 0 } },
+	{ names: ['*Cluster'], columns: { kind: 'structure', from: 1 }, refusesOutside: true },
 	{
 		names: [
 			'url',
-			'urlCluster',
-			'fileCluster',
 			's3',
-			's3Cluster',
 			'gcs',
 			'cosn',
 			'oss',
 			'sftp',
-			'sftpCluster',
 			'hdfs',
-			'hdfsCluster',
 			'azureBlobStorage*',
 			'iceberg*',
 			'deltaLake*',
@@ -433,6 +435,7 @@ export function readTableFunction(call: FunctionCall): TableFunctionReading {
 		returnedQuery: returned?.kind === 'subquery' ? returned.query : null,
 		returnedTable: returnedCall ? null : source,
 		returnedCall,
+		refusesOutside: rule?.refusesOutside ?? false,
 		remoteQueries: rule?.isRemote ? listQueries(args) : [],
 		generatesRows: rule?.generatesRows ?? false,
 	};

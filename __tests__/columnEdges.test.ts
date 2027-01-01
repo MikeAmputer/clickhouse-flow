@@ -946,6 +946,18 @@ describe('gaps', () => {
 				'n: shop.visits.paid, not file()',
 			],
 			[
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM merge(concat('ot', 'her'), '^refunds') AS r WHERE r.id = status)",
+				'status: shop.visits.status, not merge()',
+			],
+			[
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM merge('shop', concat('^ref', 'unds')) AS r WHERE r.id = status)",
+				'status: shop.visits.status, not merge()',
+			],
+			[
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM mergeTreeIndex('shop', 'refunds') WHERE mark_number = status)",
+				'status: shop.visits.status, not mergeTreeIndex()',
+			],
+			[
 				"SELECT f.m AS x FROM shop.visits AS v LEFT JOIN LATERAL (SELECT max(a) AS m FROM file('a.csv') WHERE b = paid) AS f ON true",
 				'paid: shop.visits.paid, not file()',
 			],
@@ -978,6 +990,42 @@ describe('gaps', () => {
 			[
 				'a loaded table behind the function has it',
 				"SELECT (SELECT max(status) FROM merge('shop', '^refunds$')) AS x FROM shop.visits",
+			],
+			[
+				'a table in the database of the view has it',
+				"SELECT (SELECT max(status) FROM merge(currentDatabase(), '^refunds$')) AS x FROM shop.visits",
+			],
+			[
+				'a table in one of the databases has it',
+				"SELECT (SELECT max(status) FROM merge(REGEXP('^sh'), '^refunds$')) AS x FROM shop.visits",
+			],
+			[
+				'one of the tables has it',
+				"SELECT (SELECT max(status) FROM merge('shop', '^(src|refunds)$')) AS x FROM shop.visits",
+			],
+			[
+				'loop() returns the columns of its table',
+				"SELECT (SELECT max(status) FROM loop(currentDatabase(), 'refunds')) AS x FROM shop.visits",
+			],
+			[
+				'of another server',
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM remote('h', shop.refunds) AS r WHERE r.id = status)",
+			],
+			[
+				'of another server with a table that is not loaded',
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM remote('h', far.refunds) AS r WHERE r.id = status)",
+			],
+			[
+				'of a cluster',
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM cluster('c', far.refunds) AS r WHERE r.id = status)",
+			],
+			[
+				'of files that a cluster reads',
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM s3Cluster('c', 'http://x/a.csv') AS r WHERE r.id = status)",
+			],
+			[
+				'of an Iceberg table that a cluster reads',
+				"SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM icebergS3Cluster('c', 'http://x/a') AS r WHERE r.id = status)",
 			],
 			['of IN', "SELECT id AS x FROM shop.visits WHERE id IN (SELECT status FROM file('a.csv'))"],
 			[

@@ -4,7 +4,8 @@
  *
  * A column passes if its table is possible, see rules/possibleTables.ts, and its name is one of `columns`. If they are not
  * known, as in SELECT * FROM merge('shop', '^orders'), every name passes. dictGet() also reads the key, which it does not
- * name, and only a dictionary with all the named columns is possible.
+ * name, and only a dictionary with all the named columns is possible. With `readCertainTables`, only the columns that the object
+ * reads for sure pass.
  *
  * `listPossibleReads` returns the same for whole tables: the functions and the engine of one object, and the tables that
  * each of them may read. Some of these tables may also have a link.
@@ -75,8 +76,9 @@ export function createReadTest(
 	{ call, columns, lookupRoles }: OutsideRead,
 	{ reader, database }: { reader: string; database: string },
 	entries: ReadonlyMap<string, TableEntry>,
+	readTables: (call: FunctionCall, ownDatabase: string) => TableTest | null = readPossibleTables,
 ): ColumnTest | null {
-	const isPossible: TableTest | null = readPossibleTables(call, database);
+	const isPossible: TableTest | null = readTables(call, database);
 	const hasColumns = (entry: TableEntry): boolean =>
 		[...(columns ?? [])].every((name) => entry.columns.some((column) => column.name === name));
 

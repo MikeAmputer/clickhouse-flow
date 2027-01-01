@@ -598,6 +598,7 @@ describe('arguments of table functions', () => {
 		[`WITH ${top} AS least SELECT id FROM shop.prices(least = 5)`, []],
 		["SELECT number FROM numbers(joinGet('rates', 'rate', 'EUR'))", ['filter default.rates.rate']],
 		["SELECT number FROM numbers((SELECT count() FROM orders WHERE status = 'paid'))", ['filter orders.status']],
+		["SELECT a FROM s3Cluster('main', (SELECT max(status) FROM orders), 'CSV', 'a UInt8')", ['filter orders.status']],
 		['SELECT explain FROM (EXPLAIN SELECT id FROM orders WHERE amount > 1)', []],
 		[
 			"SELECT t.id FROM orders AS t WHERE t.id IN (SELECT t.status FROM file('a.csv'))",

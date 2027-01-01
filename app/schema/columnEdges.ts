@@ -75,6 +75,7 @@ import { createReadTest, uniteTests, type ColumnTest } from './possibleReads';
 import { findJoinGetDatabases, resolveArgument } from './references';
 import { readUnlinkedTable, type UnlinkedTable } from './rules/engines';
 import { readTableFunction } from './rules/functions';
+import { readCertainTables } from './rules/possibleTables';
 import type { SchemaModel, StorageRead, TableEdge, TableEntry } from './SchemaModel';
 
 export type ColumnEdgeVia = 'query' | 'write' | 'distributed' | 'default' | 'computed';
@@ -416,15 +417,19 @@ function composeGaps(
 		return { table: fullName, ...gap, ...(mayRead && { mayRead }) };
 	};
 
-	const isInside = ({ kind, mayRead }: TableGap): boolean =>
-		kind === 'ambiguous-name' &&
-		mayRead !== undefined &&
-		[...tables.entries.keys()].some((name) =>
-			tables.catalog(name)?.some((column) => mayRead({ table: name, column: column.name })),
+	const hasColumn = (read: OutsideRead): boolean => {
+		const test: ColumnTest | null = createReadTest(read, place, tables.entries, readCertainTables);
+
+		return [...tables.entries.keys()].some((name) =>
+			tables.catalog(name)?.some((column) => test?.({ table: name, column: column.name })),
 		);
+	};
+
+	const isInside = ({ kind, reads = [] }: LineageGap): boolean =>
+		kind === 'ambiguous-name' && reads.some((read) => readTableFunction(read.call).refusesOutside || hasColumn(read));
 
 	return [
-		...gaps.map(({ reads = [], ...gap }) => compose(gap, reads)).filter((gap) => !isInside(gap)),
+		...gaps.filter((gap) => !isInside(gap)).map(({ reads = [], ...gap }) => compose(gap, reads)),
 		...outsideReads.map((read) => compose({ kind: 'external-source', name: `${read.call.name}()` }, [read])),
 	];
 }

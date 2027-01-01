@@ -11,11 +11,18 @@
  *
  * If a name is computed, any table is possible: remote('host', currentDatabase(), 'orders') reads `orders` in the database of
  * the object itself, and remote('host', concat('sh', 'op'), 'orders') an `orders` in any database.
+ *
+ * `readCertainTables` is stricter: these tables are read for sure, and the function returns their columns. merge('shop',
+ * '^orders') has such tables, and these do not:
+ *
+ *   merge(concat('sh', 'op'), '^orders')     the name is computed
+ *   remote('host', shop.orders)              the table on the other server may have other columns
+ *   mergeTreeIndex('shop', 'orders')         reads the table, but returns columns of its own
  */
 import type { Expression, FunctionCall } from '@/app/schema/parser';
 import { createRegexTest, type TextTest } from '@/app/schema/patterns';
 import { findEngineRule } from './engines';
-import { findFunctionRule } from './functions';
+import { findFunctionRule, type FunctionRule } from './functions';
 import {
 	listNameParts,
 	readArgumentText,
@@ -30,6 +37,7 @@ export type LookupKind = 'dictionary' | 'join-table';
 export type TableTest = (database: string, table: string, lookup: LookupKind | null) => boolean;
 
 const isAnything: TextTest = () => true;
+const isNothing: TextTest = () => false;
 
 const lookupKinds: Partial<Record<TableArgumentKind, LookupKind>> = {
 	dictionary: 'dictionary',
@@ -57,7 +65,22 @@ export function readPossibleTables(call: FunctionCall, ownDatabase: string): Tab
 	return tests.length > 0 ? (...table) => tests.some((test) => test(...table)) : null;
 }
 
-function readTable(call: FunctionCall, rule: TableArgumentRule, ownDatabase: string): TableTest | null {
+export function readCertainTables(call: FunctionCall, ownDatabase: string): TableTest | null {
+	const { table: rule, rowsFrom }: Partial<FunctionRule> = findFunctionRule(call.name) ?? {};
+
+	if (rule?.isPattern) {
+		return readPattern(call, ownDatabase, isNothing);
+	}
+
+	return rule && rowsFrom !== undefined ? readTable(call, rule, ownDatabase, isNothing) : null;
+}
+
+function readTable(
+	call: FunctionCall,
+	rule: TableArgumentRule,
+	ownDatabase: string,
+	isUnknown: TextTest = isAnything,
+): TableTest | null {
 	const argument: TableArgument | null = readTableArgument(call, rule);
 
 	if (argument && argument.table !== null) {
@@ -75,23 +98,27 @@ function readTable(call: FunctionCall, rule: TableArgumentRule, ownDatabase: str
 		return null;
 	}
 
-	const isDatabase: TextTest = readDatabase(first, (database) => database === ownDatabase);
+	const isDatabase: TextTest = readDatabase(first, (database) => database === ownDatabase, isUnknown);
 	const name: string | undefined = readArgumentText(second)?.text;
 
-	return (database, table) => isDatabase(database) && (name === undefined || table === name);
+	return (database, table) => isDatabase(database) && (name === undefined ? isUnknown(table) : table === name);
 }
 
-function readPattern({ arguments: args }: FunctionCall, ownDatabase: string): TableTest {
+function readPattern(
+	{ arguments: args }: FunctionCall,
+	ownDatabase: string,
+	isUnknown: TextTest = isAnything,
+): TableTest {
 	const [first, second]: Expression[] = args ?? [];
 	const isOwn: TextTest = (database) => database === ownDatabase;
-	const isDatabase: TextTest = second ? readDatabase(first, isOwn) : isOwn;
+	const isDatabase: TextTest = second ? readDatabase(first, isOwn, isUnknown) : isOwn;
 	const pattern: string | undefined = readArgumentText(second ?? first)?.text;
-	const isTable: TextTest = (pattern === undefined ? null : createRegexTest(pattern)) ?? isAnything;
+	const isTable: TextTest = (pattern === undefined ? null : createRegexTest(pattern)) ?? isUnknown;
 
 	return (database, table) => isDatabase(database) && isTable(table);
 }
 
-function readDatabase(argument: Expression, isOwn: TextTest): TextTest {
+function readDatabase(argument: Expression, isOwn: TextTest, isUnknown: TextTest): TextTest {
 	const name: string | undefined = readArgumentText(argument)?.text;
 
 	if (name !== undefined) {
@@ -99,7 +126,7 @@ function readDatabase(argument: Expression, isOwn: TextTest): TextTest {
 	}
 
 	if (argument.kind !== 'function') {
-		return isAnything;
+		return isUnknown;
 	}
 
 	switch (argument.name.toLowerCase()) {
@@ -108,9 +135,9 @@ function readDatabase(argument: Expression, isOwn: TextTest): TextTest {
 		case 'regexp': {
 			const pattern: string | undefined = readArgumentText(argument.arguments?.[0])?.text;
 
-			return (pattern === undefined ? null : createRegexTest(pattern)) ?? isAnything;
+			return (pattern === undefined ? null : createRegexTest(pattern)) ?? isUnknown;
 		}
 		default:
-			return isAnything;
+			return isUnknown;
 	}
 }
