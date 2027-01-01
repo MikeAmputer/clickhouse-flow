@@ -42,6 +42,7 @@ import {
 	addGap,
 	createEnvironment,
 	createScope,
+	takeStep,
 	type Context,
 	type Environment,
 	type Scope,
@@ -145,6 +146,10 @@ function resolveSelect(
 	parent: Scope | null,
 	copied: readonly Select[],
 ): OutputColumn[] {
+	if (!takeStep(context)) {
+		return [];
+	}
+
 	const scope: Scope = createScope(parent);
 	const environment: Environment = createEnvironment(scope);
 	const items: Expression[] = select.clauses
@@ -166,6 +171,10 @@ function resolveSelect(
 	addRelations(context, scope, select.tables);
 
 	const columns: OutputColumn[] = items.length > 0 ? projectItems(context, items, environment) : expandAsterisk(scope);
+
+	if (items.length === 0) {
+		context.steps += columns.length;
+	}
 
 	select.clauses.forEach((clause) => {
 		const influence: ClauseInfluence | undefined = clauseInfluences[clause.keyword];

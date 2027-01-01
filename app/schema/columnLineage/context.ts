@@ -1,14 +1,14 @@
 /**
  * State of one resolution.
  *
- *   Context       everything found so far for the whole query, and the number of expressions resolved for it.
+ *   Context       everything found so far for the whole query, and the number of steps taken for it.
  *                 `argumentUses` are the names of dictionaries and Join tables in arguments, as names.ts read them, by
  *                 the start of the argument. `relations` are found by their start in FROM
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `withAliases` are the aliases that come from WITH,
  *                 and `parent` is the SELECT around it. If this is `isClosed`, ClickHouse lets nobody use its columns
  *                 from here, because the subquery is in FROM, JOIN or IN, without LATERAL. `commonTables` keep
- *                 the `columns` of a name from WITH once it is resolved, see commonTables.ts. `usage` says if a name was looked
- *                 for here, and all copies of a Scope share it
+ *                 the `columns` of a name from WITH once it is resolved, see commonTables.ts. `usage` says if the result of a
+ *                 query inside depends on this SELECT, and all copies of a Scope share it
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
@@ -149,6 +149,18 @@ export function createContext(
 	};
 }
 
+export function takeStep(context: Context): boolean {
+	if (context.steps >= context.maxSteps) {
+		addGap(context, 'too-complex', String(context.maxSteps));
+
+		return false;
+	}
+
+	context.steps += 1;
+
+	return true;
+}
+
 export function findArgumentUse({ argumentUses }: Context, argument: Expression | null): ArgumentUse | null {
 	return (argument && argumentUses.get(argument.start)) ?? null;
 }
@@ -195,6 +207,12 @@ export function addCommonTables(scope: Scope, { with: elements, isRecursive }: S
 
 export function listScopes(scope: Scope): Scope[] {
 	return scope.parent ? [scope, ...listScopes(scope.parent)] : [scope];
+}
+
+export function markUsed(scopes: readonly Scope[]): void {
+	scopes.forEach(({ usage }) => {
+		usage.isUsed = true;
+	});
 }
 
 export function addGap(

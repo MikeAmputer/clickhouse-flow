@@ -271,9 +271,9 @@ WITH a AS x0, x0 + x0 AS x1, x1 + x1 AS x2, ... SELECT arrayMap(v -> v + x40, pr
 Every alias is used twice, so without care the work doubles 40 times. ClickHouse refuses such a view (`max_expanded_ast_elements`). But it does not check the `QUERY` of a dictionary when it creates one, so such a query can be in a schema.
 
 - **Results are kept.** Each `SELECT` and each lambda keeps the result of every expression that was resolved in it. An alias is resolved again only in another place, where its names may mean something else. A query in `WITH` is resolved once if it uses no name from outside, and otherwise again for each place that sees other columns.
-- **The number of steps is limited.** A step is one expression that is resolved. Some queries still double, for example `x0 + (SELECT x0) AS x1`, because an alias of an outer `SELECT` is resolved again in every subquery. After `maxSteps` the resolver stops, reports `too-complex` and writes a warning to the log. MCP writes it on the server, the canvas in the console of the browser.
+- **The number of steps is limited.** A step is one expression, one `SELECT` or one column that `*` returns. Some queries still double, for example `x0 + (SELECT x0) AS x1`, because an alias of an outer `SELECT` is resolved again in every subquery. So does a `WITH` in a `WITH` if the innermost query uses an alias from the outermost one. After `maxSteps` the resolver stops, reports `too-complex` and writes a warning to the log. MCP writes it on the server, the canvas in the console of the browser.
 
-The default is 100,000 steps for one query or one default expression, which takes about a second at most. This is far more than the queries in ClickHouse's own tests need.
+The default is 100,000 steps for one query or one default expression, which takes one or two seconds at most. This is far more than the queries in ClickHouse's own tests need.
 
 ## One column
 

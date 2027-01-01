@@ -10,12 +10,15 @@
  * none, but in SELECT (SELECT m FROM q) FROM orders it may use the columns of orders.
  *
  * A query that used no name from outside means the same everywhere, so it is resolved only once. `usage` of the SELECTs
- * around it tells this. Any other result is kept in the SELECT that declares the name, one for each combination of open and
- * closed SELECTs around it. A recursive query is a new SELECT in each round, so a name from its own WITH, as in
- * WITH s AS (SELECT * FROM r), never keeps the result of an earlier round.
+ * around it tells this: a name found outside marks every SELECT up to the one that has it. A name found nowhere, such as a
+ * column of url(), marks only the open ones, because their tables may still have it.
+ *
+ * Any other result is kept in the SELECT that declares the name, one for each combination of open and closed SELECTs around
+ * it. A recursive query is a new SELECT in each round, so a name from its own WITH, as in WITH s AS (SELECT * FROM r), never
+ * keeps the result of an earlier round.
  */
 import type { CommonTable, Select, Query } from '@/app/schema/parser';
-import { createScope, listScopes, type CommonTableEntry, type Context, type Scope } from './context';
+import { createScope, listScopes, markUsed, type CommonTableEntry, type Context, type Scope } from './context';
 import { resolveQuery, resolveSelectOrQuery } from './queries';
 import { strengths } from './sources';
 import type { OutputColumn } from './types';
@@ -68,12 +71,6 @@ function findColumns(context: Context, entry: CommonTableEntry, scopes: readonly
 	owner.usage.isUsed ||= isUsed;
 
 	return columns;
-}
-
-function markUsed(scopes: readonly Scope[]): void {
-	scopes.forEach(({ usage }) => {
-		usage.isUsed = true;
-	});
 }
 
 function resolveCommonTable(

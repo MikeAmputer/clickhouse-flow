@@ -199,6 +199,11 @@ describe('sources of an expression', () => {
 			'aggregate cities.city aggregate customers.name aggregate orders.status',
 		],
 		[
+			'and uses its own table also in a WITH in this subquery',
+			'WITH q AS (WITH p AS (SELECT max(concat(city, n)) AS m FROM cities) SELECT (SELECT m FROM p) AS m) SELECT (SELECT m FROM q) AS x FROM (SELECT status AS n FROM orders) UNION ALL SELECT (SELECT m FROM q) FROM (SELECT name AS n FROM customers)',
+			'aggregate cities.city aggregate customers.name aggregate orders.status',
+		],
+		[
 			'and the name of a dictionary',
 			"WITH 'countries' AS d SELECT dictGet(d, 'title', id) AS x FROM orders UNION ALL SELECT dictGet(d, 'region', id) FROM customers",
 			'derive countries.region derive countries.title derive customers.id derive orders.id',
@@ -1270,18 +1275,24 @@ describe('aliases that are used twice at every level', () => {
 		).toEqual(['id', 'prices']);
 	});
 
-	it.each<[string, (name: string) => string]>([
-		['every SELECT of a UNION', (name) => `SELECT id FROM ${name} UNION ALL SELECT id FROM ${name}`],
+	const nest = (first: string, next: (name: string) => string): string =>
+		Array.from({ length: levels }).reduce<string>(
+			(query, _, index) => `WITH c${index} AS (${query}) ${next(`c${index}`)}`,
+			first,
+		);
+	const unite = (name: string): string => `SELECT id FROM ${name} UNION ALL SELECT id FROM ${name}`;
+
+	it.each<[string, string, (name: string) => string]>([
+		['every SELECT of a UNION', 'SELECT id FROM events', unite],
 		[
 			'FROM and a subquery that returns a value',
+			'SELECT id FROM events',
 			(name) => `SELECT id + (SELECT max(id) FROM ${name}) AS id FROM ${name}`,
 		],
-	])('a WITH in a WITH is resolved once, also if it is used in %s', (_, use) => {
-		const sql: string = Array.from({ length: levels }).reduce<string>(
-			(query, _level, index) => `WITH c${index} AS (${query}) ${use(`c${index}`)}`,
-			'SELECT id FROM events',
-		);
-		const { columns, gaps }: QueryLineage = resolveUpTo(1000, sql);
+		['a UNION over a table with unknown columns', "SELECT id FROM url('http://a')", unite],
+		['a UNION over a query with a virtual column', "SELECT id FROM events WHERE _part = 'a'", unite],
+	])('a WITH in a WITH is resolved once, also if it is used in %s', (_, first, next) => {
+		const { columns, gaps }: QueryLineage = resolveUpTo(1000, nest(first, next));
 
 		expect(gaps).toEqual([]);
 		expect(columns[0].sources.map(({ column }) => column)).toEqual(['id']);
@@ -1293,6 +1304,13 @@ describe('aliases that are used twice at every level', () => {
 			'a lambda with a name in another lambda',
 			`WITH ${chain('(v -> v + id)', (x) => `(v -> ${x}(v) + arrayMap(w -> ${x}(w), tags))`)} SELECT x${levels}(prices) AS r FROM events`,
 		],
+		[
+			'a WITH in a WITH that uses an alias from the first one',
+			nest(
+				'SELECT * FROM events WHERE id > least',
+				(name) => `SELECT * FROM ${name} UNION ALL SELECT * FROM ${name}`,
+			).replace('WITH ', 'WITH 5 AS least, '),
+		],
 	])('stop at the limit in %s', (_, sql) => {
 		expect(resolveUpTo(1000, sql).gaps).toEqual([{ kind: 'too-complex', name: '1000' }]);
 	});
@@ -1300,9 +1318,17 @@ describe('aliases that are used twice at every level', () => {
 	test('the limit does not touch a query that needs fewer steps', () => {
 		const sql = 'SELECT id + 1 AS r FROM events';
 
-		expect(resolveUpTo(3, sql)).toEqual(resolve(sql));
-		expect(resolveUpTo(2, sql).gaps).toEqual([{ kind: 'too-complex', name: '2' }]);
+		expect(resolveUpTo(4, sql)).toEqual(resolve(sql));
+		expect(resolveUpTo(3, sql).gaps).toEqual([{ kind: 'too-complex', name: '3' }]);
 	});
+
+	it.each(['SELECT * FROM cities UNION ALL SELECT * FROM cities', 'FROM cities UNION ALL FROM cities'])(
+		'every SELECT and every column of an asterisk is a step: %s',
+		(sql) => {
+			expect(resolveUpTo(4, sql)).toEqual(resolve(sql));
+			expect(resolveUpTo(3, sql).gaps).toEqual([{ kind: 'too-complex', name: '3' }]);
+		},
+	);
 });
 
 describe('a function that is passed without an arrow', () => {

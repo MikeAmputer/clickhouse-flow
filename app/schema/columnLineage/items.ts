@@ -61,10 +61,14 @@ export function expandMatcher(context: Context, matcher: ColumnsMatcher, environ
 		];
 	}
 
+	const chosen: MatchedColumn[] = chooseColumns(context, matcher, relations, environment);
+
+	context.steps += chosen.length;
+
 	return matcher.transformers
 		.reduce<TransformedColumn[]>(
 			(columns, transformer) => transformColumns(context, columns, transformer, environment),
-			chooseColumns(context, matcher, relations, environment).map((column) => ({ ...column, argument: column })),
+			chosen.map((column) => ({ ...column, argument: column })),
 		)
 		.map(({ name, isNameExact, sources, expressions, explanations }) => ({
 			name,

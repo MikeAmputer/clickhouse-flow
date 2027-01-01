@@ -49,6 +49,7 @@ import {
 	addTableMention,
 	createEnvironment,
 	listScopes,
+	markUsed,
 	type Context,
 	type Environment,
 	type JoinedRelation,
@@ -183,14 +184,16 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 
 	const outsideLambdas: Environment = leaveLambdas(environment, environment.lambdas.length);
 
+	const scopes: Scope[] = listScopes(environment.scope);
+
 	let unknown: Scope | null = null;
 
-	for (const scope of listScopes(environment.scope)) {
-		scope.usage.isUsed = true;
-
+	for (const [index, scope] of scopes.entries()) {
 		const alias: FoundAlias | null = findAlias(identifier, parts, scope.aliases, scope, outsideLambdas);
 
 		if (alias) {
+			markUsed(scopes.slice(0, index + 1));
+
 			return !unknown || scope.withAliases.has(alias.expression)
 				? { ...alias, ...(unknown && { unknown }) }
 				: { kind: 'hidden', unknown, outside: scope.isClosed ? null : alias };
@@ -199,6 +202,8 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 		const found: FoundColumns | null = findInRelations(scope, parts);
 
 		if (found) {
+			markUsed(scopes.slice(0, index + 1));
+
 			const columns: FoundOutside = { kind: 'columns', ...found };
 
 			return unknown && (found.qualifiers === 0 || scope.isClosed)
@@ -208,6 +213,8 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 
 		unknown ??= scope.relations.some(({ relation }) => relation.hasUnknownColumns) ? scope : null;
 	}
+
+	markUsed(scopes.filter(({ isClosed }) => !isClosed));
 
 	return null;
 }

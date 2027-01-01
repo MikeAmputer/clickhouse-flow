@@ -26,7 +26,7 @@
  * hidden too.
  *
  * Some queries still take too long, because an alias means something else in every subquery and in every lambda that calls
- * it. After `maxSteps` expressions the rest is not resolved: a gap.
+ * it. After `maxSteps` steps the rest is not resolved: a gap. A step is an expression, a SELECT or a column that `*` returns.
  */
 import {
 	textOf,
@@ -55,6 +55,7 @@ import {
 	closeAllScopes,
 	findArgumentUse,
 	scopeAround,
+	takeStep,
 	type Context,
 	type Environment,
 	type Relation,
@@ -81,13 +82,9 @@ export function evaluate(context: Context, expression: Expression, environment: 
 		return known.sources;
 	}
 
-	if (context.steps >= context.maxSteps) {
-		addGap(context, 'too-complex', String(context.maxSteps));
-
+	if (!takeStep(context)) {
 		return [];
 	}
-
-	context.steps += 1;
 
 	const sources: ColumnSource[] = evaluateNew(
 		context,
