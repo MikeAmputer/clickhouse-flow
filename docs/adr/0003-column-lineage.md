@@ -218,6 +218,11 @@ An edge between two tables exists only if the schema model has an edge between t
 
 A gap may hide the use of any column of the tables that the object reads. Sometimes we know more. In `untuple(tuple(id, status)) AS t` we do not know which column became `t.1`, but only `id` and `status` go in. Such a gap has `columns`, and does not count for `amount`. The same goes for `unmatched-column`: the missing column must be one that the query returns and the view does not have. If there are too few of those, the gap may hide any column.
 
+Two kinds of gaps explain a missing column, so it does not count for the other tables:
+
+- `unknown-columns`: in `SELECT o.id, l.* FROM shop.orders AS o JOIN other.lost AS l`, the missing columns come from `lost`. `orders.amount` is not used.
+- `too-complex`: the resolver stopped and returned no columns, so there is no `unmatched-column` at all.
+
 `naiveBayesClassifier('shop.words', text)` may use any column of `shop.words`, so its gap has all of them. There is no list of such functions: a function gets this gap if its rule in `functions.ts` says that it reads a dictionary or a `Join` table, but not which columns. An `unsupported` gap with `columns` has a text for each side: `depends on ..., which ch-flow cannot follow` for what the view returns, and `may read it through ...` for a column that goes in.
 
 ### Columns of the `SELECT` around a subquery

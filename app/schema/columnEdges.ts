@@ -385,7 +385,12 @@ function listUnmatchedColumns(
 	unused: readonly OutputColumn[],
 	gaps: readonly LineageGap[],
 ): TableGap[] {
-	const areAmongUnused: boolean = unused.length >= names.length || gaps.some((gap) => gap.columns !== undefined);
+	if (gaps.some(({ kind }) => kind === 'too-complex')) {
+		return [];
+	}
+
+	const areAmongUnused: boolean =
+		unused.length >= names.length || gaps.some((gap) => gap.kind === 'unknown-columns' || gap.columns !== undefined);
 	const columns: ColumnRef[] = unused.flatMap(({ sources }) =>
 		sources.map((source): ColumnRef => ({ table: source.table, column: source.column })),
 	);

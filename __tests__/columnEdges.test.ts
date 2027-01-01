@@ -716,6 +716,28 @@ describe('gaps', () => {
 		unmatched.forEach(({ columns }) => expect(columns?.map(({ column }) => column).join(' ') ?? null).toBe(expected));
 	});
 
+	test('columns are not called missing if the resolver stopped at the limit', () => {
+		const view: TestObject = defineView('v', 'id; amount; status', 'SELECT * FROM (SELECT * FROM shop.orders)');
+
+		expect(describeGaps(resolveUpTo(4, orders, view))).toEqual(['v: too-complex 4']);
+		expect(describeGaps(resolve(orders, view))).toEqual([]);
+	});
+
+	it.each(['other.lost', "s3('http://a/b.csv')"])(
+		'a column that is not found comes from the table with unknown columns, and not from the others: %s',
+		(table) => {
+			const { gaps }: ColumnLineage = resolve(
+				orders,
+				defineView('v', 'id; x; y', `SELECT o.id, l.* FROM shop.orders AS o JOIN ${table} AS l ON l.x = o.id`),
+			);
+
+			expect(gaps.filter(({ kind }) => kind === 'unmatched-column')).toEqual([
+				{ table: 'shop.v', kind: 'unmatched-column', name: 'x', columns: [] },
+				{ table: 'shop.v', kind: 'unmatched-column', name: 'y', columns: [] },
+			]);
+		},
+	);
+
 	test('a table that is not loaded', () => {
 		const lineage: ColumnLineage = resolve(defineView('v', 'id', 'SELECT id FROM shop.lost'));
 
