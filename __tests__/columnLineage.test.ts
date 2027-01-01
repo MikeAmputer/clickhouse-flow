@@ -599,6 +599,18 @@ describe('arguments of table functions', () => {
 		["SELECT number FROM numbers(joinGet('rates', 'rate', 'EUR'))", ['filter default.rates.rate']],
 		["SELECT number FROM numbers((SELECT count() FROM orders WHERE status = 'paid'))", ['filter orders.status']],
 		['SELECT explain FROM (EXPLAIN SELECT id FROM orders WHERE amount > 1)', []],
+		[
+			"SELECT t.id FROM orders AS t WHERE t.id IN (SELECT t.status FROM file('a.csv'))",
+			['filter file().t.status', 'filter orders.id'],
+		],
+		[
+			"WITH q AS (SELECT t.status AS s FROM file('a.csv')) SELECT t.id FROM orders AS t JOIN q ON t.id = q.s",
+			['join file().t.status', 'join orders.id'],
+		],
+		[
+			"SELECT f.m FROM orders AS t LEFT JOIN LATERAL (SELECT max(a) AS m FROM file('a.csv') WHERE b = t.status) AS f ON true",
+			['filter file().b', 'filter orders.status'],
+		],
 		["SELECT * FROM viewExplain('EXPLAIN', '', (SELECT id FROM orders WHERE amount > 1))", []],
 		[
 			`SELECT o.id FROM orders AS o JOIN numbers(${top}) AS n ON n.number = o.amount`,

@@ -230,9 +230,11 @@ ClickHouse looks for `status` in `merge()` first, and then in `orders`. If we kn
 
 Most subqueries only use their own columns, so there is no such gap if:
 
-- the subquery is in `IN`, `FROM` or `JOIN`. ClickHouse refuses columns from outside there. Only `LATERAL` allows them, but it is experimental, and we do not follow it.
+- the subquery is in `IN`, `FROM` or `JOIN`. ClickHouse refuses columns from outside there, except after `JOIN LATERAL`. So in `FROM orders AS t JOIN (SELECT t.status FROM s3(...))`, `t` is a column of `s3()`.
 - a loaded table that the function may read has the column. Then the function has it too.
 - the query certainly uses the column in another place. The view depends on it anyway.
+
+For a name from `WITH`, it matters where the name is used, and not where it is declared. With `q AS (SELECT max(status) AS m FROM s3(...))`, `orders.status` is possible in `SELECT (SELECT m FROM q) FROM orders`, but not in `FROM orders JOIN q` or `id IN q`. If a `SELECT` between the two places has the same name again, ClickHouse takes that one. We take the outer one, because queries like this are rare, and following them would need much more work.
 
 ### Columns that may be read
 

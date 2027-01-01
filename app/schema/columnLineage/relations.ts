@@ -239,12 +239,15 @@ function addConditions(context: Context, scope: Scope, { conditions }: SourceEle
 }
 
 function createRelation(context: Context, element: SourceElement, scope: Scope): Relation {
-	const { source, columnNames }: SourceElement = element;
+	const { source, columnNames, joinModifiers }: SourceElement = element;
 	const alias: string | null = element.alias?.text ?? null;
 
 	switch (source.kind) {
-		case 'subquery':
-			return createQueryRelation(resolveQuery(context, source.query, closeScope(scope)), alias, columnNames);
+		case 'subquery': {
+			const outside: Scope = joinModifiers.includes('LATERAL') ? scope : closeScope(scope);
+
+			return createQueryRelation(resolveQuery(context, source.query, outside), alias, columnNames);
+		}
 		case 'table':
 			return createNamedRelation(context, source, alias, columnNames, scope);
 		case 'function':
@@ -285,7 +288,7 @@ function createNamedRelation(
 	columnNames: readonly Name[],
 	scope: Scope,
 ): Relation {
-	const common: OutputColumn[] | null = database || isString ? null : findCommonTable(context, name, scope);
+	const common: OutputColumn[] | null = database || isString ? null : findCommonTable(context, name, closeScope(scope));
 
 	if (common) {
 		return createQueryRelation(common, alias, columnNames, name);

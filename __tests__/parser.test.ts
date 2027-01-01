@@ -273,6 +273,7 @@ describe('queries', () => {
 		['a GLOBAL ANY LEFT JOIN b USING (id)', ['GLOBAL', 'ANY', 'LEFT'], true],
 		['a FULL OUTER JOIN b ON a.id = b.id', ['FULL', 'OUTER'], false],
 		['a JOIN b USING id', [], true],
+		['a LEFT JOIN LATERAL (SELECT 1) AS b ON true', ['LEFT', 'LATERAL'], false],
 		['a, b', [], false],
 	])('reads the kind of the join in %s', (sql, joinModifiers, isUsing) => {
 		expect(readSelect(`SELECT 1 FROM ${sql}`).tables[1]).toMatchObject({ joinModifiers, isUsing });

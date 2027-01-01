@@ -675,6 +675,7 @@ function parseNextTable(cursor: Cursor, aliasMode: AliasMode): TableElement | nu
 
 	if (cursor.isKeyword('LATERAL') && cursor.isSymbol('(', 1)) {
 		cursor.advance();
+		modifiers.push('LATERAL');
 	}
 
 	return parseSourceOrSkip(cursor, 'join', aliasMode, modifiers);

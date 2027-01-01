@@ -945,6 +945,18 @@ describe('gaps', () => {
 				"SELECT x FROM (SELECT p.paid + 1 AS n, (SELECT max(a) FROM file('a.csv') WHERE b = n) AS x FROM shop.visits AS p)",
 				'n: shop.visits.paid, not file()',
 			],
+			[
+				"SELECT f.m AS x FROM shop.visits AS v LEFT JOIN LATERAL (SELECT max(a) AS m FROM file('a.csv') WHERE b = paid) AS f ON true",
+				'paid: shop.visits.paid, not file()',
+			],
+			[
+				"WITH q AS (SELECT max(status) AS m FROM file('a.csv')) SELECT (SELECT m FROM q) AS x FROM shop.visits",
+				'status: shop.visits.status, not file()',
+			],
+			[
+				"WITH q AS (SELECT max(status) AS m FROM file('a.csv')) SELECT (SELECT m FROM q) AS x FROM shop.visits WHERE id IN q",
+				'status: shop.visits.status, not file()',
+			],
 		])('is a gap with this column: %s', (query, expected) => {
 			expect(listAmbiguous(query)).toEqual([expected]);
 		});
@@ -975,6 +987,15 @@ describe('gaps', () => {
 			[
 				'of JOIN',
 				"SELECT v.id AS x FROM shop.visits AS v JOIN (SELECT id, status FROM file('a.csv')) AS f ON v.id = f.id",
+			],
+			[
+				'of WITH in JOIN',
+				"WITH f AS (SELECT id, status FROM file('a.csv')) SELECT v.id AS x FROM shop.visits AS v JOIN f ON v.id = f.id",
+			],
+			['of WITH in IN', "WITH f AS (SELECT status FROM file('a.csv')) SELECT id AS x FROM shop.visits WHERE id IN f"],
+			[
+				'of a WITH that reads another one',
+				'WITH f AS (SELECT status FROM other.gone), g AS (SELECT status FROM f) SELECT id AS x FROM shop.visits WHERE id IN g',
 			],
 			['of view()', "SELECT v.id AS x FROM shop.visits AS v, view(SELECT status FROM file('a.csv')) AS f"],
 		])('is no gap because %s', (_, query) => {

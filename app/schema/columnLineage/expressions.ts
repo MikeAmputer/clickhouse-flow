@@ -293,7 +293,8 @@ function findSetSources(context: Context, set: Identifier, environment: Environm
 	}
 
 	const columns: readonly OutputColumn[] | null =
-		(relation && listAsteriskColumns(relation.columns)) ?? (isWord ? findCommonTable(context, parts[0], scope) : null);
+		(relation && listAsteriskColumns(relation.columns)) ??
+		(isWord ? findCommonTable(context, parts[0], closeAllScopes(scope)) : null);
 
 	if (columns) {
 		addSetMeaning(context, set, 'local');

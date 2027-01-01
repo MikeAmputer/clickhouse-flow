@@ -20,7 +20,8 @@
  *
  * Such a name is `hidden`, if a SELECT around it has it too. `unknown` is the SELECT that may have it. If it does not, the
  * name is a column of the SELECT around it, `outside`. We do not know which one it is, so this is a gap with the columns from
- * outside. Nothing outside is possible in a subquery in FROM, JOIN or IN: ClickHouse refuses it.
+ * outside. Nothing outside is possible in a subquery in FROM, JOIN or IN: ClickHouse refuses it, except after
+ * JOIN LATERAL. So in FROM orders AS t JOIN (SELECT t.status FROM s3(...)), `t` is a column of s3() and not the table.
  *
  * In one table, a name with dots is tried as the whole name of a column, then without the table in front of it, and
  * then as a part of a column: payload.user of a JSON column `payload`, or `items` of the Nested columns `items.sku`.
@@ -198,7 +199,7 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 		if (found) {
 			const columns: FoundOutside = { kind: 'columns', ...found };
 
-			return unknown && found.qualifiers === 0
+			return unknown && (found.qualifiers === 0 || scope.isClosed)
 				? { kind: 'hidden', unknown, outside: scope.isClosed ? null : columns }
 				: columns;
 		}

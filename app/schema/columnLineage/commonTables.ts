@@ -6,8 +6,12 @@
  * query is resolved again until nothing changes: in SELECT b, c, c + 1 FROM r the third column reaches the first one only
  * after two rounds.
  *
- * A result is kept in the SELECT that declares the name. A recursive query is a new SELECT in each round, so a name from its
- * own WITH, as in WITH s AS (SELECT * FROM r), never keeps the result of an earlier round.
+ * The place where the name is used decides which columns from outside its query may use. After FROM orders JOIN q there are
+ * none, but in SELECT (SELECT m FROM q) FROM orders it may use the columns of orders.
+ *
+ * Results are kept in the SELECT that declares the name, one for each combination of open and closed SELECTs around it. A
+ * recursive query is a new SELECT in each round, so a name from its own WITH, as in WITH s AS (SELECT * FROM r), never keeps
+ * the result of an earlier round.
  */
 import type { CommonTable, Select, Query } from '@/app/schema/parser';
 import { createScope, listScopes, type CommonTableEntry, type Context, type Scope } from './context';
@@ -26,9 +30,14 @@ export function findCommonTable(context: Context, name: string, scope: Scope): O
 		const found = owner.commonTables.get(name);
 
 		if (found && !context.openCommonTables.has(found.element)) {
-			found.columns ??= resolveCommonTable(context, found, owner);
+			const visible: string = listScopes(owner)
+				.map(({ isClosed }) => (isClosed ? 'closed' : 'open'))
+				.join();
+			const columns: OutputColumn[] = found.columns.get(visible) ?? resolveCommonTable(context, found, owner);
 
-			return found.columns;
+			found.columns.set(visible, columns);
+
+			return columns;
 		}
 	}
 
