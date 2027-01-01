@@ -45,6 +45,7 @@ import {
 	addGap,
 	addSetMeaning,
 	addTableMention,
+	closeAllScopes,
 	findArgumentUse,
 	scopeAround,
 	type Context,
@@ -190,12 +191,14 @@ function evaluateCall(context: Context, call: FunctionCall, environment: Environ
 		addGap(context, 'unsupported', textOf(context.sql, call));
 	}
 
+	const environmentOf = (value: Expression): Environment =>
+		value === reading.setQuery
+			? { ...environment, scope: closeAllScopes(scope) }
+			: reading.functions.includes(value)
+				? enterFunction(value, environment)
+				: environment;
 	const evaluateValues = (values: readonly Expression[]): ColumnSource[] =>
-		mergeSources(
-			values.flatMap((value) =>
-				evaluate(context, value, reading.functions.includes(value) ? enterFunction(value, environment) : environment),
-			),
-		);
+		mergeSources(values.flatMap((value) => evaluate(context, value, environmentOf(value))));
 	const setSources: ColumnSource[] | null = reading.set && findSetSources(context, reading.set, environment);
 	const sources: ColumnSource[] = [
 		...evaluateValues([

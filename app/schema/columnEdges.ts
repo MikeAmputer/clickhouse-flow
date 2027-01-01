@@ -416,15 +416,15 @@ function composeGaps(
 		return { table: fullName, ...gap, ...(mayRead && { mayRead }) };
 	};
 
+	const isInside = ({ kind, mayRead }: TableGap): boolean =>
+		kind === 'ambiguous-name' &&
+		mayRead !== undefined &&
+		[...tables.entries.keys()].some((name) =>
+			tables.catalog(name)?.some((column) => mayRead({ table: name, column: column.name })),
+		);
+
 	return [
-		...gaps.map(({ reads = [], ...gap }) =>
-			compose(
-				gap.kind === 'unresolved-name' && reads.length > 0
-					? { ...gap, from: [...new Set(reads.map(({ call }) => `${call.name}()`))] }
-					: gap,
-				reads,
-			),
-		),
+		...gaps.map(({ reads = [], ...gap }) => compose(gap, reads)).filter((gap) => !isInside(gap)),
 		...outsideReads.map((read) => compose({ kind: 'external-source', name: `${read.call.name}()` }, [read])),
 	];
 }

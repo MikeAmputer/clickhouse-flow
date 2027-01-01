@@ -14,7 +14,8 @@
  * a Tuple with an element `id`, ClickHouse takes the element, and we do not know the types.
  *
  * It follows the name rules of the analyzer of ClickHouse with its default settings, and is compared with a real server
- * by dev/tests/columnLineage. What it cannot follow is listed in `gaps`: it never guesses.
+ * by dev/tests/columnLineage. What it cannot follow is listed in `gaps`: it never guesses. An `ambiguous-name` is left out if
+ * the query certainly uses these columns in another place.
  */
 import { findExpressionNames, findQueryNames, type NameUse } from '@/app/schema/names';
 import type { Expression, FunctionCall, Query } from '@/app/schema/parser';
@@ -26,9 +27,11 @@ import { createTableRelation } from './relations';
 import { listOutsideReads } from './sources';
 import type {
 	Catalog,
+	ColumnRef,
 	ColumnSource,
 	ExpressionLineage,
 	Influence,
+	LineageGap,
 	NameDatabases,
 	OutputColumn,
 	QueryLineage,
@@ -57,8 +60,15 @@ export function resolveQueryColumns(
 			[...columns.flatMap(({ sources }) => sources), ...influences],
 			listRemoteCalls(context).filter((call) => !hasGap(context, call)),
 		),
-		gaps: [...context.gaps.values()],
+		gaps: listGaps(context, [...columns.flatMap(({ sources }) => sources), ...influences]),
 	};
+}
+
+function listGaps({ gaps }: Context, used: readonly ColumnRef[]): LineageGap[] {
+	const isUsed = ({ table, column }: ColumnRef): boolean =>
+		used.some((known) => known.table === table && known.column === column);
+
+	return [...gaps.values()].filter(({ kind, columns }) => kind !== 'ambiguous-name' || !columns?.every(isUsed));
 }
 
 function listRemoteCalls({ relations }: Context): FunctionCall[] {

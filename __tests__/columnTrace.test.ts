@@ -246,6 +246,18 @@ describe('traceColumn', () => {
 	});
 });
 
+test('a column that a subquery may use counts only for this column', () => {
+	const flow: ColumnFlow = composeFlow([], {
+		tables: [['orders', 'v']],
+		gaps: [
+			{ table: 'v', kind: 'ambiguous-name', name: 'status', columns: [toRef('orders.status')], from: ['merge()'] },
+		],
+	});
+
+	expect(traceColumn(flow, toRef('orders.status')).downstream.gaps).toHaveLength(1);
+	expect(traceColumn(flow, toRef('orders.amount')).downstream.gaps).toEqual([]);
+});
+
 describe('tables that are not loaded', () => {
 	const trace = (gap: TableGap, start: string): Record<'upstream' | 'downstream', TableGap[]> => {
 		const { upstream, downstream } = traceColumn(composeFlow(sales, { gaps: [gap] }), toRef(start));
@@ -740,6 +752,9 @@ test('a function that may read a loaded table is not called outside of the schem
 	);
 	expect(describe({ kind: 'unresolved-name', name: 'amount', from: ['merge()', 's3()'], mayRead })[0]).toBe(
 		'uses amount, which may come from merge() or s3()',
+	);
+	expect(describe({ kind: 'ambiguous-name', name: 'amount', from: ['merge()'] })[0]).toBe(
+		'may use amount in a subquery, if merge() has no such column',
 	);
 });
 

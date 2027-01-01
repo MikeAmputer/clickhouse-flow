@@ -18,7 +18,9 @@
  *   SELECT (SELECT max(orders.amount) FROM merge('shop', '^refunds')) FROM orders      amount of orders
  *   WITH today() AS day SELECT (SELECT max(id) FROM merge(...) WHERE day > 5)    the name from WITH, and maybe merge()
  *
- * Such a name is `hidden`, if a SELECT around it has it too. `unknown` is the SELECT that may have it.
+ * Such a name is `hidden`, if a SELECT around it has it too. `unknown` is the SELECT that may have it. If it does not, the
+ * name is a column of the SELECT around it, `outside`. We do not know which one it is, so this is a gap with the columns from
+ * outside. Nothing outside is possible in a subquery in FROM, JOIN or IN: ClickHouse refuses it.
  *
  * In one table, a name with dots is tried as the whole name of a column, then without the table in front of it, and
  * then as a part of a column: payload.user of a JSON column `payload`, or `items` of the Nested columns `items.sku`.
@@ -80,8 +82,15 @@ type FoundAlias = {
 	unknown?: Scope;
 };
 
-export type FoundName =
-	{ kind: 'lambda-argument' } | FoundAlias | ({ kind: 'columns' } & FoundColumns) | { kind: 'hidden'; unknown: Scope };
+type FoundOutside = FoundAlias | ({ kind: 'columns' } & FoundColumns);
+
+type HiddenName = {
+	kind: 'hidden';
+	unknown: Scope;
+	outside: FoundOutside | null;
+};
+
+export type FoundName = { kind: 'lambda-argument' } | FoundOutside | HiddenName;
 
 export function readParts({ parts }: Identifier): string[] {
 	return parts.map(({ text }) => text);
@@ -109,6 +118,8 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 			addTableMention(context, identifier, name.relation, name.qualifiers);
 
 			return name.sources;
+		case 'hidden':
+			addAmbiguousName(context, identifier, name);
 	}
 
 	const parts: string[] = readParts(identifier);
@@ -131,10 +142,29 @@ export function resolveIdentifier(context: Context, identifier: Identifier, envi
 	if (!environment.hasOnlyConstants && !environment.outerArguments.has(parts[0])) {
 		const reads: OutsideRead[] = listOutsideReads(possible);
 
-		addGap(context, 'unresolved-name', parts.join('.'), reads.length > 0 ? { reads } : {});
+		addGap(context, 'unresolved-name', parts.join('.'), reads.length > 0 ? { reads, from: listTables(possible) } : {});
 	}
 
 	return [];
+}
+
+function addAmbiguousName(context: Context, identifier: Identifier, { unknown, outside }: HiddenName): void {
+	if (!outside) {
+		return;
+	}
+
+	const parts: string[] = readParts(identifier);
+	const possible: ColumnSource[] = listPossibleSources(unknown, parts);
+
+	addGap(context, 'ambiguous-name', parts.join('.'), {
+		columns: outside.kind === 'alias' ? evaluate(context, outside.expression, outside.environment) : outside.sources,
+		reads: listOutsideReads(possible),
+		from: listTables(possible),
+	});
+}
+
+function listTables(sources: readonly ColumnSource[]): string[] {
+	return [...new Set(sources.map(({ table }) => table))];
 }
 
 export function findName(identifier: Identifier, environment: Environment): FoundName | null {
@@ -160,13 +190,17 @@ export function findName(identifier: Identifier, environment: Environment): Foun
 		if (alias) {
 			return !unknown || scope.withAliases.has(alias.expression)
 				? { ...alias, ...(unknown && { unknown }) }
-				: { kind: 'hidden', unknown };
+				: { kind: 'hidden', unknown, outside: scope.isClosed ? null : alias };
 		}
 
 		const found: FoundColumns | null = findInRelations(scope, parts);
 
 		if (found) {
-			return unknown && found.qualifiers === 0 ? { kind: 'hidden', unknown } : { kind: 'columns', ...found };
+			const columns: FoundOutside = { kind: 'columns', ...found };
+
+			return unknown && found.qualifiers === 0
+				? { kind: 'hidden', unknown, outside: scope.isClosed ? null : columns }
+				: columns;
 		}
 
 		unknown ??= scope.relations.some(({ relation }) => relation.hasUnknownColumns) ? scope : null;

@@ -37,6 +37,7 @@ import { createConstantEnvironment } from './constants';
 import { evaluateAll } from './expressions';
 import {
 	addGap,
+	closeScope,
 	createEnvironment,
 	findArgumentUse,
 	type Context,
@@ -243,7 +244,7 @@ function createRelation(context: Context, element: SourceElement, scope: Scope):
 
 	switch (source.kind) {
 		case 'subquery':
-			return createQueryRelation(resolveQuery(context, source.query, scope), alias, columnNames);
+			return createQueryRelation(resolveQuery(context, source.query, closeScope(scope)), alias, columnNames);
 		case 'table':
 			return createNamedRelation(context, source, alias, columnNames, scope);
 		case 'function':
@@ -302,7 +303,7 @@ function createFunctionRelation(context: Context, call: FunctionCall, alias: str
 	addArguments(context, call, scope);
 
 	if (returnedQuery) {
-		const relation: Relation = createQueryRelation(resolveQuery(context, returnedQuery, scope), alias, []);
+		const relation: Relation = createQueryRelation(resolveQuery(context, returnedQuery, closeScope(scope)), alias, []);
 
 		return returnedCall
 			? addOtherSources(relation, createFunctionRelation(context, returnedCall, null, scope))

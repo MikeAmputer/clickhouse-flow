@@ -25,8 +25,10 @@
  *
  *   missing-table     a table that is not loaded
  *   unknown-columns   a table function read with `*`, whose columns are not known: s3(). `reads` has that function
- *   unresolved-name   a name in the query that is not a known column. `reads` has the table functions that may have it, if
- *                     there are more than one
+ *   unresolved-name   a name in the query that is not a known column. `reads` and `from` have the table functions that may
+ *                     have it, if there are more than one
+ *   ambiguous-name    a name in a subquery that may be a column of the SELECT around it. `from` are the tables and
+ *                     functions in the subquery that may have it too, and come first. See identifiers.ts
  *   unsupported       text that the resolver does not follow, or an engine
  *   unmatched-column  a column of a view that its query does not return
  *   unreadable        text that the parser could not read
@@ -74,6 +76,7 @@ export type GapKind =
 	| 'missing-table'
 	| 'unknown-columns'
 	| 'unresolved-name'
+	| 'ambiguous-name'
 	| 'unsupported'
 	| 'unmatched-column'
 	| 'unreadable'
@@ -84,6 +87,7 @@ export type LineageGap = {
 	name: string;
 	reads?: OutsideRead[];
 	columns?: ColumnRef[];
+	from?: string[];
 };
 
 export type ExplainedClause = 'ARRAY JOIN' | 'INTERPOLATE';

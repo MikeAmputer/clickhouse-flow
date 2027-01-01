@@ -81,6 +81,7 @@ export type CallReading = {
 	tableName: Expression | null;
 	tableColumns: string[] | null;
 	set: Identifier | null;
+	setQuery: Expression | null;
 	countedQuery: Query | null;
 	multipliesRows: boolean;
 	isStreamTime: boolean;
@@ -145,7 +146,7 @@ export const functionRules: readonly FunctionRule[] = [
 		table: { kind: 'table', position: 0, form: 'by-count', separateAt: [2] },
 		rowsFrom: 0,
 	},
-	{ names: ['view'], returnsQuery: true },
+	{ names: ['view', 'obfuscate'], returnsQuery: true },
 	{ names: ['viewIfPermitted'], returnsQuery: true, rowsFrom: 1 },
 	{
 		names: [
@@ -343,7 +344,8 @@ export function readCall(call: FunctionCall): CallReading {
 	const rule: FunctionRule | null = findFunctionRule(call.name);
 	const args: readonly Expression[] = call.arguments ?? [];
 	const tableName: Expression | null = findNameArgument(call, rule?.table ?? null);
-	const set: Identifier | null = findSet(args, rule);
+	const setArgument: Expression | null = findSet(args, rule);
+	const set: Identifier | null = isSetName(setArgument) ? setArgument : null;
 	const counted: Expression | undefined = rule?.countsRows ? args[0] : undefined;
 	const isChooser = (position: number): boolean =>
 		rule?.isChooser
@@ -361,6 +363,7 @@ export function readCall(call: FunctionCall): CallReading {
 		tableName,
 		tableColumns: rule?.columnsAt === undefined ? null : readStrings(args[rule.columnsAt]),
 		set,
+		setQuery: setArgument?.kind === 'subquery' ? setArgument : null,
 		countedQuery: counted?.kind === 'subquery' ? counted.query : null,
 		multipliesRows: rule?.multipliesRows ?? false,
 		isStreamTime: rule?.isStreamTime === true && call.arguments?.length === 0,
@@ -449,12 +452,10 @@ function matches({ ignoresCase }: FunctionRule, pattern: string, name: string): 
 	return name === pattern || (ignoresCase === true && name.toLowerCase() === pattern);
 }
 
-function findSet(args: readonly Expression[], rule: FunctionRule | null): Identifier | null {
-	const set: Expression | undefined = rule?.setAt !== undefined && args.length === 2 ? args[rule.setAt] : undefined;
-
-	return isSetName(set) ? set : null;
+function findSet(args: readonly Expression[], rule: FunctionRule | null): Expression | null {
+	return rule?.setAt !== undefined && args.length === 2 ? args[rule.setAt] : null;
 }
 
-export function isSetName(expression: Expression | undefined): expression is Identifier {
+export function isSetName(expression: Expression | null | undefined): expression is Identifier {
 	return expression?.kind === 'identifier' && expression.parts.length <= 2;
 }

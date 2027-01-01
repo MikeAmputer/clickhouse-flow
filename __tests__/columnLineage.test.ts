@@ -613,6 +613,14 @@ describe('arguments of table functions', () => {
 		]);
 	});
 
+	test.each(['view', 'obfuscate'])('the rows of the query in %s() are the result', (name) => {
+		expect(describeColumns(`SELECT * FROM ${name}(SELECT id, amount * 2 AS a FROM orders)`)).toEqual([
+			'id: copy orders.id',
+			'a: derive orders.amount',
+		]);
+		expect(resolve(`SELECT * FROM ${name}(SELECT id FROM orders)`).influences).toEqual([]);
+	});
+
 	test('a query is not the result of a function that only takes a value from it', () => {
 		expect(resolve(`SELECT * FROM url(${top})`)).toMatchObject({
 			columns: [],

@@ -205,6 +205,7 @@ An edge between two tables exists only if the schema model has an edge between t
 | `external-source` | `SELECT id FROM remote(...)`, also if it only filters or joins the rows. As in the schema model, `remote` and `cluster` are not linked, because the table may be on another server. |
 | `other-server` | A dictionary with `HOST`, `ENGINE = Remote` |
 | `unresolved-name` | A name that is not a known column, or that may come from several table functions |
+| `ambiguous-name` | A name in a subquery that may be a column of the function there, or of the `SELECT` around it. See [below](#columns-of-the-select-around-a-subquery) |
 | `unmatched-column` | A column of a view that its query does not return |
 | `unsupported` | `untuple(...)`, pipes, `dictGet(concat('shop', '.countries'), ...)`, `timeAttribute()` and `windowStart()` of a `STREAM`, the inner tables of `TimeSeries`, `ENGINE = Merge` and `ENGINE = Alias` |
 | `unreadable` | Text that the parser could not read |
@@ -213,6 +214,20 @@ An edge between two tables exists only if the schema model has an edge between t
 ### Columns that a gap may hide
 
 A gap may hide the use of any column of the tables that the object reads. Sometimes we know more. In `untuple(tuple(id, status)) AS t` we do not know which column became `t.1`, but only `id` and `status` go in. Such a gap has `columns`, and does not count for `amount`. The same goes for `unmatched-column`: the missing column must be one that the query returns and the view does not have. If there are too few of those, the gap may hide any column.
+
+### Columns of the `SELECT` around a subquery
+
+```sql
+SELECT (SELECT max(id) FROM merge('shop', '^src') WHERE id = status) FROM shop.orders
+```
+
+ClickHouse looks for `status` in `merge()` first, and then in `orders`. If we know the columns inside, we do the same and make an edge. Here we do not know them, so there is no edge to either side. The function has a gap with `mayRead`, and `orders.status` has an `ambiguous-name` with `columns`. Without it, `status` would look unused, although the view may fail when it is dropped.
+
+Most subqueries only use their own columns, so there is no such gap if:
+
+- the subquery is in `IN`, `FROM` or `JOIN`. ClickHouse refuses columns from outside there. Only `LATERAL` allows them, but it is experimental, and we do not follow it.
+- a loaded table that the function may read has the column. Then the function has it too.
+- the query certainly uses the column in another place. The view depends on it anyway.
 
 ### Columns that may be read
 
@@ -230,7 +245,7 @@ Four cases need more care:
 |---|---|
 | `SELECT amount FROM merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r ON ...` | `amount` of both tables. We do not know which one it is, so the gap has the reads of both functions |
 | `remote('host', view(SELECT amount FROM shop.orders WHERE status = 'paid'))` | `amount` and `status`. The query is resolved on its own, and everything that it reads counts, also if the outer query only counts the rows. It has no edges, because it runs on another server |
-| `SELECT (SELECT max(amount) FROM merge('shop', '^refunds$')) FROM orders` | `amount` of `refunds`. ClickHouse looks into the inner `SELECT` first, so we do not take `orders.amount`. To use a column of the outer table, the query must name it: `orders.amount`. A name from the outer `WITH` keeps its meaning, and the function counts too |
+| `SELECT (SELECT max(amount) FROM merge('shop', '^refunds$')) FROM orders` | `amount` of `refunds`. ClickHouse looks into the inner `SELECT` first, and `refunds` has `amount`, so we do not take `orders.amount`. A name from the outer `WITH` keeps its meaning, and the function counts too |
 | `mergeTreeIndex('shop', 'orders')` | The table has a link, but the function returns other columns. So the columns with the same names count, and there are no edges |
 
 `loop(shop.orders)` returns the columns of the table, so it has normal edges. `loop(view(SELECT ...))` is read as the query inside, and in `viewIfPermitted(SELECT ... ELSE loop(shop.orders))` a column may come from both parts.

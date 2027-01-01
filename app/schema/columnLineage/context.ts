@@ -5,7 +5,8 @@
  *                 `argumentUses` are the names of dictionaries and Join tables in arguments, as names.ts read them, by
  *                 the start of the argument. `relations` are found by their start in FROM
  *   Scope         one SELECT: what it reads, its aliases and its WITH. `withAliases` are the aliases that come from WITH,
- *                 and `parent` is the SELECT around it
+ *                 and `parent` is the SELECT around it. If this is `isClosed`, ClickHouse lets nobody use its columns
+ *                 from here, because the subquery is in FROM, JOIN or IN
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
@@ -75,6 +76,7 @@ export type Scope = {
 	windows: Map<string, WindowDefinition>;
 	resolved: Map<Expression, Resolved>;
 	resolving: ReadonlySet<Expression>;
+	isClosed?: boolean;
 };
 
 export type LambdaLevel = {
@@ -165,6 +167,14 @@ export function scopeAround({ scope, resolving }: Environment): Scope {
 	return { ...scope, resolving };
 }
 
+export function closeScope(scope: Scope): Scope {
+	return { ...scope, isClosed: true };
+}
+
+export function closeAllScopes(scope: Scope): Scope {
+	return closeScope({ ...scope, parent: scope.parent && closeAllScopes(scope.parent) });
+}
+
 export function addCommonTables(scope: Scope, { with: elements, isRecursive }: Select): void {
 	elements.forEach((element) => {
 		if (element.kind === 'common-table') {
@@ -181,13 +191,19 @@ export function addGap(
 	{ gaps }: Context,
 	kind: GapKind,
 	name: string,
-	{ reads, columns }: Pick<LineageGap, 'reads' | 'columns'> = {},
+	{ reads, columns, from }: Pick<LineageGap, 'reads' | 'columns' | 'from'> = {},
 ): void {
 	const key: string = JSON.stringify([kind, name, reads?.map(({ call }) => call.start)]);
 	const known: LineageGap | undefined = gaps.get(key);
 	const all: ColumnRef[] | undefined = known ? columns && known.columns && [...known.columns, ...columns] : columns;
 
-	gaps.set(key, { kind, name, ...(reads && { reads }), ...(all && { columns: listUniqueColumns(all) }) });
+	gaps.set(key, {
+		kind,
+		name,
+		...(reads && { reads }),
+		...(all && { columns: listUniqueColumns(all) }),
+		...(from && { from }),
+	});
 }
 
 function listUniqueColumns(columns: readonly ColumnRef[]): ColumnRef[] {

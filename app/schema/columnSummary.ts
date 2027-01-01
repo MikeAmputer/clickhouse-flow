@@ -85,7 +85,9 @@ export function summarizeGaps(gaps: readonly TableGap[], direction: TraceDirecti
 	return [...new Map(summaries.map((summary) => [JSON.stringify(summary), summary])).values()];
 }
 
-function describeGap({ kind, name, from, mayRead }: TableGap, direction: TraceDirection): string {
+function describeGap({ kind, name, from = [], mayRead }: TableGap, direction: TraceDirection): string {
+	const places: string = new Intl.ListFormat('en', { type: 'disjunction' }).format(from);
+
 	if (mayRead && (kind === 'external-source' || kind === 'unknown-columns')) {
 		return direction === 'downstream' ? `may read it through ${name}` : `reads ${name}, which may read loaded tables`;
 	}
@@ -104,9 +106,9 @@ function describeGap({ kind, name, from, mayRead }: TableGap, direction: TraceDi
 		case 'other-server':
 			return `reads ${name ? `${name} on another server` : 'another server'}, which is outside of the loaded schema`;
 		case 'unresolved-name':
-			return from
-				? `uses ${name}, which may come from ${new Intl.ListFormat('en', { type: 'disjunction' }).format(from)}`
-				: `uses ${name}, which is not a known column`;
+			return places ? `uses ${name}, which may come from ${places}` : `uses ${name}, which is not a known column`;
+		case 'ambiguous-name':
+			return `may use ${name} in a subquery, if ${places} has no such column`;
 		case 'unmatched-column':
 			return `has the column ${name}, which was not found in its query`;
 		case 'unsupported':

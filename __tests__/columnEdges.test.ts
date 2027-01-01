@@ -744,6 +744,83 @@ describe('gaps', () => {
 		expect(listPassed(lineage.gaps[0].mayRead, objects)).toEqual(['refunds.amount']);
 	});
 
+	describe('a column that a subquery may take from the table around it', () => {
+		const objects: TestObject[] = [
+			defineTable('visits', 'id; paid; status'),
+			defineTable('src', 'id; k'),
+			defineTable('refunds', 'id; status'),
+		];
+		const listAmbiguous = (query: string): string[] =>
+			resolve(...objects, defineView('v', 'x', query)).gaps.flatMap(({ kind, name, columns, from }) =>
+				kind === 'ambiguous-name'
+					? [
+							`${name}: ${columns?.map(({ table, column }) => `${table}.${column}`).join(', ')}, not ${from?.join(', ')}`,
+						]
+					: [],
+			);
+
+		test.each([
+			[
+				"SELECT (SELECT max(id) FROM merge('shop', '^src') WHERE id = status) AS x FROM shop.visits",
+				'status: shop.visits.status, not merge()',
+			],
+			[
+				'SELECT id AS x FROM shop.visits WHERE EXISTS (SELECT 1 FROM other.gone AS g WHERE g.k = paid)',
+				'paid: shop.visits.paid, not other.gone',
+			],
+			[
+				"SELECT (SELECT max(g.id) FROM file('a.csv') AS g, other.gone WHERE paid = 1) AS x FROM shop.visits",
+				'paid: shop.visits.paid, not file(), other.gone',
+			],
+			[
+				"SELECT (SELECT max(m) FROM (SELECT a AS m FROM file('a.csv') WHERE b = paid)) AS x FROM shop.visits",
+				'paid: shop.visits.paid, not file()',
+			],
+			[
+				"WITH paid - 1 AS low SELECT (SELECT max(k) FROM file('a.csv') WHERE k > low) AS x FROM shop.visits",
+				'paid: shop.visits.paid, not file()',
+			],
+			[
+				"SELECT x FROM (SELECT p.paid + 1 AS n, (SELECT max(a) FROM file('a.csv') WHERE b = n) AS x FROM shop.visits AS p)",
+				'n: shop.visits.paid, not file()',
+			],
+		])('is a gap with this column: %s', (query, expected) => {
+			expect(listAmbiguous(query)).toEqual([expected]);
+		});
+
+		test.each([
+			['the subquery has the column', 'SELECT (SELECT max(id) FROM shop.src WHERE k = paid) AS x FROM shop.visits'],
+			[
+				'the call lists its columns',
+				"SELECT (SELECT max(id) FROM file('a.csv', 'CSV', 'id UInt8') WHERE id = paid) AS x FROM shop.visits",
+			],
+			[
+				'the name has its table',
+				"SELECT (SELECT max(a) FROM file('a.csv') WHERE b = visits.paid) AS x FROM shop.visits",
+			],
+			[
+				'the query certainly uses it too',
+				"SELECT (SELECT max(a) FROM file('a.csv') WHERE b = paid) + paid AS x FROM shop.visits",
+			],
+			[
+				'a loaded table behind the function has it',
+				"SELECT (SELECT max(status) FROM merge('shop', '^refunds$')) AS x FROM shop.visits",
+			],
+			['of IN', "SELECT id AS x FROM shop.visits WHERE id IN (SELECT status FROM file('a.csv'))"],
+			[
+				'of IN in another subquery',
+				"SELECT (SELECT max(id) FROM shop.src WHERE k IN (SELECT a FROM file('a.csv') WHERE b = paid)) AS x FROM shop.visits",
+			],
+			[
+				'of JOIN',
+				"SELECT v.id AS x FROM shop.visits AS v JOIN (SELECT id, status FROM file('a.csv')) AS f ON v.id = f.id",
+			],
+			['of view()', "SELECT v.id AS x FROM shop.visits AS v, view(SELECT status FROM file('a.csv')) AS f"],
+		])('is no gap because %s', (_, query) => {
+			expect(listAmbiguous(query)).toEqual([]);
+		});
+	});
+
 	test('a query for another server counts even if nothing takes its columns', () => {
 		const objects: TestObject[] = [
 			orders,
