@@ -93,18 +93,19 @@ Some sources only choose the value, and their own value never gets into the resu
 | `if(paid, price, 0)`, `paid ? price : 0`, `multiIf`, `CASE` | `paid` | `price` |
 | `sumIf(price, paid)`, `sum(price) FILTER (WHERE paid)` | `paid` | `price` |
 | `argMax(price, day)` | `day` | `price` |
-| `dictGet('shop.countries', 'title', id)`, `joinGet` | `id` | `title` of the dictionary |
+| `dictGet('shop.countries', 'title', id)`, `joinGet` | `id`, and the key of the dictionary | `title` of the dictionary |
 | `sum(price) OVER (PARTITION BY shop ORDER BY day)` | `shop`, `day` | `price` |
 | `nullIf(price, limit)`, `transform(id, [1], [price], 0)` | `limit`, `id` | `price` |
 | `prices[n]`, `arraySlice(prices, n)`, `arrayExcept(prices, n)`, `mapRemove(prices, n)` | `n` | `prices` |
 | `arrayFilter(x -> x > n, prices)`, `arrayFirst`, `arraySort`, `mapFilter` | `n` | `prices` |
 | `topKWeighted(3)(price, n)`, `quantileExactWeighted(0.5)(price, n)`, `groupArrayInsertAt(price, n)` | `n` | `price` |
 | `lagInFrame(price, n) OVER ()`, `nth_value(price, n) OVER ()` | `n` | `price` |
-| `dictGetChildren('shop.regions', id)`, `dictGetDescendants` | `id` | Keys of the dictionary. They are not followed |
+| `dictGetChildren('shop.regions', id)`, `dictGetDescendants` | `id`, and the `HIERARCHICAL` attribute | The key of the dictionary |
 
 - They are not influences: they change one column, and every row stays.
 - A column that does both is a normal source: `price` in `if(price > 0, price, 0)`.
 - In `price > 5 AS is_big`, the condition is the value itself, so `price` is a normal source.
+- A lookup never names the key of the dictionary or the `Join` table, but the key decides which row it finds, as in `JOIN ... ON d.id = o.customer_id`. The `RANGE` columns of a dictionary are part of the key. `dictHas`, `dictIsIn`, `dictGetHierarchy` and `dictGetRoot` return no attribute: their value is made from the key, and in a hierarchy also from the `HIERARCHICAL` attribute.
 - Through several steps, a source only chooses if it does so in one of them: `paid` in `round(sumIf(price, paid))`.
 - A column that is a part of a calculation is a normal source, also if it is a weight or a length: `n` in `avgWeighted(price, n)`, `quantileInterpolatedWeighted(0.5)(price, n)` and `substring(title, n)`.
 - A function that ch-flow does not know has only normal sources.
@@ -238,7 +239,7 @@ So such a gap has `mayRead`, a test for one column. A column passes if its table
 
 It is a test and not a list, because `merge('shop', '')` may read every table. A trace only tests the columns on its path.
 
-`dictGet(concat('shop', '.countries'), 'title', id)` has such a gap too. We do not know the name, but `dictGet` can only read a dictionary, `joinGet` only a `Join` table, and both name the columns. So `title` of every dictionary passes, and nothing else.
+`dictGet(concat('shop', '.countries'), 'title', id)` has such a gap too. We do not know the name, but `dictGet` can only read a dictionary, `joinGet` only a `Join` table, and both name the columns. So `title` and the key of every dictionary that has a `title` pass, and nothing else.
 
 The resolver returns `outsideReads`: each table function that the query reads, with the columns that it takes from it. Two calls of the same function are kept apart. In `merge('shop', '^orders$') AS o JOIN merge('shop', '^refunds$') AS r`, a column of `o` cannot be one of `refunds`.
 

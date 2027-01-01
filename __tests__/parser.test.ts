@@ -491,7 +491,16 @@ describe('CREATE statements', () => {
 			['port', 'function'],
 			['headers', 'pairs'],
 		]);
-		expect(dictionary).toMatchObject({ layout: { name: 'HASHED' }, lifetime: { minimum: '1', maximum: '2' } });
+		expect(dictionary).toMatchObject({
+			layout: { name: 'HASHED' },
+			lifetime: { minimum: '1', maximum: '2' },
+			range: {
+				pairs: [
+					{ key: 'min', valueText: 'a' },
+					{ key: 'max', valueText: 'b' },
+				],
+			},
+		});
 	});
 
 	it('reads the targets of a TimeSeries table', () => {

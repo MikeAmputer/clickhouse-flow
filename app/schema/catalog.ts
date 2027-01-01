@@ -4,6 +4,7 @@
  */
 import type { ChTable } from '@/app/db/tables';
 import { readComputedKind, type Catalog, type CatalogColumn, type NameDatabases } from './columnLineage';
+import { readLookupRole } from './definition';
 import { findJoinGetDatabases, serverDefaultDatabase } from './references';
 import type { TableEntry } from './SchemaModel';
 
@@ -27,6 +28,7 @@ export function createCatalog(entries: ReadonlyMap<string, TableEntry>): Catalog
 			entries.get(table)?.columns.map(({ name, defaultKind }) => ({
 				name,
 				computedKind: readComputedKind(defaultKind),
+				lookupRole: readLookupRole(entries.get(table)?.definition.lookup ?? null, name),
 			})) ?? null;
 
 		known.set(table, columns);

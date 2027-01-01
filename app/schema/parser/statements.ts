@@ -210,7 +210,7 @@ function skipUnknownWords(cursor: Cursor): void {
 }
 
 function createDictionary(): DictionaryDefinition {
-	return { primaryKey: null, source: null, layout: null, lifetime: null };
+	return { primaryKey: null, source: null, layout: null, lifetime: null, range: null };
 }
 
 function parseStatementPart(cursor: Cursor, statement: CreateStatement): boolean {
@@ -867,7 +867,7 @@ function parseDictionaryPart(cursor: Cursor, dictionary: DictionaryDefinition): 
 			dictionary.lifetime = { ...cursor.parenthesized(() => parseLifetime(cursor)), ...cursor.rangeFrom(start) };
 			break;
 		case 'RANGE':
-			cursor.parenthesized(() => parseKeyValues(cursor));
+			dictionary.range = cursor.parenthesized(() => parseKeyValues(cursor));
 			break;
 		case 'SETTINGS':
 			cursor.parenthesized(() => parseSettings(cursor));

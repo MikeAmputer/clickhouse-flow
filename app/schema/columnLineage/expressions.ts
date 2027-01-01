@@ -39,7 +39,13 @@ import {
 import type { ArgumentUse } from '@/app/schema/names';
 import { resolveArgument } from '@/app/schema/references';
 import { isLambda, listParts, type LambdaCall } from '@/app/schema/rules/expressions';
-import { isAggregateFunction, readCall, type CallReading } from '@/app/schema/rules/functions';
+import {
+	isAggregateFunction,
+	readCall,
+	type CallReading,
+	type LookupRole,
+	type LookupRule,
+} from '@/app/schema/rules/functions';
 import { findCommonTable } from './commonTables';
 import {
 	addGap,
@@ -299,17 +305,23 @@ function listTableSources(table: string, columns: readonly CatalogColumn[]): Col
 function findLookupSources(
 	context: Context,
 	call: FunctionCall,
-	{ tableName, tableColumns }: CallReading,
+	{ tableName, tableColumns, lookup }: CallReading,
 ): ColumnSource[] {
-	const use: ArgumentUse | null = tableColumns && findArgumentUse(context, tableName);
+	const use: ArgumentUse | null = lookup && findArgumentUse(context, tableName);
 
-	if (!tableColumns || !use) {
+	if (!lookup || !use) {
 		return [];
 	}
 
 	if (use.kind === 'computed-name') {
 		addGap(context, 'computed-name', textOf(context.sql, use.node), {
-			reads: [{ call: use.call, columns: tableColumns.length > 0 ? new Set(tableColumns) : null }],
+			reads: [
+				{
+					call: use.call,
+					columns: tableColumns?.length === 0 ? null : new Set(tableColumns),
+					lookupRoles: (['key', 'parent'] as const).filter((role) => lookup[role]),
+				},
+			],
 		});
 
 		return [];
@@ -322,16 +334,26 @@ function findLookupSources(
 		database || node.database ? resolveArgument(node, database ?? '') : `${node.table}`,
 	);
 	const table: string | undefined = candidates.find((name) => context.catalog(name));
+	const columns: readonly CatalogColumn[] | null = table ? context.catalog(table) : null;
 
-	if (!table) {
+	if (!table || !columns) {
 		addGap(context, 'missing-table', candidates[0] ?? textOf(context.sql, node));
 
 		return [];
 	}
 
-	if (tableColumns.length === 0) {
+	if (tableColumns?.length === 0) {
 		addGap(context, 'unsupported', textOf(context.sql, call));
 	}
 
-	return tableColumns.map((column) => ({ table, column, transform: 'derive' }));
+	return [
+		...(tableColumns ?? []).map((column): ColumnSource => ({ table, column, transform: 'derive' })),
+		...columns.flatMap(({ name, lookupRole }): ColumnSource[] => {
+			const part: LookupRule[LookupRole] = lookupRole ? lookup[lookupRole] : undefined;
+
+			return part
+				? [{ table, column: name, transform: 'derive', ...(part === 'chooser' && { onlyChooses: true }) }]
+				: [];
+		}),
+	];
 }

@@ -263,7 +263,11 @@ describe('tables', () => {
 					defineDictionary('countries', 'id; title', "TABLE 'lost'"),
 				),
 			),
-		).toEqual(['countries.title > t.title derive default', 't.id > t.title derive default']);
+		).toEqual([
+			'countries.title > t.title derive default',
+			'countries.id > t.title derive default',
+			't.id > t.title derive default',
+		]);
 	});
 
 	test('a Buffer writes to its table', () => {
@@ -538,6 +542,67 @@ describe('dictionaries', () => {
 	});
 });
 
+describe('the key that a lookup reads without naming it', () => {
+	const objects: TestObject[] = [
+		defineTable('orders', 'customer; day'),
+		define(
+			'Dictionary',
+			'regions',
+			'id; parent; title',
+			"CREATE DICTIONARY shop.regions (`id` UInt64, `parent` UInt64 DEFAULT 0 HIERARCHICAL, title String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0)",
+		),
+		define(
+			'Dictionary',
+			'prices',
+			'shop; sku; since; until; price',
+			"CREATE DICTIONARY shop.prices (shop String, sku String, since Date, until Date, price String) PRIMARY KEY shop, sku SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(COMPLEX_KEY_RANGE_HASHED()) RANGE(MIN since MAX until) LIFETIME(0)",
+		),
+		defineTable('stock', 'sku; shop; left', 'Join(ANY, LEFT, sku, `shop`)'),
+	];
+	const listSources = (item: string): string[] =>
+		resolve(...objects, defineView('v', 'x', `SELECT ${item} AS x FROM shop.orders`))
+			.edges.filter(({ source, target }) => target.table === 'shop.v' && source.table !== 'shop.orders')
+			.map(({ source, onlyChooses }) => `${shorten(source.table)}.${source.column}${onlyChooses ? ' chooses' : ''}`);
+
+	test.each([
+		["dictGet('shop.regions', 'title', customer)", ['regions.title', 'regions.id chooses']],
+		["dictGetOrDefault('shop.regions', 'title', customer, '')", ['regions.title', 'regions.id chooses']],
+		["dictGet('shop.regions', 'id', customer)", ['regions.id']],
+		[
+			"dictGet('shop.prices', 'price', (customer, customer), day)",
+			['prices.price', 'prices.shop chooses', 'prices.sku chooses', 'prices.since chooses', 'prices.until chooses'],
+		],
+		["joinGet('shop.stock', 'left', customer, customer)", ['stock.left', 'stock.sku chooses', 'stock.shop chooses']],
+		["dictHas('shop.regions', customer)", ['regions.id']],
+		[
+			"dictHas('shop.prices', (customer, customer), day)",
+			['prices.shop', 'prices.sku', 'prices.since', 'prices.until'],
+		],
+		["dictGetHierarchy('shop.regions', customer)", ['regions.id', 'regions.parent']],
+		["dictIsIn('shop.regions', customer, 1)", ['regions.id', 'regions.parent']],
+		["dictGetChildren('shop.regions', customer)", ['regions.id', 'regions.parent chooses']],
+		["dictGetDescendants('shop.regions', customer, 1)", ['regions.id', 'regions.parent chooses']],
+	])('%s', (item, expected) => {
+		expect(listSources(item)).toEqual(expected);
+	});
+
+	test('filters the rows in WHERE', () => {
+		const query = "SELECT customer AS x FROM shop.orders WHERE dictHas('shop.regions', customer)";
+
+		expect(
+			resolve(...objects, defineView('v', 'x', query)).influences.map(
+				({ source, kind }) => `${kind} ${shorten(source.table)}.${source.column}`,
+			),
+		).toEqual(['filter orders.customer', 'filter regions.id']);
+	});
+
+	test('of a dictionary that is not loaded is a gap', () => {
+		expect(
+			describeGaps(resolve(orders, defineView('v', 'x', "SELECT dictHas('shop.lost', id) AS x FROM shop.orders"))),
+		).toEqual(['v: missing-table shop.lost']);
+	});
+});
+
 describe('views with parameters', () => {
 	const pv: TestObject = {
 		...defineView('pv', 'x', 'SELECT id, amount AS total FROM shop.orders WHERE status = {status:String}'),
@@ -754,21 +819,25 @@ describe('gaps', () => {
 		];
 
 		test.each([
-			["SELECT dictGet(concat('shop', '.countries'), 'title', id) AS x", ['countries.title', 'cities.title']],
+			[
+				"SELECT dictGet(concat('shop', '.countries'), 'title', id) AS x",
+				['countries.id', 'countries.title', 'cities.id', 'cities.title'],
+			],
 			[
 				"SELECT dictGet(concat('shop', '.c'), ('title', 'region'), id) AS x",
-				['countries.title', 'countries.region', 'cities.title'],
+				['countries.id', 'countries.title', 'countries.region'],
 			],
-			["WITH concat('shop', '.c') AS d SELECT dictGet(d, 'region', id) AS x", ['countries.region']],
+			["WITH concat('shop', '.c') AS d SELECT dictGet(d, 'region', id) AS x", ['countries.id', 'countries.region']],
 			[
 				"SELECT dictGetOrDefault(if(id = '1', 'shop.countries', 'shop.cities'), 'region', id, title) AS x",
-				['countries.region'],
+				['countries.id', 'countries.region'],
 			],
 			[
 				"SELECT dictGet(concat('shop', '.cities'), lower('REGION'), id) AS x",
 				['countries.id', 'countries.title', 'countries.region', 'cities.id', 'cities.title'],
 			],
-			["SELECT joinGet(concat('shop', '.rates'), 'title', id) AS x", ['rates.title']],
+			["SELECT joinGet(concat('shop', '.rates'), 'title', id) AS x", ['rates.id', 'rates.title']],
+			["SELECT dictHas(concat('shop', '.cities'), id) AS x", ['countries.id', 'cities.id']],
 		])('may read only dictionaries, or only Join tables: %s', (query, expected) => {
 			const lineage: ColumnLineage = resolve(...objects, defineView('v', 'x', `${query} FROM shop.orders`));
 			const gaps: TableGap[] = lineage.gaps.filter(({ table }) => table === 'shop.v');
@@ -792,6 +861,7 @@ describe('gaps', () => {
 			const { gaps }: ColumnLineage = resolve(...objects, table);
 
 			expect(listPassed(gaps.find(({ table: name }) => name === 'shop.t')?.mayRead, objects)).toEqual([
+				'countries.id',
 				'countries.region',
 			]);
 		});

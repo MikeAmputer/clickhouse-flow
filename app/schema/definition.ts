@@ -12,6 +12,8 @@
  *   bufferTarget      table that ENGINE = Buffer('database', 'table', ...) writes to
  *   dictionarySource  the dictionary of ENGINE = Dictionary('database.name'), or the TABLE that a dictionary loads
  *   mayBeInConfig     true if that dictionary has no database, so it may come from the config of the server
+ *   lookup            columns that dictGet() and joinGet() read without naming them. `keys` are the PRIMARY KEY and the RANGE of
+ *                     a dictionary, or `id` in ENGINE = Join(ANY, LEFT, id). `parents` are HIERARCHICAL attributes
  *   loading           how a dictionary loads its data: SOURCE(...), LAYOUT(...) and LIFETIME(...). `query` is the query that
  *                     ClickHouse runs for it
  *   projections       projections of a table, as text
@@ -48,6 +50,7 @@ import {
 	textOf,
 	type ColumnDefinition,
 	type CreateStatement,
+	type ColumnModifier,
 	type DictionaryDefinition,
 	type Expression,
 	type FunctionCall,
@@ -63,7 +66,8 @@ import {
 import { findQueryNames, findStatementNames, type NameUse } from './names';
 import { resolveArgument } from './references';
 import { readRefreshStrategy, type RefreshStrategy } from './refresh';
-import { readEngineLink, type EngineLink } from './rules/engines';
+import { readEngineLink, readJoinKeys, type EngineLink } from './rules/engines';
+import type { LookupRole } from './rules/functions';
 import { findTriggerTable } from './triggerTable';
 
 export type Projection = {
@@ -113,6 +117,11 @@ export type DictionaryLoading = {
 	lifetime: DictionaryLifetime | null;
 };
 
+export type LookupColumns = {
+	keys: string[];
+	parents: string[];
+};
+
 export type ObjectDefinition = {
 	statement: CreateStatement | null;
 	names: NameUse[];
@@ -125,6 +134,7 @@ export type ObjectDefinition = {
 	loading: DictionaryLoading | null;
 	dictionarySource: string | null;
 	mayBeInConfig: boolean;
+	lookup: LookupColumns | null;
 	projections: Projection[];
 	parameters: ViewParameter[];
 	computedNames: string[];
@@ -139,6 +149,14 @@ const loopbackHostRegex = /^(?:localhost|127(?:\.\d+){3}|::1)$/i;
 
 export function listUnreadable({ unreadable, loading }: ObjectDefinition): string[] {
 	return [...unreadable, ...(loading?.unreadable ?? [])];
+}
+
+export function readLookupRole(lookup: LookupColumns | null, column: string): LookupRole | null {
+	if (lookup?.keys.includes(column)) {
+		return 'key';
+	}
+
+	return lookup?.parents.includes(column) ? 'parent' : null;
 }
 
 export function readEngineSettings(engineFull: string): Map<string, string> {
@@ -184,6 +202,7 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 		loading,
 		dictionarySource: link?.kind === 'dictionary' ? linkedTable : (loading?.table ?? null),
 		mayBeInConfig: link?.kind === 'dictionary' && link.table.database === null,
+		lookup: readLookup(statement, createCommand),
 		projections: (statement?.columns?.items ?? []).flatMap((item) => readProjection(item, createCommand)),
 		parameters: (statement?.parameters ?? []).map(({ name, type }) => ({
 			name: name.text,
@@ -196,6 +215,28 @@ export function readDefinition({ database, createCommand }: DefinitionText): Obj
 			]),
 		],
 		unreadable: findUnreadable(createCommand, parsed),
+	};
+}
+
+function readLookup(statement: CreateStatement | null, createCommand: string): LookupColumns | null {
+	if (!statement?.dictionary) {
+		const keys: string[] | null = statement?.storage?.engine ? readJoinKeys(statement.storage.engine) : null;
+
+		return keys && { keys, parents: [] };
+	}
+
+	const { primaryKey, range }: DictionaryDefinition = statement.dictionary;
+	const isParent = (modifier: ColumnModifier): boolean =>
+		modifier.keyword === 'FLAG' && textOf(createCommand, modifier).toUpperCase() === 'HIERARCHICAL';
+
+	return {
+		keys: [
+			...(primaryKey?.columns ?? []).map(({ text }) => text),
+			...(range?.pairs ?? []).map(({ valueText }) => valueText),
+		],
+		parents: (statement.columns?.items ?? []).flatMap((item) =>
+			item.kind === 'column' && item.modifiers.some(isParent) ? [item.name.text] : [],
+		),
 	};
 }
 

@@ -5,7 +5,7 @@
  *     ItemList                columns, indexes, constraints and projections
  *     Storage                 engine, keys, TTL and settings
  *     RefreshDefinition       REFRESH of a materialized view
- *     DictionaryDefinition    SOURCE, LAYOUT, LIFETIME and the key of a dictionary
+ *     DictionaryDefinition    SOURCE, LAYOUT, LIFETIME, RANGE and the key of a dictionary
  *     Query                   one or more Select with UNION, EXCEPT or INTERSECT between them
  *   Expression                any value. An operator is a function call too: a + b is plus(a, b)
  *   DataType                  a type of a column
@@ -333,6 +333,7 @@ export type DictionaryDefinition = {
 	source: KeyValueCall | null;
 	layout: KeyValueCall | null;
 	lifetime: (SourceRange & { minimum: string | null; maximum: string | null }) | null;
+	range: KeyValueList | null;
 };
 
 export type StatementKind = 'table' | 'view' | 'materialized-view' | 'dictionary';

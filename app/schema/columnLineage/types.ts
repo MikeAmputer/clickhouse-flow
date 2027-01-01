@@ -6,7 +6,8 @@
  *                  may read merge() twice, with other tables each time. `onlyChooses` means that the value itself never
  *                  gets there, it only decides which one does: `paid` in if(paid, price, 0)
  *   OutsideRead    a table function and the columns of it that get into the result, or null if they are not known. A function
- *                  with a query for another server is returned also without columns, because that query reads some
+ *                  with a query for another server is returned also without columns, because that query reads some.
+ *                  `lookupRoles` are the columns that a dictGet() reads without naming them
  *   Influence      a column that chooses, joins, multiplies, groups or sorts rows. It counts for the whole result
  *   Condition      where the query uses it so: a clause and the text after it. NATURAL JOIN has no text,
  *                  arrayJoin(tags) has no clause. FROM is for the arguments of a table function: FROM numbers(top)
@@ -45,11 +46,13 @@
  *
  * If a name after IN means different things in different places, because it is in an alias, `table` wins.
  *
- * `Catalog` returns the columns of a table by its full name, or null if it is not loaded.
+ * `Catalog` returns the columns of a table by its full name, or null if it is not loaded. `lookupRole` marks the key of a
+ * dictionary or a Join table and the parent column of a hierarchy.
  *
  * `NameDatabases` are the databases of names that are written without one. See references.ts.
  */
 import type { Expression, FunctionCall, SourceRange } from '@/app/schema/parser';
+import type { LookupRole } from '@/app/schema/rules/functions';
 
 export type Transform = 'copy' | 'derive' | 'aggregate';
 
@@ -72,6 +75,7 @@ export type ColumnSource = ReadColumn & {
 export type OutsideRead = {
 	call: FunctionCall;
 	columns: ReadonlySet<string> | null;
+	lookupRoles?: readonly LookupRole[];
 };
 
 export type GapKind =
@@ -176,6 +180,7 @@ export type ComputedKind = 'MATERIALIZED' | 'ALIAS' | 'EPHEMERAL';
 export type CatalogColumn = {
 	name: string;
 	computedKind: ComputedKind | null;
+	lookupRole?: LookupRole | null;
 };
 
 export type Catalog = (table: string) => readonly CatalogColumn[] | null;

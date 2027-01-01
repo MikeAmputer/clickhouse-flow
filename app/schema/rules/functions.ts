@@ -4,6 +4,9 @@
  *
  *   table             an argument is the name of a table, see tableArguments.ts
  *   columnsAt         an argument names the columns to read from that table: 'title' or ('title', 'code')
+ *   lookup            the call also reads the key of its dictionary or Join table, which it does not name, and in a hierarchy
+ *                     the parent column. Each one gives the value or only chooses it: dictGetChildren() returns keys, and the
+ *                     parent chooses which
  *   setAt             an argument may be a table: in(id, shop.orders), the same as id IN shop.orders
  *   ignoresAsterisk   count(*) is the number of rows, and does not read the columns. count(DISTINCT *) does
  *   countsRows        EXISTS (SELECT ...) only asks if there are rows
@@ -58,6 +61,7 @@ export type FunctionRule = {
 	ignoresCase?: boolean;
 	table?: TableArgumentRule;
 	columnsAt?: number;
+	lookup?: LookupRule;
 	setAt?: number;
 	ignoresAsterisk?: boolean;
 	countsRows?: boolean;
@@ -74,12 +78,17 @@ export type FunctionRule = {
 	reach?: FunctionReach;
 };
 
+export type LookupRole = 'key' | 'parent';
+
+export type LookupRule = Partial<Record<LookupRole, 'value' | 'chooser'>>;
+
 export type CallReading = {
 	values: Expression[];
 	choosers: Expression[];
 	functions: Expression[];
 	tableName: Expression | null;
 	tableColumns: string[] | null;
+	lookup: LookupRule | null;
 	set: Identifier | null;
 	setQuery: Expression | null;
 	countedQuery: Query | null;
@@ -102,22 +111,38 @@ const dictionaryName: TableArgumentRule = { kind: 'dictionary', position: 0, for
 
 export const functionRules: readonly FunctionRule[] = [
 	{
-		names: ['dictHas', 'dictIsIn', 'dictGetHierarchy', 'dictGetRoot', 'naiveBayesClassifier*', 'predictXGBoost'],
+		names: ['dictIsIn', 'dictGetHierarchy', 'dictGetRoot'],
 		table: dictionaryName,
+		lookup: { key: 'value', parent: 'value' },
 	},
-	{ names: ['dictGetChildren', 'dictGetDescendants'], table: dictionaryName, isChooser: () => true },
+	{ names: ['dictHas'], table: dictionaryName, lookup: { key: 'value' } },
+	{ names: ['naiveBayesClassifier*', 'predictXGBoost'], table: dictionaryName },
+	{
+		names: ['dictGetChildren', 'dictGetDescendants'],
+		table: dictionaryName,
+		lookup: { key: 'value', parent: 'chooser' },
+		isChooser: () => true,
+	},
 	{
 		names: ['dictGet*OrDefault'],
 		table: dictionaryName,
 		columnsAt: 1,
+		lookup: { key: 'chooser' },
 		isChooser: (position, count) => position < count - 1,
 	},
-	{ names: ['dictGet*'], table: dictionaryName, columnsAt: 1, isChooser: () => true },
+	{
+		names: ['dictGet*'],
+		table: dictionaryName,
+		columnsAt: 1,
+		lookup: { key: 'chooser' },
+		isChooser: () => true,
+	},
 	{ names: ['assignCentroid'], table: { ...dictionaryName, position: 1, mayBeArray: true } },
 	{
 		names: ['joinGet*'],
 		table: { kind: 'join-table', position: 0, form: 'full-name' },
 		columnsAt: 1,
+		lookup: { key: 'chooser' },
 		isChooser: () => true,
 	},
 	{ names: ['dictionary'], table: { kind: 'dictionary-table', position: 0, form: 'full-name' } },
@@ -362,6 +387,7 @@ export function readCall(call: FunctionCall): CallReading {
 		functions: args.filter((_, position) => rule?.isFunctionAt?.(position, args.length) ?? false),
 		tableName,
 		tableColumns: rule?.columnsAt === undefined ? null : readStrings(args[rule.columnsAt]),
+		lookup: rule?.lookup ?? null,
 		set,
 		setQuery: setArgument?.kind === 'subquery' ? setArgument : null,
 		countedQuery: counted?.kind === 'subquery' ? counted.query : null,

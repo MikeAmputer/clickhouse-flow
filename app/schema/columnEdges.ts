@@ -405,9 +405,9 @@ function composeGaps(
 		reads: readonly OutsideRead[],
 	): TableGap => {
 		const mayRead: ColumnTest | null = uniteTests(
-			reads.flatMap(({ call, columns }) => [
-				createReadTest(call, columns, place, tables.entries),
-				...(gap.from ? [] : readTableFunction(call).remoteQueries).map((query) =>
+			reads.flatMap((read) => [
+				createReadTest(read, place, tables.entries),
+				...(gap.from ? [] : readTableFunction(read.call).remoteQueries).map((query) =>
 					createQueryTest(entry, { ...source, query }, tables),
 				),
 			]),
@@ -615,7 +615,7 @@ function findUnlinkedTables(
 	const place = { reader: fullName, database: table.database };
 
 	if (asFunction) {
-		const mayRead: ColumnTest | null = createReadTest(asFunction, names, place, entries);
+		const mayRead: ColumnTest | null = createReadTest({ call: asFunction, columns: names }, place, entries);
 
 		return mayRead ? [{ table: fullName, kind: 'external-source', name: `${asFunction.name}()`, mayRead }] : [];
 	}
@@ -624,7 +624,7 @@ function findUnlinkedTables(
 		return [];
 	}
 
-	const test: ColumnTest | null = createReadTest(engine, names, place, entries);
+	const test: ColumnTest | null = createReadTest({ call: engine, columns: names }, place, entries);
 	const remoteTable: string = unlinked.table ? resolveArgument(unlinked.table, table.database) : '';
 
 	return [

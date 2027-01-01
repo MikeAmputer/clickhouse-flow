@@ -3,17 +3,19 @@
  * whose name is computed and the like. A gap of column lineage keeps the answer as a test, so that the trace of such a column says who may use it.
  *
  * A column passes if its table is possible, see rules/possibleTables.ts, and its name is one of `columns`. If they are not
- * known, as in SELECT * FROM merge('shop', '^orders'), every name passes.
+ * known, as in SELECT * FROM merge('shop', '^orders'), every name passes. dictGet() also reads the key, which it does not
+ * name, and only a dictionary with all the named columns is possible.
  *
  * `listPossibleReads` returns the same for whole tables: the functions and the engine of one object, and the tables that
  * each of them may read. Some of these tables may also have a link.
  */
-import type { ColumnRef } from './columnLineage';
-import type { ObjectDefinition } from './definition';
+import type { ColumnRef, OutsideRead } from './columnLineage';
+import { readLookupRole, type ObjectDefinition } from './definition';
 import type { NameUse } from './names';
 import type { FunctionCall } from './parser';
 import { serverDefaultDatabase } from './references';
-import { isJoinEngine, readUnlinkedTable } from './rules/engines';
+import { readUnlinkedTable } from './rules/engines';
+import { readCall } from './rules/functions';
 import { isLookup, readPossibleTables, type LookupKind, type TableTest } from './rules/possibleTables';
 import type { TableEntry } from './SchemaModel';
 
@@ -58,21 +60,26 @@ export function mayComputeNameOf({ table, definition }: TableEntry, target: Tabl
 	const { names, loading }: ObjectDefinition = definition;
 	const isPossible = (uses: readonly NameUse[], database: string): boolean =>
 		uses.some((use) => {
-			const test: TableTest | null = use.kind === 'computed-name' ? readPossibleTables(use.call, database) : null;
+			if (use.kind !== 'computed-name' || readCall(use.call).lookup) {
+				return false;
+			}
 
-			return use.kind === 'computed-name' && (test === null || testEntry(test, target));
+			const test: TableTest | null = readPossibleTables(use.call, database);
+
+			return test === null || testEntry(test, target);
 		});
 
 	return isPossible(names, table.database) || isPossible(loading?.query?.names ?? [], serverDefaultDatabase);
 }
 
 export function createReadTest(
-	call: FunctionCall,
-	columns: ReadonlySet<string> | null,
+	{ call, columns, lookupRoles }: OutsideRead,
 	{ reader, database }: { reader: string; database: string },
 	entries: ReadonlyMap<string, TableEntry>,
 ): ColumnTest | null {
 	const isPossible: TableTest | null = readPossibleTables(call, database);
+	const hasColumns = (entry: TableEntry): boolean =>
+		[...(columns ?? [])].every((name) => entry.columns.some((column) => column.name === name));
 
 	return (
 		isPossible &&
@@ -82,7 +89,10 @@ export function createReadTest(
 			return (
 				entry !== undefined &&
 				fullName !== reader &&
-				(columns === null || isRead(column, columns)) &&
+				(columns === null ||
+					isRead(column, columns) ||
+					(lookupRoles ?? []).some((role) => role === readLookupRole(entry.definition.lookup, column))) &&
+				(!lookupRoles || hasColumns(entry)) &&
 				testEntry(isPossible, entry)
 			);
 		})
@@ -96,9 +106,8 @@ export function uniteTests(tests: readonly (ColumnTest | null)[]): ColumnTest | 
 }
 
 function testEntry(isPossible: TableTest, { table, kind, definition }: TableEntry): boolean {
-	const engine: FunctionCall | null = definition.storage?.engine ?? null;
 	const lookup: LookupKind | null =
-		kind === 'dictionary' ? 'dictionary' : engine && isJoinEngine(engine) ? 'join-table' : null;
+		kind === 'dictionary' ? 'dictionary' : definition.lookup && kind === 'table' ? 'join-table' : null;
 
 	return isPossible(table.database, table.name, lookup);
 }

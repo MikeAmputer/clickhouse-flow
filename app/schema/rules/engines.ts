@@ -100,8 +100,8 @@ export function readUnlinkedTable(engine: FunctionCall): UnlinkedTable | null {
 	return { table: table?.table ? table : null, isRemote };
 }
 
-export function isJoinEngine({ name }: FunctionCall): boolean {
-	return name === 'Join';
+export function readJoinKeys({ name, arguments: args }: FunctionCall): string[] | null {
+	return name === 'Join' ? (args ?? []).slice(2).flatMap((key) => readArgumentText(key)?.text ?? []) : null;
 }
 
 export function findPathArgument({ name, arguments: args }: FunctionCall): Expression | null {
