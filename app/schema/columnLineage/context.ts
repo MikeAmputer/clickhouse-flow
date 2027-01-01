@@ -154,6 +154,7 @@ export function createContext(
 export function takeSteps(context: Context, count = 1): boolean {
 	if (context.steps + count > context.maxSteps) {
 		addGap(context, 'too-complex', String(context.maxSteps));
+		context.steps = context.maxSteps;
 
 		return false;
 	}

@@ -1413,9 +1413,21 @@ describe('aliases that are used twice at every level', () => {
 		['FROM without SELECT', (name) => `FROM ${name} AS a JOIN ${name} AS b USING (id)`],
 	])('the columns of %s stop at the limit before they are built', (_, next) => {
 		const names = Array.from({ length: levels }, (_, index) => `, w${index + 1} AS (${next(`w${index}`)})`);
-		const sql = `WITH w0 AS (SELECT * FROM events)${names.join('')} SELECT count() AS c FROM w${levels}`;
+		const sql = `WITH w0 AS (SELECT * FROM events)${names.join('')} SELECT id FROM w${levels}`;
 
-		expect(resolveUpTo(1000, sql).gaps[0]).toEqual({ kind: 'too-complex', name: '1000' });
+		expect(resolveUpTo(1000, sql).gaps).toEqual([{ kind: 'too-complex', name: '1000' }]);
+	});
+
+	it.each<[string, number, string]>([
+		['a column of the table outside', 6, 'SELECT (SELECT max(city) FROM (SELECT * FROM customers)) AS x FROM cities'],
+		['a name that was not found', 4, 'SELECT city AS x FROM (SELECT * FROM customers)'],
+		['a name in a JOIN', 4, 'SELECT c.city AS x FROM cities AS c JOIN (SELECT * FROM customers) AS j ON j.id = c.id'],
+	])('nothing is resolved after the limit, so there is no link or gap for %s', (_, maxSteps, sql) => {
+		const { columns, influences, gaps }: QueryLineage = resolveUpTo(maxSteps, sql);
+
+		expect(columns.map(describeColumn)).toEqual(['x:']);
+		expect(influences).toEqual([]);
+		expect(gaps).toEqual([{ kind: 'too-complex', name: String(maxSteps) }]);
 	});
 
 	test('a query that is not too wide keeps all columns', () => {
