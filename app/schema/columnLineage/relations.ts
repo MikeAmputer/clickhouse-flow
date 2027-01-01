@@ -1,6 +1,9 @@
 /**
  * Turns FROM and JOIN into relations with known columns, and expands `*` over them.
  *
+ * All columns are counted as steps before `*` builds anything. If this is over the limit, it returns no columns. Otherwise
+ * a chain of `SELECT * FROM q AS a JOIN q AS b` would double the work after the limit too.
+ *
  * `*` of a JOIN with USING returns the shared columns first. USING (id AS customer) joins `id` of the left side with
  * `customer` of the right side, and the shared column is `id`.
  *
@@ -40,6 +43,7 @@ import {
 	closeScope,
 	createEnvironment,
 	findArgumentUse,
+	takeSteps,
 	type Context,
 	type Environment,
 	type JoinedRelation,
@@ -109,7 +113,17 @@ export function createTableRelation(context: Context, table: string, alias: stri
 	};
 }
 
-export function expandAsterisk(scope: Scope, listColumns: ListColumns = listAsteriskColumns): MatchedColumn[] {
+export function expandAsterisk(
+	context: Context,
+	scope: Scope,
+	listColumns: ListColumns = listAsteriskColumns,
+): MatchedColumn[] {
+	const count: number = scope.relations.reduce((sum, { relation: { columns } }) => sum + columns.length, 0);
+
+	if (!takeSteps(context, count)) {
+		return [];
+	}
+
 	return scope.relations
 		.reduce<ExpandedColumn[]>((left, joined, index) => {
 			const { relation, side, using }: JoinedRelation = joined;
@@ -137,11 +151,14 @@ export function expandAsterisk(scope: Scope, listColumns: ListColumns = listAste
 }
 
 export function expandRelation(
+	context: Context,
 	scope: Scope,
 	relation: Relation,
 	listColumns: ListColumns = listAsteriskColumns,
 ): MatchedColumn[] {
-	return listColumns(relation.columns).map((column) => nameInAsterisk(scope, relation, column));
+	return takeSteps(context, relation.columns.length)
+		? listColumns(relation.columns).map((column) => nameInAsterisk(scope, relation, column))
+		: [];
 }
 
 function nameInAsterisk(scope: Scope, relation: Relation, column: OutputColumn): MatchedColumn {

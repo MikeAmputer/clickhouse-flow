@@ -63,8 +63,6 @@ export function expandMatcher(context: Context, matcher: ColumnsMatcher, environ
 
 	const chosen: MatchedColumn[] = chooseColumns(context, matcher, relations, environment);
 
-	context.steps += chosen.length;
-
 	return matcher.transformers
 		.reduce<TransformedColumn[]>(
 			(columns, transformer) => transformColumns(context, columns, transformer, environment),
@@ -164,8 +162,8 @@ function chooseColumns(
 
 	const listColumns: ListColumns = regex !== null || like ? listPatternColumns : listAsteriskColumns;
 	const matched: MatchedColumn[] = source
-		? relations.flatMap((relation) => expandRelation(environment.scope, relation, listColumns))
-		: expandAsterisk(environment.scope, listColumns);
+		? relations.flatMap((relation) => expandRelation(context, environment.scope, relation, listColumns))
+		: expandAsterisk(context, environment.scope, listColumns);
 	const all: MatchedColumn[] = matched.map((column) => ({
 		...column,
 		expressions: [],

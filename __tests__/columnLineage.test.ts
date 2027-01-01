@@ -1399,10 +1399,37 @@ describe('aliases that are used twice at every level', () => {
 	it.each(['SELECT * FROM cities UNION ALL SELECT * FROM cities', 'FROM cities UNION ALL FROM cities'])(
 		'every SELECT and every column of an asterisk is a step: %s',
 		(sql) => {
-			expect(resolveUpTo(4, sql)).toEqual(resolve(sql));
-			expect(resolveUpTo(3, sql).gaps).toEqual([{ kind: 'too-complex', name: '3' }]);
+			expect(resolveUpTo(6, sql)).toEqual(resolve(sql));
+			expect(resolveUpTo(5, sql).gaps).toEqual([{ kind: 'too-complex', name: '5' }]);
 		},
 	);
+
+	it.each<[string, (name: string) => string]>([
+		['a JOIN with USING', (name) => `SELECT * FROM ${name} AS a JOIN ${name} AS b USING (id)`],
+		['a JOIN with ON', (name) => `SELECT * FROM ${name} AS a JOIN ${name} AS b ON a.id = b.id`],
+		['the columns of each table', (name) => `SELECT a.*, b.* FROM ${name} AS a JOIN ${name} AS b USING (id)`],
+		['two asterisks', (name) => `SELECT *, * FROM ${name}`],
+		['two patterns', (name) => `SELECT COLUMNS('.'), COLUMNS('.') FROM ${name}`],
+		['FROM without SELECT', (name) => `FROM ${name} AS a JOIN ${name} AS b USING (id)`],
+	])('the columns of %s stop at the limit before they are built', (_, next) => {
+		const names = Array.from({ length: levels }, (_, index) => `, w${index + 1} AS (${next(`w${index}`)})`);
+		const sql = `WITH w0 AS (SELECT * FROM events)${names.join('')} SELECT count() AS c FROM w${levels}`;
+
+		expect(resolveUpTo(1000, sql).gaps[0]).toEqual({ kind: 'too-complex', name: '1000' });
+	});
+
+	test('a query that is not too wide keeps all columns', () => {
+		const sql = 'SELECT * FROM cities AS a JOIN customers AS b USING (id)';
+
+		expect(describeColumns(sql)).toEqual([
+			'id: copy cities.id',
+			'city: copy cities.city',
+			'name: copy customers.name',
+			'b.city: copy customers.city',
+		]);
+		expect(resolveUpTo(6, sql)).toEqual(resolve(sql));
+		expect(resolveUpTo(5, sql).columns).toEqual([]);
+	});
 });
 
 describe('a function that is passed without an arrow', () => {

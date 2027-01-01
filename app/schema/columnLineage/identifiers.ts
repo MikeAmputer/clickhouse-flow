@@ -280,7 +280,17 @@ export function findInRelation(relation: Relation, parts: readonly string[]): Fo
 	);
 }
 
-function isAmbiguous({ relations, aliases }: Scope, owner: Relation, parts: readonly string[]): boolean {
+function listColumnStarts({ columnStarts }: Scope, relation: Relation): ReadonlySet<string> {
+	const starts: ReadonlySet<string> =
+		columnStarts.get(relation) ?? new Set(relation.columns.map(({ name }) => name.split('.', 1)[0]));
+
+	columnStarts.set(relation, starts);
+
+	return starts;
+}
+
+function isAmbiguous(scope: Scope, owner: Relation, parts: readonly string[]): boolean {
+	const { relations, aliases }: Scope = scope;
 	const [first] = parts;
 	const isLeftOfOneJoin: boolean = relations.length === 2 && relations[0].relation === owner;
 	const others: Relation[] = isLeftOfOneJoin
@@ -290,10 +300,10 @@ function isAmbiguous({ relations, aliases }: Scope, owner: Relation, parts: read
 	return (
 		aliases.has(first) ||
 		others.some(
-			({ names, table, columns }) =>
-				names.includes(first) ||
-				table?.endsWith(`.${first}`) ||
-				columns.some(({ name }) => name.split('.', 1)[0] === first),
+			(relation) =>
+				relation.names.includes(first) ||
+				relation.table?.endsWith(`.${first}`) ||
+				listColumnStarts(scope, relation).has(first),
 		)
 	);
 }

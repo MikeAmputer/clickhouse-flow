@@ -8,7 +8,8 @@
  *                 and `parent` is the SELECT around it. If this is `isClosed`, ClickHouse lets nobody use its columns
  *                 from here, because the subquery is in FROM, JOIN or IN, without LATERAL. `commonTables` keep
  *                 the `columns` of a name from WITH once it is resolved, see commonTables.ts. `usage` says if the result of a
- *                 query inside depends on this SELECT, and all copies of a Scope share it
+ *                 query inside depends on this SELECT, and all copies of a Scope share it. `columnStarts` keep the first
+ *                 parts of the names of all columns of a Relation: `items` of items.sku
  *   Relation      something in FROM: a table, a table function, a subquery or a name from WITH. `names` may stand in
  *                 front of its columns, `qualifiers` are put in front of a column in a result. `call` is the table function
  *   Environment   where an expression is: its scope, the lambdas around it from the inside out, see lambdas.ts, and the
@@ -84,6 +85,7 @@ export type Scope = {
 	windows: Map<string, WindowDefinition>;
 	resolved: Map<Expression, Resolved>;
 	resolving: ReadonlySet<Expression>;
+	columnStarts: Map<Relation, ReadonlySet<string>>;
 	usage: { isUsed: boolean };
 	isClosed?: boolean;
 };
@@ -149,14 +151,14 @@ export function createContext(
 	};
 }
 
-export function takeStep(context: Context): boolean {
-	if (context.steps >= context.maxSteps) {
+export function takeSteps(context: Context, count = 1): boolean {
+	if (context.steps + count > context.maxSteps) {
 		addGap(context, 'too-complex', String(context.maxSteps));
 
 		return false;
 	}
 
-	context.steps += 1;
+	context.steps += count;
 
 	return true;
 }
@@ -177,6 +179,7 @@ export function createScope(parent: Scope | null): Scope {
 		windows: new Map(),
 		resolved: new Map(),
 		resolving: parent?.resolving ?? new Set(),
+		columnStarts: new Map(),
 		usage: { isUsed: false },
 	};
 }

@@ -55,7 +55,7 @@ import {
 	closeAllScopes,
 	findArgumentUse,
 	scopeAround,
-	takeStep,
+	takeSteps,
 	type Context,
 	type Environment,
 	type Relation,
@@ -82,7 +82,7 @@ export function evaluate(context: Context, expression: Expression, environment: 
 		return known.sources;
 	}
 
-	if (!takeStep(context)) {
+	if (!takeSteps(context)) {
 		return [];
 	}
 
