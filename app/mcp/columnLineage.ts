@@ -32,6 +32,7 @@ import {
 	type EdgeEnd,
 	type TraceDirection,
 } from '@/app/schema/columnTrace';
+import type { TableRead } from './lineage';
 
 export type Page = {
 	limit: number;
@@ -76,6 +77,7 @@ export type ColumnSide = {
 export type ColumnSidePage = {
 	side: ColumnSide;
 	tables: string[];
+	reads: TableRead[];
 };
 
 export type ColumnUse = {
@@ -127,6 +129,14 @@ export function describeColumnPath(
 			...(names.length > 0 && { namesInExpressions: names }),
 		},
 		tables: [...new Set(page.map(({ table }) => table))],
+		reads: [
+			...edges.map(({ source, target, through }) => ({ reader: target.table, table: source.table, through })),
+			...summarizeInfluences(influences).map(({ source, target, through }) => ({
+				reader: target,
+				table: source.table,
+				through,
+			})),
+		],
 	};
 }
 

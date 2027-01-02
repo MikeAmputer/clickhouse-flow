@@ -1,4 +1,6 @@
 import { listPossibleReads } from '@/app/schema/possibleReads';
+import type { ColumnRef } from '@/app/schema/columnLineage';
+import { keyOfColumn, type ColumnPath } from '@/app/schema/columnTrace';
 import type { SchemaModel, EdgeType, TableEntry } from '@/app/schema/SchemaModel';
 
 export type LineageEdgeType = EdgeType | 'refresh';
@@ -7,6 +9,12 @@ export type Edge = {
 	from: string;
 	to: string;
 	type: LineageEdgeType;
+	through?: string;
+};
+
+export type TableRead = {
+	reader: string;
+	table: string;
 	through?: string;
 };
 
@@ -21,6 +29,14 @@ export type PossibleReader = {
 	table: string;
 	through: string[];
 	mayRead: string[];
+};
+
+export type TableUse = 'reads' | 'joins' | 'writes' | 'distributes' | 'waits_for' | 'may_read';
+
+export type RowEffects = {
+	affected: string[];
+	tables: string[];
+	truncated: boolean;
 };
 
 export type Walk = {
@@ -84,6 +100,98 @@ export function findPossibleReaders(
 					]
 				: [];
 		});
+}
+
+function nameUse(entry: TableEntry, owner: TableEntry, { from, type }: Edge): TableUse | null {
+	const isReader: boolean = from === owner.fullName;
+
+	if (type === 'refresh') {
+		return isReader ? 'waits_for' : null;
+	}
+
+	if (type === 'distributed') {
+		return entry.definition.distributed ? 'distributes' : null;
+	}
+
+	if (isReader) {
+		return type === 'join' ? 'joins' : entry.kind === 'table' ? null : 'reads';
+	}
+
+	const isWriter: boolean =
+		entry.kind === 'materialized-view' ||
+		entry.kind === 'refreshable-materialized-view' ||
+		entry.definition.bufferTarget !== null;
+
+	return owner.kind === 'table' && type === 'data' && isWriter ? 'writes' : null;
+}
+
+export function findTableUses(
+	schema: { model: SchemaModel; edges: readonly Edge[] },
+	owners: readonly TableEntry[],
+): Map<string, TableUse[]> {
+	const entries: ReadonlyMap<string, TableEntry> = schema.model.getEntries();
+	const names: ReadonlySet<string> = new Set(owners.map(({ fullName }) => fullName));
+	const uses: Map<string, TableUse[]> = new Map();
+
+	owners.forEach((owner) =>
+		schema.edges
+			.filter(({ from, to }) => from === owner.fullName || to === owner.fullName)
+			.forEach((edge) => {
+				const other: TableEntry | undefined = entries.get(edge.from === owner.fullName ? edge.to : edge.from);
+				const use: TableUse | null = other && !names.has(other.fullName) ? nameUse(other, owner, edge) : null;
+
+				if (other && use) {
+					uses.set(other.fullName, [...new Set([...(uses.get(other.fullName) ?? []), use])]);
+				}
+			}),
+	);
+
+	findPossibleReaders(schema, [...names], new Set([...names, ...uses.keys()])).forEach(({ table }) =>
+		uses.set(table, ['may_read']),
+	);
+
+	return uses;
+}
+
+function measureColumnDepths(path: ColumnPath, start: ColumnRef): Map<string, number> {
+	const targets: Map<string, string[]> = new Map();
+
+	path.edges.forEach(({ source, target }) => {
+		const key: string = keyOfColumn(source);
+
+		targets.set(key, [...(targets.get(key) ?? []), keyOfColumn(target)]);
+	});
+
+	const depths: Map<string, number> = new Map([[keyOfColumn(start), 0]]);
+
+	for (const [key, depth] of depths) {
+		(targets.get(key) ?? []).filter((target) => !depths.has(target)).forEach((target) => depths.set(target, depth + 1));
+	}
+
+	return depths;
+}
+
+export function findRowEffects(edges: Edge[], path: ColumnPath, start: ColumnRef, maxDepth = Infinity): RowEffects {
+	const depths: ReadonlyMap<string, number> = measureColumnDepths(path, start);
+	const dataEdges: Edge[] = edges.filter(({ type }) => type !== 'refresh');
+	const affected: Map<string, number> = new Map();
+
+	path.influences.forEach(({ source, target }) => {
+		const depth: number = (depths.get(keyOfColumn(source)) ?? 0) + 1;
+
+		affected.set(target, Math.min(depth, affected.get(target) ?? Infinity));
+	});
+
+	const walks: Walk[] = [...affected].map(([target, depth]) =>
+		walk(dataEdges, target, 'downstream', Math.max(maxDepth - depth, 0)),
+	);
+	const reached: Set<string> = new Set(walks.flatMap(({ tables }) => tables.map(({ table }) => table)));
+
+	return {
+		affected: [...affected.keys()],
+		tables: [...reached].filter((table) => table !== start.table && !affected.has(table)),
+		truncated: walks.some(({ truncated }) => truncated),
+	};
 }
 
 export function walk(edges: Edge[], start: string, direction: Direction, maxDepth = Infinity): Walk {

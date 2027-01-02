@@ -3,7 +3,7 @@
  */
 import { format } from 'sql-formatter';
 import { POST } from '../app/mcp/route';
-import { walk, type Edge } from '../app/mcp/lineage';
+import { findRowEffects, walk, type Edge } from '../app/mcp/lineage';
 import {
 	getConfig,
 	getDatabaseConfigs,
@@ -208,6 +208,89 @@ describe('tools', () => {
 
 		expect(JSON.parse(result.content[0].text)).toEqual({ connections: [{ connection: 'flow', databases: ['flow'] }] });
 		expect(result.content[0].text).not.toContain('secret');
+	});
+
+	describe('instructions', () => {
+		const readInstructions = async (): Promise<string> => {
+			const response = await POST(
+				request({
+					method: 'initialize',
+					params: {
+						protocolVersion: '2025-06-18',
+						capabilities: {},
+						clientInfo: { name: 'test', version: '1' },
+					},
+				}),
+			);
+
+			const text: string = await response.text();
+			const json: string = text.startsWith('{') ? text : (text.match(/^data: (.+)$/m) as RegExpMatchArray)[1];
+
+			return (JSON.parse(json) as { result: { instructions: string } }).result.instructions;
+		};
+
+		test('name the connections without their settings', async () => {
+			jest.mocked(getDatabaseConfigs).mockReturnValue(
+				new Map([
+					['production', { ...databaseConfig, targetDatabases: ['shop', 'logs'] }],
+					['staging', { ...databaseConfig, targetDatabases: ['shop'] }],
+				]),
+			);
+
+			const text: string = await readInstructions();
+
+			expect(text).toContain('as "connection"');
+			expect(text).toContain(': "production" (databases: shop, logs); "staging" (databases: shop). ');
+			expect(text).not.toContain('secret');
+		});
+
+		test('do not name very many connections', async () => {
+			jest
+				.mocked(getDatabaseConfigs)
+				.mockReturnValue(new Map(Array.from({ length: 51 }, (_, index) => [`c${index}`, databaseConfig])));
+
+			const text: string = await readInstructions();
+
+			expect(text).toContain('Start with list_databases');
+			expect(text).not.toContain('c50');
+		});
+	});
+
+	test('no description is so long that Claude Code cuts it', async () => {
+		const text: string = await (await listTools()).text();
+		const json: string = text.startsWith('{') ? text : (text.match(/^data: (.+)$/m) as RegExpMatchArray)[1];
+		const { result } = JSON.parse(json) as { result: { tools: { name: string; description: string }[] } };
+
+		expect(result.tools.filter(({ description }) => description.length > 4000).map(({ name }) => name)).toEqual([]);
+	});
+
+	describe('get_lineage with definitions', () => {
+		test('adds the query of each object that has one', async () => {
+			expect(
+				await callJson('get_lineage', {
+					connection: 'flow',
+					table: 'report',
+					direction: 'upstream',
+					definitions: true,
+				}),
+			).toMatchObject({
+				query: tables[4].createCommand,
+				upstream: {
+					tables: [
+						{ table: 'flow.daily', depth: 1 },
+						{ table: 'flow.daily_mv', query: tables[3].createCommand },
+						{ table: 'flow.events' },
+						{ table: 'flow.users' },
+					],
+				},
+			});
+		});
+
+		test('has no queries unless asked', async () => {
+			const result = await callTool('get_lineage', { connection: 'flow', table: 'report' });
+
+			expect(result.content[0].text).not.toContain('SELECT');
+		});
 	});
 
 	test('search matches column names', async () => {
@@ -1049,6 +1132,51 @@ describe('a table that is read through another object', () => {
 		expect(await findUse('door.id')).not.toHaveProperty('through');
 	});
 
+	const note =
+		'flow.total reads flow.paid itself: its definition names flow.door, which writes into flow.paid, and a read of flow.door returns all rows of flow.paid, including rows that other objects wrote there.';
+
+	test.each([
+		['get_table', { table: 'total' }, 'throughNote'],
+		['get_table', { table: 'paid' }, 'throughNote'],
+		['get_lineage', { table: 'total' }, 'upstream.throughNote'],
+		['get_lineage', { table: 'paid' }, 'downstream.throughNote'],
+		['get_lineage', { table: 'paid', column: 'id' }, 'downstream.throughNote'],
+		['find_usages', { identifier: 'paid' }, 'throughNote'],
+		['find_usages', { identifier: 'paid.id' }, 'throughNote'],
+		['list_tables', { links: true }, 'throughNote'],
+	])('%s %j explains through with the names of the tables, but only if the result has it', async (tool, args, path) => {
+		const call = (): Promise<unknown> => callJson(tool, { connection: 'flow', ...args });
+
+		load([...viaView, makeReader('flow.door')]);
+		expect(await call()).toHaveProperty(path, note);
+
+		load([...viaView, makeReader('flow.paid')]);
+		expect(await call()).not.toHaveProperty(path);
+	});
+
+	test('through is also explained if a column only chooses the rows of the reader', async () => {
+		load([...viaView, makeTable('total', 'View', "CREATE VIEW flow.total AS SELECT 1 FROM flow.door WHERE id = 'a'")]);
+
+		expect(
+			await callJson('get_lineage', { connection: 'flow', table: 'paid', column: 'id', direction: 'downstream' }),
+		).toMatchObject({ downstream: { throughNote: note, edges: [] } });
+	});
+
+	test('only the first links with through are explained one by one', async () => {
+		const readers: ChTable[] = Array.from({ length: 12 }, (_, index) => {
+			const name = `reader_${index}`;
+
+			return makeTable(name, 'View', `CREATE VIEW flow.${name} AS SELECT id FROM flow.door`);
+		});
+
+		load([...viaView, ...readers]);
+
+		const { throughNote } = (await getTable('paid')) as { throughNote: string };
+
+		expect(throughNote.match(/ itself: /g)).toHaveLength(10);
+		expect(throughNote).toContain('The same goes for 2 more links with "through".');
+	});
+
 	test('a table that is also read directly has no through', async () => {
 		load([...viaView, makeReader('flow.door UNION ALL SELECT id FROM flow.paid')]);
 
@@ -1157,6 +1285,17 @@ describe('get_lineage on a cycle', () => {
 		expect((await lineage('countries', { direction: 'downstream' })).downstream).toMatchObject({
 			cyclic: true,
 			cycles: [['flow.countries', 'flow.country_dict', 'flow.signups_mv']],
+		});
+	});
+
+	test('list_tables lists every cycle and the links of the listed objects', async () => {
+		expect(await callJson('list_tables', { connection: 'flow', engine: 'Dictionary', links: true })).toMatchObject({
+			total: 1,
+			links: expect.arrayContaining([
+				{ from: 'flow.countries', to: 'flow.country_dict', type: 'data' },
+				{ from: 'flow.country_dict', to: 'flow.signups_mv', type: 'join' },
+			]),
+			cycles: [['flow.countries', 'flow.country_dict', 'flow.signups_mv'], distributedCycle],
 		});
 	});
 
@@ -1906,6 +2045,49 @@ describe('find_usages with a qualified name', () => {
 		});
 	});
 
+	describe('for the name of a table', () => {
+		const useTables = (): void => {
+			jest
+				.mocked(getTables)
+				.mockResolvedValue([
+					...tables,
+					makeTable('named', 'View', 'CREATE VIEW flow.named AS WITH daily AS (SELECT 1 AS id) SELECT id FROM daily'),
+					makeTable('behind', 'View', 'CREATE VIEW flow.behind AS SELECT id FROM flow.daily_mv'),
+					makeTable('every', 'View', "CREATE VIEW flow.every AS SELECT id FROM merge('flow', '^dai')"),
+					makeTable(
+						'daily_all',
+						'Distributed',
+						"CREATE TABLE flow.daily_all (id String) ENGINE = Distributed('c', 'flow', 'daily')",
+					),
+				]);
+		};
+
+		test.each(['daily', 'flow.daily'])('tells uses of the table %s from the same word', async (identifier) => {
+			useTables();
+
+			const { matches } = (await find(identifier)) as { matches: { table: string }[] };
+
+			expect(matches).toMatchObject([
+				{ table: 'flow.daily' },
+				{ table: 'flow.behind', usesTable: ['reads'], through: ['flow.daily_mv'], lines: [] },
+				{ table: 'flow.daily_all', usesTable: ['distributes'] },
+				{ table: 'flow.daily_mv', usesTable: ['writes'] },
+				{ table: 'flow.every', usesTable: ['may_read'] },
+				{ table: 'flow.report', usesTable: ['reads'] },
+				{ table: 'flow.named' },
+			]);
+			expect(matches[0]).not.toHaveProperty('usesTable');
+			expect(matches[6]).not.toHaveProperty('usesTable');
+		});
+
+		test('a joined table is told apart, and a source is no use of the view that reads it', async () => {
+			expect(await find('users')).toMatchObject({
+				matches: [{ table: 'flow.users' }, { table: 'flow.daily_mv', usesTable: ['joins'] }],
+			});
+			expect(await find('report')).toMatchObject({ total: 1, matches: [{ table: 'flow.report' }] });
+		});
+	});
+
 	test('finds every reference to a dropped table, however it is written', async () => {
 		jest
 			.mocked(getTables)
@@ -2083,6 +2265,61 @@ describe('get_lineage with a column', () => {
 				mayBeIncomplete: expect.arrayContaining([
 					{ table: 'flow.strange', reason: 'may read it through untuple(tuple(total))' },
 				]),
+			},
+		});
+	});
+
+	test('downstream lists what is behind an object whose rows the column chooses', async () => {
+		expect(await trace({ table: 'orders', column: 'status', direction: 'downstream' })).toMatchObject({
+			downstream: {
+				totalColumns: 0,
+				affectsRowsOf: [{ table: 'flow.totals_mv', kinds: ['filter'] }],
+				affectedThroughRows: {
+					total: 4,
+					tables: [
+						{ table: 'flow.totals', engine: 'MergeTree' },
+						{ table: 'flow.report' },
+						{ table: 'flow.mixed' },
+						{ table: 'flow.strange' },
+					],
+				},
+				truncated: false,
+			},
+		});
+	});
+
+	test('the depth limit counts for what is behind such an object too', async () => {
+		const { downstream } = (await trace({
+			table: 'orders',
+			column: 'status',
+			direction: 'downstream',
+			depth: 1,
+		})) as { downstream: object };
+
+		expect(downstream).toMatchObject({ affectsRowsOf: [{ table: 'flow.totals_mv' }], truncated: true });
+		expect(downstream).not.toHaveProperty('affectedThroughRows');
+	});
+
+	test('says when something behind such an object cannot be followed', async () => {
+		jest
+			.mocked(getTables)
+			.mockResolvedValue([
+				makeTable('orders', 'MergeTree', 'CREATE TABLE flow.orders (amount String) ENGINE = MergeTree'),
+				makeTable(
+					'paid_mv',
+					'MaterializedView',
+					"CREATE MATERIALIZED VIEW flow.paid_mv TO flow.lost AS SELECT amount FROM flow.orders WHERE status = 'paid'",
+				),
+				makeTable('every', 'View', "CREATE VIEW flow.every AS SELECT count() FROM merge('flow', '^paid')"),
+			]);
+
+		expect(await trace({ table: 'orders', column: 'status', direction: 'downstream' })).toMatchObject({
+			downstream: {
+				affectedThroughRows: {
+					total: 0,
+					unresolvedReferences: [{ referencedBy: 'flow.paid_mv', name: 'flow.lost' }],
+					possibleReaders: [{ table: 'flow.every', mayRead: ['flow.paid_mv'] }],
+				},
 			},
 		});
 	});
@@ -2305,6 +2542,18 @@ describe('list_tables', () => {
 			total: 1,
 			tables: [{ table: 'flow..inner_id.0b3c', engine: 'MergeTree' }],
 		});
+	});
+
+	test('with links, says that there are no cycles, and has neither unless asked', async () => {
+		expect(await callJson('list_tables', { connection: 'flow', engine: 'View', links: true, limit: 1 })).toMatchObject({
+			links: expect.arrayContaining([
+				{ from: 'flow.daily_mv', to: 'flow.daily', type: 'data' },
+				{ from: 'flow.events', to: 'flow.daily_mv', type: 'data' },
+				{ from: 'flow.users', to: 'flow.daily_mv', type: 'join' },
+			]),
+			cycles: [],
+		});
+		expect(await callJson('list_tables', { connection: 'flow' })).not.toHaveProperty('links');
 	});
 
 	test('filters by part of the engine name, ignoring case', async () => {
@@ -2798,7 +3047,11 @@ describe('compare', () => {
 			to: 'dev',
 			summary: { added: 1, removed: 1, changed: 2, environment_only: 0, same: 1 },
 			objects: [
-				{ name: 'events', status: 'changed', columns: { added: ['source'], changed: ['id'] } },
+				{
+					name: 'events',
+					status: 'changed',
+					columns: { added: ['source'], changed: [{ name: 'id', from: { type: 'UInt32' }, to: { type: 'UInt64' } }] },
+				},
 				{ name: 'fresh', status: 'added' },
 				{ name: 'legacy', status: 'removed' },
 				{ name: 'report', status: 'changed', changes: expect.arrayContaining(['query']) },
@@ -2813,6 +3066,25 @@ describe('compare', () => {
 				{ name: 'fresh', status: 'removed' },
 				{ name: 'legacy', status: 'added' },
 			]),
+		});
+	});
+
+	test('has the old and the new key of a table', async () => {
+		jest.mocked(getTables).mockImplementation(async (_, [database]) => [
+			{
+				...inDatabase(
+					database,
+					'events',
+					'MergeTree',
+					`CREATE TABLE ${database}.events (id UInt32) ENGINE = MergeTree`,
+				),
+				sortingKey: database === 'prod' ? 'id' : 'id, day',
+			},
+		]);
+		jest.mocked(getColumns).mockResolvedValue([]);
+
+		expect(await compare()).toMatchObject({
+			objects: [{ name: 'events', changes: ['sortingKey'], keys: { sortingKey: { from: 'id', to: 'id, day' } } }],
 		});
 	});
 
@@ -2902,6 +3174,7 @@ describe('display settings', () => {
 			await callTool('search', { connection: 'flow', query: 'flow.' }),
 			await callTool('find_usages', { connection: 'flow', identifier: 'id' }),
 			await callTool('list_tables', { connection: 'flow' }),
+			await callTool('list_tables', { connection: 'flow', links: true }),
 			await callTool('compare', { from: 'flow', to: 'flow' }),
 			await callTool('get_lineage', { connection: 'flow', table: 'users', column: 'id' }),
 			await callTool('find_usages', { connection: 'flow', identifier: 'users.id' }),
@@ -2996,6 +3269,40 @@ describe('display settings', () => {
 		} as ConfigFile);
 
 		expect(await snapshot()).toEqual(baseline);
+	});
+});
+
+describe('findRowEffects', () => {
+	const start = { table: 'orders', column: 'status' };
+	const effects = (edges: Edge[]): string[] =>
+		findRowEffects(
+			edges,
+			{
+				edges: [],
+				influences: [{ source: start, target: 'paid_mv', kind: 'filter', conditions: [] }],
+				gaps: [],
+				isTruncated: false,
+			},
+			start,
+		).tables;
+
+	test('does not follow a refresh edge, because no data flows along it', () => {
+		expect(
+			effects([
+				{ from: 'paid_mv', to: 'paid', type: 'data' },
+				{ from: 'paid_mv', to: 'later_mv', type: 'refresh' },
+			]),
+		).toEqual(['paid']);
+	});
+
+	test('leaves out the table of the column when it is on a cycle', () => {
+		expect(
+			effects([
+				{ from: 'paid_mv', to: 'paid', type: 'data' },
+				{ from: 'paid', to: 'orders', type: 'data' },
+				{ from: 'orders', to: 'paid_mv', type: 'data' },
+			]),
+		).toEqual(['paid']);
 	});
 });
 
