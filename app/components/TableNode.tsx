@@ -9,7 +9,7 @@ export type TableNodeProps = {
 
 export type TableNode = Node<TableNodeProps>;
 
-export const statsHandleId = (tableId: string): string => `${tableId}-stats`;
+export const sideHandleId = (tableId: string): string => `${tableId}-side`;
 
 export const handleId = (tableId: string, role: EdgeRole): string => `${tableId}-${role}`;
 
@@ -35,7 +35,7 @@ export default function TableNode({ data }: NodeProps<TableNode>) {
 			/>
 
 			<Handle
-				id={statsHandleId(tableId)}
+				id={sideHandleId(tableId)}
 				type="source"
 				position={Position.Right}
 				style={{ transform: 'scale(0)' }}

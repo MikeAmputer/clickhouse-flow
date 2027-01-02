@@ -7,7 +7,7 @@
 }
 
 .ch-show-selection .react-flow__node.selected [aria-label='ch-table-container'],
-.ch-show-selection .react-flow__node.selected [aria-label='ch-stats-container'] {
+.ch-show-selection .react-flow__node.selected [aria-label='ch-side-container'] {
   box-shadow: 0 0 0 3px #1976d2;
 }
 
@@ -36,7 +36,7 @@
 }
 
 .ch-column-tracing .react-flow__edge-ch-table,
-.ch-column-tracing .react-flow__edge-ch-stats {
+.ch-column-tracing .react-flow__edge-ch-side {
   opacity: 0.15;
 }
 

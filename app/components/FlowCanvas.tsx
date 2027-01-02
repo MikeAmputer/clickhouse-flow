@@ -1,10 +1,13 @@
-import { TableNodeProps, handleId, statsHandleId } from './TableNode';
+import { TableNodeProps, handleId, sideHandleId } from './TableNode';
 import { FadedTablesContext, type TableProps } from './TableCard';
 import SandboxPanel from './sandbox/SandboxPanel';
 import { edgeTypes, nodeTypes, type CustomNodeType } from '../nodes';
-import { statsInputHandleId, type StatsNodeData } from './StatsNode';
-import { statsEdgeStyle } from './StatsEdge';
+import type { QueryNode } from './QueryNode';
+import type { StatsNode, StatsNodeData } from './StatsNode';
+import { sideInputHandleId } from './SideNodeFrame';
+import { sideEdgeStyle } from './SideEdge';
 import { formatTableStats } from '../canvas/tableStats';
+import { estimateQuerySize } from '../canvas/querySize';
 import type { EdgeBox, EdgePoint } from '../canvas/floatingEdge';
 import { findFreeSpot, type BoxSize } from '../canvas/freeSpot';
 import { exportReactFlow, type ExportScope } from '../canvas/export';
@@ -19,7 +22,7 @@ import { flashTarget } from './columnLineage/flashTarget';
 import type { LineEnd } from './columnLineage/traceView';
 import { useColumnLineage } from './columnLineage/useColumnLineage';
 import ContextMenu, { type ContextMenuState } from './ContextMenu';
-import DiffPanel, { DiffPanelContext, type ComparedNames } from './DiffPanel';
+import DiffPanel, { DiffPanelContext, formatDefinition, type ComparedNames } from './DiffPanel';
 import { getTableStats, type AppSettings, type TableStatsResult } from '../actions';
 import type { DistributedEdgeStyle, InfluenceEdgeStyle, StylingConfig } from '../config';
 import { lineStrokes } from './edges/lineStrokes';
@@ -84,12 +87,21 @@ const statsNodePrefix = 'stats:';
 
 const statsNodeId = (tableId: string): string => `${statsNodePrefix}${tableId}`;
 
-const tableOfNode = (nodeId: string): string =>
-	nodeId.startsWith(statsNodePrefix) ? nodeId.slice(statsNodePrefix.length) : nodeId;
+const queryNodePrefix = 'query:';
 
-const statsEdgeId = (tableId: string): string => `stats-edge:${tableId}`;
+const queryNodeId = (tableId: string): string => `${queryNodePrefix}${tableId}`;
 
-const statsNodeGap = 40;
+const tableOfNode = (nodeId: string): string => {
+	const prefix: string | undefined = [statsNodePrefix, queryNodePrefix].find((prefix) => nodeId.startsWith(prefix));
+
+	return prefix ? nodeId.slice(prefix.length) : nodeId;
+};
+
+const isSideNode = (node: Node | undefined): boolean => node?.type === 'ch-stats' || node?.type === 'ch-query';
+
+const sideEdgeId = (nodeId: string): string => `side-edge:${nodeId}`;
+
+const sideNodeGap = 40;
 
 const statsNodeSize: BoxSize = { width: 260, height: 140 };
 
@@ -594,6 +606,11 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		[tableNodes],
 	);
 
+	const queryTableIds = useMemo<ReadonlySet<string>>(
+		() => new Set(tableNodes.filter((node) => node.table.createCommand).map((node) => node.table.fullName)),
+		[tableNodes],
+	);
+
 	const sandboxTableIds = useMemo<ReadonlySet<string> | null>(
 		() => (sandboxSelection && sandboxStart === null ? listSandboxTables(sandboxSelection) : null),
 		[sandboxSelection, sandboxStart],
@@ -617,11 +634,17 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 					.getNodes()
 					.filter((node) => node.selected && node.type === 'ch-stats')
 					.map((node) => node.id.slice(statsNodePrefix.length)),
+				sideNodeId: nodeId != null && isSideNode(reactFlowInstance.getNode(nodeId)) ? nodeId : null,
+				selectedSideNodes: reactFlowInstance
+					.getNodes()
+					.filter((node) => node.selected && isSideNode(node))
+					.map((node) => node.id),
 				selectedIds: reactFlowInstance
 					.getNodes()
 					.filter((node) => node.selected)
 					.map((node) => node.id),
 				statsTableIds,
+				queryTableIds,
 				sandboxTableIds,
 				hasColumnLineage: loadColumnFlow !== undefined,
 				isColumnLineageActive: isPickingColumns,
@@ -653,15 +676,65 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 	const findStatsTable = (tableId: string): TableProps | undefined =>
 		tableNodes.find((node) => node.table.fullName === tableId && node.table.hasStats)?.table;
 
-	const removeStatsOfDeletedTables = (deleted: Node[]): void => {
+	const removeSideNodesOfDeletedTables = (deleted: Node[]): void => {
 		const orphans: { id: string }[] = deleted
 			.filter((node) => node.type === 'ch-table')
-			.map((node) => ({ id: statsNodeId(node.id) }))
+			.flatMap((node) => [{ id: statsNodeId(node.id) }, { id: queryNodeId(node.id) }])
 			.filter((orphan) => reactFlowInstance.getNode(orphan.id));
 
 		if (orphans.length > 0) {
 			reactFlowInstance.deleteElements({ nodes: orphans });
 		}
+	};
+
+	const addSideNode = (
+		tableNode: Node,
+		node: Pick<StatsNode, 'id' | 'type' | 'data'> | Pick<QueryNode, 'id' | 'type' | 'data'>,
+		size: BoxSize,
+		placed: EdgeBox[] = [],
+	): void => {
+		const toBox = ({ position, measured }: Node): EdgeBox => ({
+			x: position.x,
+			y: position.y,
+			width: measured?.width ?? 250,
+			height: measured?.height ?? 100,
+		});
+
+		const obstacles: EdgeBox[] = [...reactFlowInstance.getNodes().map(toBox), ...placed];
+		const position: EdgePoint = findFreeSpot(toBox(tableNode), size, obstacles, sideNodeGap);
+
+		placed.push({ ...position, ...size });
+
+		reactFlowInstance.addNodes({ ...node, position });
+
+		reactFlowInstance.addEdges({
+			id: sideEdgeId(node.id),
+			type: 'ch-side',
+			source: tableNode.id,
+			sourceHandle: sideHandleId(tableNode.id),
+			target: node.id,
+			targetHandle: sideInputHandleId,
+			style: sideEdgeStyle,
+			selectable: false,
+			focusable: false,
+		});
+	};
+
+	const showCreateQuery = async (tableId: string): Promise<void> => {
+		const table: TableProps | undefined = tablesByName.get(tableId);
+		const sql: string | null = table ? await formatDefinition(table.createCommand) : null;
+		const tableNode = reactFlowInstance.getNode(tableId);
+		const id: string = queryNodeId(tableId);
+
+		if (!table || !sql || !tableNode || reactFlowInstance.getNode(id)) {
+			return;
+		}
+
+		addSideNode(
+			tableNode,
+			{ id, type: 'ch-query', data: { title: `create query: ${table.presentationName}`, sql } },
+			estimateQuerySize(sql),
+		);
 	};
 
 	const showStats = (tableId: string, placed: EdgeBox[]): void => {
@@ -683,36 +756,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 		if (reactFlowInstance.getNode(id)) {
 			reactFlowInstance.updateNodeData(id, loading);
 		} else {
-			const toBox = (node: Node): EdgeBox => ({
-				x: node.position.x,
-				y: node.position.y,
-				width: node.measured?.width ?? 250,
-				height: node.measured?.height ?? 100,
-			});
-
-			const obstacles: EdgeBox[] = [...reactFlowInstance.getNodes().map(toBox), ...placed];
-			const position: EdgePoint = findFreeSpot(toBox(tableNode), statsNodeSize, obstacles, statsNodeGap);
-
-			placed.push({ ...position, ...statsNodeSize });
-
-			reactFlowInstance.addNodes({
-				id,
-				type: 'ch-stats',
-				position,
-				data: loading,
-			});
-
-			reactFlowInstance.addEdges({
-				id: statsEdgeId(tableId),
-				type: 'ch-stats',
-				source: tableId,
-				sourceHandle: statsHandleId(tableId),
-				target: id,
-				targetHandle: statsInputHandleId,
-				style: statsEdgeStyle,
-				selectable: false,
-				focusable: false,
-			});
+			addSideNode(tableNode, { id, type: 'ch-stats', data: loading }, statsNodeSize, placed);
 		}
 
 		const update = (data: Partial<StatsNodeData>): void => {
@@ -837,8 +881,8 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 
 			setLockMode(mode);
 		},
-		closeStats: (tableIds) =>
-			reactFlowInstance.deleteElements({ nodes: tableIds.map((id) => ({ id: statsNodeId(id) })) }),
+		showCreateQuery,
+		closeSideNodes: (nodeIds) => reactFlowInstance.deleteElements({ nodes: nodeIds.map((id) => ({ id })) }),
 		exportDiagram: (format, nodeIds) => {
 			exportFlow(format, nodeIds ?? listShownNodes()?.map((node) => node.id));
 		},
@@ -886,7 +930,7 @@ const FlowCanvas: React.FC<FlowCanvasProviderProps> = ({
 									onNodeContextMenu={openNodeMenu}
 									onSelectionContextMenu={openSelectionMenu}
 									onPaneContextMenu={(event) => openMenu(event, null)}
-									onNodesDelete={removeStatsOfDeletedTables}
+									onNodesDelete={removeSideNodesOfDeletedTables}
 									minZoom={0.1}
 									maxZoom={1}
 									proOptions={{ hideAttribution: true }}

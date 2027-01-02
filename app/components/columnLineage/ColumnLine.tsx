@@ -2,7 +2,7 @@ import React from 'react';
 import { BaseEdge, getBezierPath, Position, useInternalNodes } from '@xyflow/react';
 import type { Edge, EdgeProps } from '@xyflow/react';
 import { getSameSidePath } from '@/app/components/edges/edgeEnds';
-import { toBox } from '@/app/components/StatsEdge';
+import { toBox } from '@/app/components/SideEdge';
 import type { EdgeBox, EdgePoint } from '@/app/canvas/floatingEdge';
 import { useColumnOffset } from './columnRows';
 
