@@ -71,8 +71,6 @@ const side = (database: string, tables: ChTable[], columns: ChColumn[] = []): Sc
 
 const compare = (base: SchemaSide, target: SchemaSide, overrides: Partial<DiffOptions> = {}): SchemaDiff => {
 	const result = compareSchemas(base, target, {
-		respectJoins: true,
-		linkDistributed: true,
 		ignoreReplication: false,
 		...overrides,
 	});
@@ -150,7 +148,7 @@ describe('object matching', () => {
 
 describe('several target databases', () => {
 	const multi = (databases: string[], tables: ChTable[]): SchemaSide => ({ databases, tables, columns: [] });
-	const options: DiffOptions = { respectJoins: true, linkDistributed: true, ignoreReplication: false };
+	const options: DiffOptions = { ignoreReplication: false };
 
 	test('the same names are matched database by database', () => {
 		const diff = compare(
@@ -560,7 +558,7 @@ describe('the database name in unusual places', () => {
 			engineFull: '',
 			sortingKey: '',
 			primaryKey: '',
-			createCommand: `CREATE VIEW ${database}.${name} AS ${query}`,
+			createCommand: `CREATE VIEW ${database}.${name} (\`id\` UInt64) AS ${query}`,
 			asSelect: query,
 		});
 	const schema = (database: string, query: (database: string) => string): SchemaSide =>
@@ -577,6 +575,16 @@ describe('the database name in unusual places', () => {
 			['shop', 'same'],
 			['v', 'same'],
 		]);
+	});
+
+	test.each<[string, string, string]>([
+		['two parts', 'shop.pv', 'shop_dev.pv'],
+		['one pair of quotes', '`shop.pv`', '`shop_dev.pv`'],
+	])('a call of a view with parameters is not a change, with its name in %s', (_, base, target) => {
+		const query = (database: string): string => `SELECT * FROM ${database === 'shop' ? base : target}(min = 1)`;
+		const diff = compare(schema('shop', query), schema('shop_dev', query));
+
+		expect(diff.objects.map(({ status }) => status)).toEqual(['same', 'same']);
 	});
 
 	test('the query of a dictionary source is not a change', () => {
@@ -1022,13 +1030,6 @@ describe('edges', () => {
 		expect(diff.edges).toContainEqual({ from: 'users', to: 'v', status: 'changed', base: 'data', target: 'join' });
 	});
 
-	test('join edges are absent when joins are not respected', () => {
-		const query = (database: string): string => `SELECT * FROM ${database}.events JOIN ${database}.users USING id`;
-		const diff = compare(joined('prod', query('prod')), joined('dev', query('dev')), { respectJoins: false });
-
-		expect(diff.edges.map((edge) => edge.from)).toEqual(['events']);
-	});
-
 	const distributed = (database: string): SchemaSide =>
 		side(database, [
 			makeTable(database, 'events_local'),
@@ -1044,10 +1045,6 @@ describe('edges', () => {
 		expect(diff.edges).toEqual([
 			{ from: 'events_local', to: 'events', status: 'same', base: 'distributed', target: 'distributed' },
 		]);
-	});
-
-	test('distributed edges are absent when they are not linked', () => {
-		expect(compare(distributed('prod'), distributed('dev'), { linkDistributed: false }).edges).toEqual([]);
 	});
 });
 
@@ -1268,7 +1265,7 @@ describe('aliases named like the database', () => {
 				makeTable(database, 'v', {
 					engine: 'View',
 					engineFull: '',
-					createCommand: `CREATE VIEW ${database}.v AS ${asSelect}`,
+					createCommand: `CREATE VIEW ${database}.v (\`id\` UInt64) AS ${asSelect}`,
 					asSelect,
 					hasOwnData: false,
 					sortingKey: '',

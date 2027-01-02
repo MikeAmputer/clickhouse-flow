@@ -19,16 +19,23 @@
  * name.
  */
 import type { ChTable } from '@/app/db/tables';
-import type { ObjectDefinition, DictionaryLoading } from './definition';
+import type { DictionaryLoading, LoadingQuery, ObjectDefinition } from './definition';
 import { findExpressionNames, type NameUse } from './names';
-import { findBaseEngine, removeReplicaArguments } from './replication';
 import { applyEdits, findFirstFrom, replaceRange, type Edit } from './edits';
 import { nameInnerTablesByOwner } from './innerTables';
-import type { TableArgument } from './tableArguments';
+import {
+	findBaseEngine,
+	findEnvironmentArguments,
+	findPathArgument,
+	removeReplicaArguments,
+	type EnvironmentArguments,
+} from './rules/engines';
+import type { TableArgument } from './rules/tableArguments';
 import {
 	parseExpressions,
 	quoteIdentifier,
 	quoteString,
+	textOf,
 	tokenize,
 	unquote,
 	type CreateStatement,
@@ -84,7 +91,6 @@ const canonicalPlaceholders: Placeholders = { qualifier: '{compared_database} .'
 const readablePlaceholders: Placeholders = { qualifier: '', database: '{db}' };
 const mask = '?';
 const plainIdentifierRegex = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
-const s3CompressionRegex = /^(?:auto|none|gzip|gz|deflate|brotli|br|xz|lzma|zstd|zst|lz4|bz2|snappy)$/i;
 const environmentSettings: ReadonlySet<string> = new Set([
 	'kafka_broker_list',
 	'kafka_group_name',
@@ -227,7 +233,7 @@ function findNameEdits({ names, loading }: ObjectDefinition, statement: CreateSt
 		...editNames(names, context),
 		...findEngines(statement).flatMap((engine) => editEnginePath(engine, context)),
 		...(loading?.sourceType === 'CLICKHOUSE' && dictionary?.source?.arguments
-			? editSource(dictionary.source.arguments, loading, context)
+			? editLoading(dictionary.source.arguments, loading, context)
 			: []),
 	];
 }
@@ -244,10 +250,12 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 		),
 	);
 
-	return names.flatMap((use): Edit[] => {
+	const edits: Edit[] = names.flatMap((use): Edit[] => {
 		switch (use.kind) {
 			case 'table':
 				return editTableName(use.node.database, use.node.table, context);
+			case 'view-call':
+				return editViewName(use.node, context);
 			case 'set': {
 				const [database, table] = use.node.parts;
 				const mayBeColumn: boolean =
@@ -264,6 +272,7 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 			}
 			case 'dictionary':
 			case 'dictionary-table':
+			case 'function-table':
 			case 'join-table':
 			case 'other-argument':
 				return editTableArgument(use.node, context);
@@ -271,12 +280,23 @@ function editNames(names: readonly NameUse[], context: Context): Edit[] {
 				return [];
 		}
 	});
+
+	return [...new Map(edits.map((edit) => [edit.start, edit])).values()];
 }
 
 function editTableName(database: Name | null, table: Name, { options, placeholders }: Context): Edit[] {
 	return database && options.databases.has(database.text)
 		? [{ start: database.start, end: table.start, text: placeholders.qualifier }]
 		: [];
+}
+
+function editViewName(node: TableName, context: Context): Edit[] {
+	const { database, table }: TableName = node;
+	const isOneName: boolean = database?.start === table.start;
+
+	return isOneName && database && context.options.databases.has(database.text)
+		? [replaceRange(node, `${context.placeholders.qualifier}${quoteIdentifier(table.text)}`)]
+		: editTableName(database, table, context);
 }
 
 function editTableArgument(argument: TableArgument, context: Context): Edit[] {
@@ -297,22 +317,18 @@ function editTableArgument(argument: TableArgument, context: Context): Edit[] {
 		return [replaceRange(argument.databaseRange, quoteString(placeholders.database))];
 	}
 
+	if (argument.form === 'alias') {
+		return [replaceRange(argument.literal, quoteString(`${placeholders.database}.${table}`))];
+	}
+
 	const quote: (text: string) => string = argument.isString ? quoteString : quoteIdentifier;
 
 	return [replaceRange(argument, quote(`${placeholders.database}.${table}`))];
 }
 
 function editEnginePath(engine: FunctionCall, context: Context): Edit[] {
-	const [first, second] = engine.arguments ?? [];
+	const argument: Expression | null = findPathArgument(engine);
 
-	if (engine.name === 'File') {
-		return editPath(second, context);
-	}
-
-	return findBaseEngine(engine.name) ? editPath(first, context) : [];
-}
-
-function editPath(argument: Expression | undefined, context: Context): Edit[] {
 	if (argument?.kind !== 'string' || !argument.value.includes('/')) {
 		return [];
 	}
@@ -338,26 +354,39 @@ function editPathSegment(segment: string, { options, placeholders }: Context): s
 	return isFullName ? `${placeholders.database}${segment.slice(dot)}` : segment;
 }
 
-function editSource(
+const noQuery: LoadingQuery = { text: '', tree: null, names: [], expressions: [], condition: null };
+
+function editLoading(
 	{ pairs }: KeyValueList,
-	{ queryText, names }: DictionaryLoading,
+	{ query }: DictionaryLoading,
 	{ options, placeholders }: Context,
 ): Edit[] {
-	return pairs.flatMap(({ key, value, valueText }): Edit[] => {
-		if (key === 'db') {
-			return options.databases.has(valueText) ? [replaceRange(value, quoteString(placeholders.database))] : [];
-		}
-
-		if (key !== 'query' || queryText === null) {
-			return [];
-		}
-
-		const query: string = applyEdits(queryText, [
-			...editNames(names, { options, placeholders: { ...placeholders, qualifier: `${placeholders.database}.` } }),
-		]);
-
-		return query === queryText ? [] : [replaceRange(value, quoteString(query))];
+	const { text, names, expressions, condition }: LoadingQuery = query ?? noQuery;
+	const edits: Edit[] = editNames(names, {
+		options,
+		placeholders: { ...placeholders, qualifier: `${placeholders.database}.` },
 	});
+	const editPart = (original: SourceRange, part: SourceRange, isQuoted: boolean): Edit[] => {
+		const edited: string = applyEdits(text, edits, part);
+
+		return edited === textOf(text, part) ? [] : [replaceRange(original, isQuoted ? quoteString(edited) : edited)];
+	};
+
+	return [
+		...expressions.flatMap(({ original, range }) => editPart(original, range, original.kind === 'string')),
+		...pairs.flatMap(({ key, value, valueText }): Edit[] => {
+			switch (key.toUpperCase()) {
+				case 'DB':
+					return options.databases.has(valueText) ? [replaceRange(value, quoteString(placeholders.database))] : [];
+				case 'QUERY':
+					return editPart(value, { start: 0, end: text.length }, true);
+				case 'WHERE':
+					return condition ? editPart(value, condition, true) : [];
+				default:
+					return [];
+			}
+		}),
+	];
 }
 
 function findMasks({ kind, security, storage, dictionary }: CreateStatement): Edit[] {
@@ -384,38 +413,12 @@ function maskSecurity(isMaterializedView: boolean, { definer, mode }: CreateStat
 }
 
 function maskEngine(engine: FunctionCall | null): Edit[] {
-	const args: Expression[] = engine?.arguments ?? [];
-	const maskArguments = (...positions: number[]): Edit[] => positions.flatMap((position) => maskRange(args[position]));
+	const { url, hidden }: EnvironmentArguments = engine ? findEnvironmentArguments(engine) : { url: null, hidden: [] };
 
-	switch (engine?.name) {
-		case 'Distributed':
-			return maskArguments(0);
-		case 'Kafka':
-			return maskArguments(0, 2);
-		case 'PostgreSQL':
-		case 'MySQL':
-			return maskArguments(0, 1, 3, 4);
-		case 'URL':
-			return maskUrlHost(args[0]);
-		case 'S3': {
-			const [url, access, third] = args;
-			const isUnsigned: boolean =
-				(access?.kind === 'identifier' && access.parts[0].text.toUpperCase() === 'NOSIGN') ||
-				(access?.kind === 'string' && access.value.toUpperCase() === 'NOSIGN');
-			const hasKeys: boolean = !isUnsigned && third?.kind === 'string' && !s3CompressionRegex.test(third.value);
-
-			return [
-				...(url?.kind === 'string' ? maskUrlHost(url) : maskArguments(0)),
-				...(hasKeys ? maskArguments(1, 2) : []),
-			];
-		}
-		default:
-			return [];
-	}
-}
-
-function maskUrlHost(url: Expression | undefined): Edit[] {
-	return url?.kind === 'string' ? [replaceRange(url, quoteString(url.value.replace(/^\w+:\/\/[^/]*/, mask)))] : [];
+	return [
+		...(url ? [replaceRange(url, quoteString(url.value.replace(/^\w+:\/\/[^/]*/, mask)))] : []),
+		...hidden.flatMap(maskRange),
+	];
 }
 
 function maskSource({ pairs }: KeyValueList, isClickHouse: boolean): Edit[] {

@@ -30,8 +30,10 @@ export function createCall(
 	return {
 		kind: 'function',
 		name,
+		nameParts: [],
 		nameRange,
 		isOperator,
+		isDistinct: false,
 		parameters: null,
 		arguments: args,
 		filter: null,
@@ -41,5 +43,15 @@ export function createCall(
 }
 
 export function createSelect(): Select {
-	return { kind: 'select', isRecursive: false, with: [], tables: [], clauses: [], start: 0, end: 0 };
+	return {
+		kind: 'select',
+		isRecursive: false,
+		with: [],
+		tables: [],
+		clauses: [],
+		windows: [],
+		interpolatedNames: [],
+		start: 0,
+		end: 0,
+	};
 }

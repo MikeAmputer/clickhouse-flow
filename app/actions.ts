@@ -6,6 +6,7 @@ import {
 	DatabaseConfig,
 	ExportConfig,
 	CanvasConfig,
+	ColumnLineageConfig,
 	MaterializedViewStyle,
 	StylingConfig,
 } from '@/app/config';
@@ -165,6 +166,7 @@ export interface AppSettings {
 	exportConfig: ExportConfig;
 	canvasConfig: CanvasConfig;
 	stylingConfig: StylingConfig;
+	columnLineageConfig: ColumnLineageConfig;
 	sandboxEnabled: boolean;
 	sandboxAllowsRealData: boolean;
 	sandboxMaxRows: number;
@@ -176,6 +178,7 @@ export async function getAppSettings(): Promise<AppSettings> {
 		exportConfig: config.exportConfig,
 		canvasConfig: config.canvasConfig,
 		stylingConfig: config.stylingConfig,
+		columnLineageConfig: config.columnLineageConfig,
 		sandboxEnabled: config.sandboxConfig.enabled,
 		sandboxAllowsRealData: config.sandboxConfig.allowRealData,
 		sandboxMaxRows: config.sandboxConfig.maxRows,

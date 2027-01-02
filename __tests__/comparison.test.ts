@@ -1,4 +1,4 @@
-import { buildComparisonFlow, type ComparisonFlow } from '../app/utils/comparison';
+import { buildComparisonFlow, type ComparisonFlow } from '../app/canvas/comparison';
 import type { ComparisonSideInfo } from '../app/actions';
 import type { TableProps } from '../app/components/TableCard';
 import type { ChColumn } from '../app/db/columns';
@@ -30,7 +30,7 @@ const makeView = (database: string, name: string, query: string): ChTable =>
 	makeTable(database, name, {
 		engine: 'View',
 		engineFull: '',
-		createCommand: `CREATE VIEW ${database}.${name} AS ${query}`,
+		createCommand: `CREATE VIEW ${database}.${name} (\`id\` UInt64) AS ${query}`,
 		asSelect: query,
 		hasOwnData: false,
 		hasStats: false,
@@ -60,6 +60,7 @@ const side = (database: string, tables: ChTable[], columns: ChColumn[] = []): Co
 const stylingConfig: StylingConfig = {
 	joinEdgeStyle: 'DASHED',
 	distributedEdgeStyle: 'DOTTED',
+	influenceEdgeStyle: 'NONE',
 	engineArgumentsStyle: 'SHORTEN_LONG',
 	materializedViewStyle: 'AS_SELECT',
 };

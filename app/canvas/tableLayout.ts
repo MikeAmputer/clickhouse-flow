@@ -1,0 +1,295 @@
+import { groupLineages } from '@/app/schema/lineages';
+import type { TableEdge } from '@/app/schema/SchemaModel';
+import { arrangeLayers, findReturningLinks, type LayeredLineage, type LayerLink, type Link } from './layerOrder';
+import { placeLayers } from './layerPositions';
+import type { NodePosition } from './search';
+
+export type NodeSize = {
+	width: number;
+	height: number;
+};
+
+export type NodeBox = NodePosition & NodeSize;
+
+export type HandleSide = 'left' | 'right' | 'top' | 'bottom';
+
+export type EdgeEnd = {
+	side: HandleSide;
+	slot: number;
+	total: number;
+};
+
+export type EdgeEnds = {
+	source: EdgeEnd;
+	target: EdgeEnd;
+};
+
+export type EdgeRoute = {
+	sourceSide: HandleSide;
+	targetSide: HandleSide;
+	returning: boolean;
+};
+
+type HandleEnd = {
+	index: number;
+	role: 'source' | 'target';
+	node: string;
+	side: HandleSide;
+	along: number;
+};
+
+type Placement = {
+	table: string;
+	column: number;
+	top: number;
+};
+
+const tableSpacing = 80;
+const columnSpacing = 80;
+const satelliteGap = 40;
+
+const forwardRoute: EdgeRoute = { sourceSide: 'right', targetSide: 'left', returning: false };
+
+function toLinks(edges: readonly TableEdge[]): LayerLink[] {
+	return edges.map(({ source, target, type }) => ({ source, target, isJoin: type === 'join' }));
+}
+
+export function layoutTables(
+	sizes: Map<string, NodeSize>,
+	edges: readonly TableEdge[],
+	anchors: Map<string, string> = new Map(),
+): Map<string, NodeBox> {
+	const satellites: Map<string, string> = usableAnchors(new Set(sizes.keys()), anchors);
+
+	if (satellites.size === 0) {
+		return layoutLineages(sizes, toLinks(edges));
+	}
+
+	const stacked: Map<string, string[]> = new Map();
+
+	satellites.forEach((anchor, satellite) => {
+		stacked.set(anchor, [...(stacked.get(anchor) ?? []), satellite]);
+	});
+
+	const compoundSizes: Map<string, NodeSize> = new Map(
+		Array.from(sizes)
+			.filter(([table]) => !satellites.has(table))
+			.map(([table, size]): [string, NodeSize] => {
+				const members: NodeSize[] = (stacked.get(table) ?? []).map((member) => sizes.get(member) as NodeSize);
+
+				return [
+					table,
+					{
+						width: Math.max(size.width, ...members.map((member) => member.width)),
+						height: members.reduce((total, member) => total + satelliteGap + member.height, size.height),
+					},
+				];
+			}),
+	);
+
+	const compound: Map<string, NodeBox> = layoutLineages(compoundSizes, reduceLinks(toLinks(edges), satellites));
+	const placed: Map<string, NodeBox> = new Map();
+
+	compound.forEach((box, table) => {
+		const centered = (size: NodeSize): number => box.x + (box.width - size.width) / 2;
+		const size = sizes.get(table) as NodeSize;
+		let top: number = box.y + size.height + satelliteGap;
+
+		placed.set(table, { ...size, x: centered(size), y: box.y });
+
+		(stacked.get(table) ?? []).forEach((member) => {
+			const memberSize = sizes.get(member) as NodeSize;
+
+			placed.set(member, { ...memberSize, x: centered(memberSize), y: top });
+			top += memberSize.height + satelliteGap;
+		});
+	});
+
+	return new Map(Array.from(sizes.keys(), (table): [string, NodeBox] => [table, placed.get(table) as NodeBox]));
+}
+
+export function usableAnchors(tables: Set<string>, anchors: Map<string, string>): Map<string, string> {
+	const candidates: [string, string][] = Array.from(anchors).filter(
+		([satellite, anchor]) => satellite !== anchor && tables.has(satellite) && tables.has(anchor),
+	);
+	const satellites: Set<string> = new Set(candidates.map(([satellite]) => satellite));
+
+	return new Map(candidates.filter(([, anchor]) => !satellites.has(anchor)));
+}
+
+function reduceLinks(links: LayerLink[], satellites: Map<string, string>): LayerLink[] {
+	const reduced: Map<string, LayerLink> = new Map();
+
+	links.forEach((link) => {
+		const source: string = satellites.get(link.source) ?? link.source;
+		const target: string = satellites.get(link.target) ?? link.target;
+
+		if (source === target) {
+			return;
+		}
+
+		const key: string = keyOf({ source, target });
+
+		reduced.set(key, { source, target, isJoin: link.isJoin && (reduced.get(key)?.isJoin ?? true) });
+	});
+
+	return Array.from(reduced.values());
+}
+
+function keyOf({ source, target }: Link): string {
+	return JSON.stringify([source, target]);
+}
+
+function layoutLineages(sizes: Map<string, NodeSize>, allLinks: LayerLink[]): Map<string, NodeBox> {
+	const links: LayerLink[] = allLinks.filter(({ source, target }) => source !== target);
+	const groups: string[][] = groupLineages(Array.from(sizes.keys()), links);
+	const heights: Map<string, number> = new Map(Array.from(sizes, ([table, size]) => [table, size.height]));
+
+	const placements: Placement[] = [];
+	let columnCount = 0;
+	let bottom = 0;
+
+	groups
+		.filter((group) => group.length > 1)
+		.forEach((group) => {
+			const members: Set<string> = new Set(group);
+			const lineage: LayeredLineage = arrangeLayers(
+				group,
+				links.filter((link) => members.has(link.source)),
+			);
+			const tops: Map<string, number> = placeLayers(lineage, heights);
+			const highest: number = Math.min(...group.map((table) => tops.get(table) as number));
+
+			const placed: Placement[] = group.map((table) => ({
+				table,
+				column: lineage.ranks.get(table) as number,
+				top: bottom + (tops.get(table) as number) - highest,
+			}));
+
+			placements.push(...placed);
+			columnCount = Math.max(columnCount, lineage.layers.length);
+			bottom = Math.max(...placed.map((p) => p.top + (heights.get(p.table) as number))) + tableSpacing;
+		});
+
+	const singletons: string[] = groups.filter((group) => group.length === 1).map(([table]) => table);
+
+	placements.push(...placeGrid(singletons, columnCount, bottom, heights));
+
+	return toBoxes(placements, sizes);
+}
+
+function placeGrid(tables: string[], minColumnCount: number, top: number, heights: Map<string, number>): Placement[] {
+	const columnCount: number = Math.max(minColumnCount, Math.ceil(Math.sqrt(tables.length)));
+	const result: Placement[] = [];
+	let rowTop: number = top;
+
+	for (let start = 0; start < tables.length; start += columnCount) {
+		const row: string[] = tables.slice(start, start + columnCount);
+
+		row.forEach((table, column) => {
+			result.push({ table, column, top: rowTop });
+		});
+
+		rowTop += Math.max(...row.map((table) => heights.get(table) as number)) + tableSpacing;
+	}
+
+	return result;
+}
+
+function toBoxes(placements: Placement[], sizes: Map<string, NodeSize>): Map<string, NodeBox> {
+	const widths: number[] = [];
+
+	placements.forEach(({ table, column }) => {
+		widths[column] = Math.max(widths[column] ?? 0, (sizes.get(table) as NodeSize).width);
+	});
+
+	const lefts: number[] = [];
+
+	widths.reduce((left, width, column) => {
+		lefts[column] = left;
+
+		return left + width + columnSpacing;
+	}, 0);
+
+	return new Map(
+		placements.map(({ table, column, top }): [string, NodeBox] => {
+			const size = sizes.get(table) as NodeSize;
+
+			return [table, { ...size, x: lefts[column] + (widths[column] - size.width) / 2, y: top }];
+		}),
+	);
+}
+
+export function routeEdges(tables: string[], edges: readonly TableEdge[], anchors: Map<string, string>): EdgeRoute[] {
+	const satellites: Map<string, string> = usableAnchors(new Set(tables), anchors);
+	const representative = (table: string): string => satellites.get(table) ?? table;
+	const returning: Set<string> = new Set(
+		findReturningLinks(
+			tables.filter((table) => !satellites.has(table)),
+			reduceLinks(toLinks(edges), satellites),
+		).map(keyOf),
+	);
+
+	return edges.map(({ source, target }): EdgeRoute => {
+		if (satellites.get(target) === source) {
+			return { sourceSide: 'bottom', targetSide: 'top', returning: false };
+		}
+
+		if (satellites.get(source) === target) {
+			return { sourceSide: 'top', targetSide: 'bottom', returning: false };
+		}
+
+		if (!returning.has(keyOf({ source: representative(source), target: representative(target) }))) {
+			return forwardRoute;
+		}
+
+		return { sourceSide: 'left', targetSide: 'right', returning: true };
+	});
+}
+
+export function assignHandles(
+	boxes: Map<string, NodeBox>,
+	links: readonly Link[],
+	routes: EdgeRoute[] = [],
+): EdgeEnds[] {
+	const routeOf = (index: number): EdgeRoute => routes[index] ?? forwardRoute;
+
+	const coordinateOf = (id: string, side: HandleSide): number => {
+		const box = boxes.get(id) as NodeBox;
+
+		return side === 'left' || side === 'right' ? box.y + box.height / 2 : box.x + box.width / 2;
+	};
+
+	const ends: HandleEnd[] = links
+		.flatMap(({ source, target }, index): HandleEnd[] => {
+			const route: EdgeRoute = routeOf(index);
+
+			return [
+				{ index, role: 'source', node: source, side: route.sourceSide, along: coordinateOf(target, route.sourceSide) },
+				{ index, role: 'target', node: target, side: route.targetSide, along: coordinateOf(source, route.targetSide) },
+			];
+		})
+		.sort((a, b) => a.along - b.along);
+
+	const counts: Map<string, number> = new Map();
+	const slots: Map<string, number> = new Map();
+
+	ends.forEach((end) => {
+		const counter = `${end.node}\0${end.side}`;
+		const slot: number = counts.get(counter) ?? 0;
+
+		counts.set(counter, slot + 1);
+		slots.set(`${end.index}\0${end.role}`, slot);
+	});
+
+	const endOf = (index: number, role: HandleEnd['role'], node: string, side: HandleSide): EdgeEnd => ({
+		side,
+		slot: slots.get(`${index}\0${role}`) as number,
+		total: counts.get(`${node}\0${side}`) as number,
+	});
+
+	return links.map(({ source, target }, index) => ({
+		source: endOf(index, 'source', source, routeOf(index).sourceSide),
+		target: endOf(index, 'target', target, routeOf(index).targetSide),
+	}));
+}

@@ -3,7 +3,9 @@
  * ParserPipeOperators.cpp in src/Parsers of ClickHouse (Copyright 2016-2026 ClickHouse, Inc., Apache License 2.0).
  * [x] may be missing, a | b is one of the two:
  *
- *   query          select or (query), separated by UNION | EXCEPT | INTERSECT [ALL | DISTINCT], then |> operator ...
+ *   statement      query [SETTINGS]
+ *   query          select or (query), separated by UNION | EXCEPT | INTERSECT [ALL | DISTINCT],
+ *                  then |> operator [SETTINGS] ...
  *   select         [WITH [RECURSIVE] element, ...] [FROM tables] SELECT [ALL | DISTINCT [ON (...)]] [TOP n] list
  *                  [FROM tables] [PREWHERE] [WHERE] [GROUP BY] [WITH ROLLUP | CUBE | TOTALS] [HAVING] [WINDOW]
  *                  [QUALIFY] [ORDER BY | SHUFFLE] [LIMIT ... BY] [LIMIT] [OFFSET] [FETCH] [SETTINGS]
@@ -13,7 +15,14 @@
  *   source         [db.]table | 'table' | function(...) | (query) | (tables with a join)
  *                  [[AS] alias] [(aliases)] [FINAL] [SAMPLE a [OFFSET b]] [STREAM]
  *
+ * Two kinds of subqueries are read as a call of a table function. ClickHouse saves them in this way too:
+ *
+ *   (VALUES (1, 'a'), (2, 'b'))   SELECT * FROM SQLStandardValues((1, 'a'), (2, 'b'))
+ *   (EXPLAIN SELECT a FROM t)     SELECT * FROM viewExplain((SELECT a FROM t)). The server also has the kind and settings
+ *
  * We accept clauses in any order. A query may start with FROM, and then it may have no SELECT.
+ *
+ * `SELECT a, FROM t` has a comma too many, but `SELECT a, from FROM t` reads a column named `from`.
  */
 
 import type {
@@ -26,9 +35,13 @@ import type {
 	JoinedTables,
 	JoinKind,
 	Name,
+	NamedWindow,
 	Pipe,
 	Query,
 	Select,
+	SetOperator,
+	Setting,
+	SourceRange,
 	SubqueryExpression,
 	TableElement,
 	TableName,
@@ -51,7 +64,8 @@ import {
 	takeAlias,
 	type AliasMode,
 } from './expressions';
-import { createSelect, joinNames } from './nodes';
+import { createCall, createSelect, joinNames } from './nodes';
+import { findOperator } from './operators';
 
 const clauseStarts: readonly string[] = [
 	'SELECT',
@@ -75,7 +89,7 @@ const clauseStarts: readonly string[] = [
 	'EXCEPT',
 	'INTERSECT',
 ];
-const setOperators: readonly string[] = ['UNION', 'EXCEPT', 'INTERSECT'];
+const setOperators: readonly SetOperator[] = ['UNION', 'EXCEPT', 'INTERSECT'];
 const joinModifiers: readonly string[] = [
 	'GLOBAL',
 	'LOCAL',
@@ -94,7 +108,6 @@ const joinModifiers: readonly string[] = [
 	'PASTE',
 	'OUTER',
 ];
-const groupingKeywords: readonly string[] = ['ROLLUP', 'CUBE', 'GROUPING SETS'];
 const limitFollowers: readonly string[] = [
 	'AS',
 	'BY',
@@ -112,12 +125,30 @@ const explainKinds: ReadonlySet<string> = new Set(
 	'AST SYNTAX QUERY TREE PLAN PIPELINE ANALYZE ESTIMATE TABLE OVERRIDE CURRENT TRANSACTION WHATIF SUBSTRAIT'.split(' '),
 );
 
+export function parseQueryStatement(cursor: Cursor): Query {
+	const query: Query = parseQuery(cursor);
+
+	if (cursor.takeKeyword('SETTINGS')) {
+		parseSettings(cursor);
+	}
+
+	return query;
+}
+
 export function parseQuery(cursor: Cursor): Query {
 	const start: number = cursor.position;
 	const selects: (Select | Query)[] = [parseQueryElement(cursor)];
+	const operators: SetOperator[] = [];
 	const pipes: Pipe[] = [];
 
-	while (cursor.takeAnyKeyword(setOperators)) {
+	for (;;) {
+		const operator: SetOperator | null = cursor.takeAnyKeyword(setOperators);
+
+		if (!operator) {
+			break;
+		}
+
+		operators.push(operator);
 		cursor.takeAnyKeyword(['ALL', 'DISTINCT']);
 		selects.push(parseQueryElement(cursor));
 	}
@@ -126,7 +157,7 @@ export function parseQuery(cursor: Cursor): Query {
 		pipes.push(parsePipe(cursor));
 	}
 
-	return { kind: 'query', selects, pipes, ...cursor.rangeFrom(start) };
+	return { kind: 'query', selects, operators, pipes, ...cursor.rangeFrom(start) };
 }
 
 export function parseValuesOrExplain(cursor: Cursor): Query | null {
@@ -135,22 +166,18 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 	if (cursor.isKeyword('VALUES') && cursor.isSymbol('(', 1)) {
 		cursor.advance();
 
-		const expressions: Expression[] = parseExpressionList(cursor);
-		const range = cursor.rangeFrom(start);
-		const select: Select = {
-			...createSelect(),
-			clauses: [{ keyword: 'SELECT', expressions, ...range }],
-			...range,
-		};
+		const nameRange: SourceRange = cursor.rangeFrom(start);
 
-		return { kind: 'query', selects: [select], pipes: [], ...range };
+		return selectFromCall(cursor, start, 'SQLStandardValues', nameRange, parseExpressionList(cursor));
 	}
 
 	if (!cursor.takeKeyword('EXPLAIN')) {
 		return null;
 	}
 
-	while (explainKinds.has(cursor.current.keyword)) {
+	const nameRange: SourceRange = cursor.rangeFrom(start);
+
+	while (explainKinds.has(cursor.current.keyword) && !cursor.isSymbol('=', 1)) {
 		cursor.advance();
 	}
 
@@ -158,9 +185,39 @@ export function parseValuesOrExplain(cursor: Cursor): Query | null {
 		parseSettings(cursor);
 	}
 
-	return isGroupEnd(cursor)
-		? { kind: 'query', selects: [], pipes: [], ...cursor.rangeFrom(start) }
-		: parseQuery(cursor);
+	if (isGroupEnd(cursor)) {
+		return selectFromCall(cursor, start, 'viewExplain', nameRange, []);
+	}
+
+	const query: Query = parseQuery(cursor);
+	const { start: queryStart, end }: SourceRange = query;
+
+	return selectFromCall(cursor, start, 'viewExplain', nameRange, [{ kind: 'subquery', query, start: queryStart, end }]);
+}
+
+function selectFromCall(
+	cursor: Cursor,
+	start: number,
+	name: string,
+	nameRange: SourceRange,
+	expressions: Expression[],
+): Query {
+	const range: SourceRange = cursor.rangeFrom(start);
+	const source: TableElement = {
+		kind: 'source',
+		join: 'first',
+		joinModifiers: [],
+		isUsing: false,
+		source: createCall(name, nameRange, expressions, range, false),
+		alias: null,
+		columnNames: [],
+		conditions: [],
+		streamExpressions: [],
+		...range,
+	};
+	const select: Select = { ...createSelect(), tables: [source], ...range };
+
+	return { kind: 'query', selects: [select], operators: [], pipes: [], ...range };
 }
 
 export function parseTableName(cursor: Cursor): TableName {
@@ -247,10 +304,9 @@ function parseWithElements(cursor: Cursor): (CommonTable | Expression)[] {
 function parseCommonTable(cursor: Cursor): CommonTable {
 	const start: number = cursor.position;
 	const name: Name = cursor.expectName();
+	const columnNames: Name[] = takeNames(cursor) ?? [];
 
-	skipNames(cursor);
-
-	if (cursor.takeKeyword('USING KEY') && !skipNames(cursor)) {
+	if (cursor.takeKeyword('USING KEY') && !takeNames(cursor)) {
 		fail();
 	}
 
@@ -259,17 +315,11 @@ function parseCommonTable(cursor: Cursor): CommonTable {
 
 	const subquery: SubqueryExpression = parseSubquery(cursor) ?? fail();
 
-	return { kind: 'common-table', name, query: subquery.query, ...cursor.rangeFrom(start) };
+	return { kind: 'common-table', name, columnNames, query: subquery.query, ...cursor.rangeFrom(start) };
 }
 
-function skipNames(cursor: Cursor): boolean {
-	if (!cursor.isSymbol('(')) {
-		return false;
-	}
-
-	cursor.parenthesized(() => cursor.list(() => cursor.expectName()));
-
-	return true;
+function takeNames(cursor: Cursor): Name[] | null {
+	return cursor.isSymbol('(') ? cursor.parenthesized(() => cursor.list(() => cursor.expectName())) : null;
 }
 
 function parseClause(cursor: Cursor, select: Select): boolean {
@@ -293,7 +343,7 @@ function parseClause(cursor: Cursor, select: Select): boolean {
 	}
 
 	if (select.tables.length > 0 && cursor.isSymbol('(')) {
-		return skipNames(cursor);
+		return takeNames(cursor) !== null;
 	}
 
 	const condition: ClauseKeyword | null = cursor.takeAnyKeyword(['PREWHERE', 'WHERE', 'HAVING', 'QUALIFY'] as const);
@@ -311,15 +361,31 @@ function parseClause(cursor: Cursor, select: Select): boolean {
 	}
 
 	if (cursor.takeKeyword('WINDOW')) {
-		return add('WINDOW', parseWindows(cursor));
+		select.windows.push(...parseWindows(cursor));
+
+		return add(
+			'WINDOW',
+			select.windows.flatMap(({ definition }) => definition.expressions),
+		);
 	}
 
 	if (cursor.takeKeyword('ORDER BY')) {
-		return add('ORDER BY', parseOrderBy(cursor, isBoundary));
+		add(
+			'ORDER BY',
+			parseOrderList(cursor, () => isBoundary() || cursor.isKeyword('INTERPOLATE')),
+		);
+
+		if (!cursor.takeKeyword('INTERPOLATE')) {
+			return true;
+		}
+
+		return add('INTERPOLATE', parseInterpolate(cursor, select.interpolatedNames));
 	}
 
 	if (cursor.takeKeyword('LIMIT')) {
-		return add('LIMIT', parseLimit(cursor, isBoundary));
+		select.clauses.push(...parseLimit(cursor, start, isBoundary));
+
+		return true;
 	}
 
 	if (cursor.takeKeyword('OFFSET')) {
@@ -391,7 +457,7 @@ function parseSelectList(cursor: Cursor, isBoundary: () => boolean): Expression[
 	const items: Expression[] = [];
 
 	do {
-		if (items.length > 0 && (isGroupEnd(cursor) || cursor.isKeyword('FROM'))) {
+		if (items.length > 0 && isAfterLastComma(cursor)) {
 			break;
 		}
 
@@ -401,73 +467,112 @@ function parseSelectList(cursor: Cursor, isBoundary: () => boolean): Expression[
 	return items;
 }
 
+function isAfterLastComma(cursor: Cursor): boolean {
+	if (!cursor.isKeyword('FROM')) {
+		return isGroupEnd(cursor) || cursor.isSymbol('|>');
+	}
+
+	const start: number = cursor.position;
+
+	cursor.advance();
+
+	const isColumnName: boolean =
+		cursor.isSymbol(',') || cursor.isAnyKeyword(['FROM', 'AS']) || findOperator(cursor) !== null;
+
+	cursor.position = start;
+
+	return !isColumnName;
+}
+
 function parseGroupBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
-	if (cursor.takeAnyKeyword(groupingKeywords)) {
+	if (cursor.takeAnyKeyword(['ROLLUP', 'CUBE'])) {
 		return cursor.parenthesized(() => parseExpressionList(cursor, 'explicit'));
+	}
+
+	if (cursor.takeKeyword('GROUPING SETS')) {
+		return cursor.parenthesized(() => parseExpressionList(cursor, 'explicit')).flatMap(readGroupingSet);
 	}
 
 	return cursor.takeKeyword('ALL') ? [] : parseExpressionList(cursor, 'explicit', isBoundary);
 }
 
-function parseWindows(cursor: Cursor): Expression[] {
-	const windows: Expression[][] = cursor.list(() => {
-		cursor.expectName();
-		cursor.expectKeyword('AS');
+function readGroupingSet(set: Expression): Expression[] {
+	const items: Expression[] =
+		set.kind === 'function' && set.isOperator && set.name === 'tuple' ? (set.arguments ?? []) : [];
 
-		return parseWindow(cursor).expressions;
-	});
-
-	return windows.flat();
+	return items.length > 0 ? items : [set];
 }
 
-function parseOrderBy(cursor: Cursor, isBoundary: () => boolean): Expression[] {
-	const items: Expression[] = parseOrderList(cursor, () => isBoundary() || cursor.isKeyword('INTERPOLATE'));
+function parseWindows(cursor: Cursor): NamedWindow[] {
+	return cursor.list(() => {
+		const name: Name = cursor.expectName();
 
-	if (!cursor.takeKeyword('INTERPOLATE') || !cursor.takeSymbol('(')) {
-		return items;
+		cursor.expectKeyword('AS');
+
+		return { name, definition: parseWindow(cursor) };
+	});
+}
+
+function parseInterpolate(cursor: Cursor, columnNames: (Name | null)[]): Expression[] {
+	if (!cursor.takeSymbol('(')) {
+		return [];
 	}
 
-	const interpolated: Expression[] = cursor.isSymbol(')')
+	const names: Map<Expression, Name> = new Map();
+	const expressions: Expression[] = cursor.isSymbol(')')
 		? []
 		: parseList(
 				cursor,
 				() => {
-					const column: Expression = parseCompoundIdentifier(cursor);
+					const column: Identifier = parseCompoundIdentifier(cursor);
+					const expression: Expression = cursor.takeKeyword('AS') ? parseExpression(cursor) : column;
 
-					return cursor.takeKeyword('AS') ? parseExpression(cursor) : column;
+					names.set(expression, joinNames(column.parts));
+
+					return expression;
 				},
 				() => false,
 			);
 
 	cursor.expectSymbol(')');
 
-	return [...items, ...interpolated];
+	columnNames.push(...expressions.map((expression) => names.get(expression) ?? null));
+
+	return expressions;
 }
 
-function parseLimit(cursor: Cursor, isBoundary: () => boolean): Expression[] {
-	const expressions: Expression[] = parseLimitRange(cursor);
-	const parseOne = (): Expression => parseItemOrSkip(cursor, () => parseExpression(cursor, 'explicit'), isBoundary);
+function parseLimit(cursor: Cursor, start: number, isBoundary: () => boolean): Clause[] {
+	const range: Clause[] = parseLimitRange(cursor);
+	const isCountEnd = (): boolean => cursor.isSymbol(',') || cursor.isAnyKeyword(limitFollowers) || isBoundary();
+	const parseOne = (): Expression => parseItemOrSkip(cursor, () => parseExpression(cursor, 'explicit'), isCountEnd);
 
-	if (expressions.length > 0) {
-		return expressions;
+	if (range.length > 0) {
+		return range;
 	}
 
-	expressions.push(parseOne());
+	const counts: Expression[] = [parseOne()];
 
 	if (cursor.takeSymbol(',') || cursor.takeKeyword('OFFSET')) {
-		expressions.push(parseOne());
+		counts.push(parseOne());
 	}
 
 	cursor.takeKeyword('WITH TIES');
 
-	if (cursor.takeKeyword('BY') && !cursor.takeKeyword('ALL')) {
-		expressions.push(...parseExpressionList(cursor, 'explicit', isBoundary));
+	const clauses: Clause[] = [{ keyword: 'LIMIT', expressions: counts, ...cursor.rangeFrom(start) }];
+	const byStart: number = cursor.position;
+
+	if (cursor.takeKeyword('BY')) {
+		const expressions: Expression[] = cursor.takeKeyword('ALL')
+			? []
+			: parseExpressionList(cursor, 'explicit', isBoundary);
+
+		clauses.push({ keyword: 'LIMIT BY', expressions, ...cursor.rangeFrom(byStart) });
 	}
 
-	return [...expressions, ...parseLimitRange(cursor)];
+	return [...clauses, ...parseLimitRange(cursor)];
 }
 
-function parseLimitRange(cursor: Cursor): Expression[] {
+function parseLimitRange(cursor: Cursor): Clause[] {
 	const isCount: boolean = cursor.isAnyKeyword(limitFollowers, 1);
 
 	if (isCount || !cursor.isAnyKeyword(['AFTER', 'UNTIL'])) {
@@ -476,18 +581,25 @@ function parseLimitRange(cursor: Cursor): Expression[] {
 
 	return (
 		cursor.attempt(() => {
-			const expressions: Expression[] = [];
+			const clauses: Clause[] = [];
+			const afterStart: number = cursor.position;
 
 			if (cursor.takeKeyword('AFTER')) {
-				expressions.push(parseExpression(cursor, 'explicit'));
+				const expressions: Expression[] = [parseExpression(cursor, 'explicit')];
+
 				cursor.takeKeyword('ALL');
+				clauses.push({ keyword: 'LIMIT AFTER', expressions, ...cursor.rangeFrom(afterStart) });
 			}
+
+			const untilStart: number = cursor.position;
 
 			if (cursor.takeKeyword('UNTIL')) {
-				expressions.push(parseExpression(cursor, 'explicit'));
+				const expressions: Expression[] = [parseExpression(cursor, 'explicit')];
+
+				clauses.push({ keyword: 'LIMIT UNTIL', expressions, ...cursor.rangeFrom(untilStart) });
 			}
 
-			return expressions;
+			return clauses;
 		}) ?? []
 	);
 }
@@ -543,7 +655,17 @@ function parseNextTable(cursor: Cursor, aliasMode: AliasMode): TableElement | nu
 		return { kind: 'array-join', expressions, ...cursor.rangeFrom(start) };
 	}
 
-	while (cursor.takeAnyKeyword(joinModifiers));
+	const modifiers: string[] = [];
+
+	for (;;) {
+		const modifier: string | null = cursor.takeAnyKeyword(joinModifiers);
+
+		if (!modifier) {
+			break;
+		}
+
+		modifiers.push(modifier);
+	}
 
 	if (!cursor.takeKeyword('JOIN')) {
 		cursor.position = start;
@@ -553,9 +675,10 @@ function parseNextTable(cursor: Cursor, aliasMode: AliasMode): TableElement | nu
 
 	if (cursor.isKeyword('LATERAL') && cursor.isSymbol('(', 1)) {
 		cursor.advance();
+		modifiers.push('LATERAL');
 	}
 
-	return parseSourceOrSkip(cursor, 'join', aliasMode);
+	return parseSourceOrSkip(cursor, 'join', aliasMode, modifiers);
 }
 
 function startsNextTable(cursor: Cursor): boolean {
@@ -572,18 +695,27 @@ function isTablesPartEnd(cursor: Cursor): boolean {
 	return cursor.isSymbol(',') || startsNextTable(cursor) || isQueryPartEnd(cursor);
 }
 
-function parseSourceOrSkip(cursor: Cursor, join: JoinKind, aliasMode: AliasMode): TableElement {
+function parseSourceOrSkip(
+	cursor: Cursor,
+	join: JoinKind,
+	aliasMode: AliasMode,
+	modifiers: string[] = [],
+): TableElement {
 	const parse = (): TableElement => {
 		const start: number = cursor.position;
 		const source: TableSource = parseSource(cursor, aliasMode);
 		const streamExpressions: Expression[] = cursor.takeKeyword('STREAM') ? parseStreamSettings(cursor) : [];
+		const isUsing: boolean = join === 'join' && cursor.isKeyword('USING');
 		const conditions: Expression[] = join === 'join' ? parseJoinCondition(cursor) : [];
 
 		return {
 			...source,
 			kind: 'source',
 			join,
-			conditions: [...streamExpressions, ...conditions],
+			joinModifiers: modifiers,
+			isUsing,
+			conditions,
+			streamExpressions,
 			...cursor.rangeFrom(start),
 		};
 	};
@@ -599,7 +731,19 @@ function parseSourceOrSkip(cursor: Cursor, join: JoinKind, aliasMode: AliasMode)
 	if (!element) {
 		const source = rest?.kind === 'unreadable' ? rest : fail();
 
-		return { kind: 'source', join, source, alias: null, conditions: [], start: source.start, end: source.end };
+		return {
+			kind: 'source',
+			join,
+			joinModifiers: modifiers,
+			isUsing: false,
+			source,
+			alias: null,
+			columnNames: [],
+			conditions: [],
+			streamExpressions: [],
+			start: source.start,
+			end: source.end,
+		};
 	}
 
 	return element.kind === 'source' && rest
@@ -632,7 +776,12 @@ function parseSource(cursor: Cursor, aliasMode: AliasMode): TableSource {
 		parseSubquery(cursor) ?? parseStringTable(cursor) ?? parseTableFunctionOrName(cursor) ?? parseJoinedTables(cursor);
 	const alias: Name | null = takeAlias(cursor, aliasMode);
 
-	cursor.attempt(() => (skipNames(cursor) && !cursor.isKeyword('SELECT') ? true : fail()));
+	const columnNames: Name[] =
+		cursor.attempt(() => {
+			const names: Name[] | null = takeNames(cursor);
+
+			return names && !cursor.isKeyword('SELECT') ? names : fail();
+		}) ?? [];
 	cursor.takeKeyword('FINAL');
 
 	if (cursor.takeKeyword('SAMPLE')) {
@@ -643,7 +792,7 @@ function parseSource(cursor: Cursor, aliasMode: AliasMode): TableSource {
 		}
 	}
 
-	return { source, alias, ...cursor.rangeFrom(start) };
+	return { source, alias, columnNames, ...cursor.rangeFrom(start) };
 }
 
 function parseStreamSettings(cursor: Cursor): Expression[] {
@@ -752,6 +901,14 @@ function parsePipe(cursor: Cursor): Pipe {
 		pipe.expressions.push(...parseSelectList(cursor, () => cursor.isSymbol('|>')));
 	} else {
 		parsePipeClause(cursor, pipe);
+	}
+
+	const settingsStart: number = cursor.position;
+
+	if (pipe.queries.length === 0 && cursor.takeKeyword('SETTINGS')) {
+		const settings: Setting[] = parseSettings(cursor);
+
+		pipe.expressions.push({ kind: 'settings', settings, ...cursor.rangeFrom(settingsStart) });
 	}
 
 	return { ...pipe, ...cursor.rangeFrom(start) };

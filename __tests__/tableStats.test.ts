@@ -1,5 +1,5 @@
 import type { RefreshStats, TableStats } from '../app/db/stats';
-import { formatBytes, formatDuration, formatTableStats, type StatLine } from '../app/utils/tableStats';
+import { formatBytes, formatDuration, formatTableStats, type StatLine } from '../app/canvas/tableStats';
 
 const empty: TableStats = {
 	rows: null,

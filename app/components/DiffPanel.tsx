@@ -2,7 +2,7 @@ import React, { createContext, useEffect, useState } from 'react';
 import { CircularProgress, Dialog, IconButton } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import { diffColors } from '../ui/diffColors';
-import { diffLines, type DiffLine, type DiffRow } from '../utils/textDiff';
+import { diffLines, type DiffLine, type DiffRow } from '../canvas/textDiff';
 import type { TableDefinitions, TableProps } from './TableCard';
 
 export type OpenDiffPanel = (tableId: string) => void;

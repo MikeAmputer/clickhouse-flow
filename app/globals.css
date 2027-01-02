@@ -35,16 +35,42 @@
   cursor: grabbing;
 }
 
+.ch-column-tracing .react-flow__edge-ch-table,
+.ch-column-tracing .react-flow__edge-ch-stats {
+  opacity: 0.15;
+}
+
+.react-flow__edge-ch-column {
+  pointer-events: none;
+}
+
+.react-flow__node:has([data-expression-open]) {
+  z-index: 1001 !important;
+}
+
+.ch-column-picking [data-column] {
+  position: relative;
+  cursor: pointer;
+}
+
+.ch-column-picking [data-column]:hover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid #1976d2;
+  pointer-events: none;
+}
+
 .ch-column {
   vertical-align: middle;
 }
 
-.ch-column:nth-of-type(odd),
+.ch-column.ch-column-odd,
 .ch-column > .ch-column-odd {
   background-color: #fffbd4;
 }
 
-.ch-column:nth-of-type(even),
+.ch-column.ch-column-even,
 .ch-column > .ch-column-even {
   background-color: #ebebeb;
 }
@@ -89,4 +115,14 @@
   padding-right: 8px;
   color: #666;
   text-align: right;
+}
+
+::highlight(ch-lineage-match) {
+  background-color: #ffd54f;
+  color: #000;
+}
+
+::highlight(ch-lineage-active-match) {
+  background-color: #ff9800;
+  color: #000;
 }

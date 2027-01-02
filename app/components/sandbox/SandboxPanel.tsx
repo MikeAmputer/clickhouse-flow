@@ -1,14 +1,28 @@
 import React, { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Alert, Button, CircularProgress, Dialog } from '@mui/material';
+import type { ColumnRef } from '../../schema/columnLineage';
+import type { ViewParameter } from '../../schema/definition';
 import { insertSandboxRows, type SandboxFailure } from '../../sandbox/actions';
-import { findSandboxObject, findViewTarget, type SandboxRole, type SandboxSelection } from '../../sandbox/selection';
+import {
+	findSandboxObject,
+	findViewTarget,
+	isUnsupportedView,
+	type SandboxRole,
+	type SandboxSelection,
+} from '../../sandbox/selection';
 import { maxRequestBytes } from '../../sandbox/transfer';
 import type { SandboxObject } from '../../sandbox/session';
 import type { ActiveSandbox } from '../../sandbox/useSandbox';
 import { formatDefinition } from '../DiffPanel';
 import type { SandboxDraft } from './SandboxGrid';
 import SandboxMaterializedView from './SandboxMaterializedView';
-import SandboxTable, { composeOutcome, countRows, type RunInSandbox, type SandboxMessage } from './SandboxTable';
+import SandboxTable, {
+	composeOutcome,
+	countRows,
+	type ParameterValues,
+	type RunInSandbox,
+	type SandboxMessage,
+} from './SandboxTable';
 import { PanelSeparator, dialogButtonStyle } from './SandboxToolbar';
 import type { TableProps } from '../TableCard';
 
@@ -19,6 +33,7 @@ export type SandboxPanelProps = {
 	sandbox: ActiveSandbox;
 	selection: SandboxSelection;
 	tables: ReadonlyMap<string, TableProps>;
+	pickedColumn: ColumnRef | null;
 	onSelect: (table: string) => void;
 	onReopen: () => void;
 };
@@ -35,6 +50,7 @@ type ShownMessages = {
 	messages: SandboxMessage[];
 };
 
+const noParameters: readonly ViewParameter[] = [];
 const panelTabs: readonly PanelTab[] = ['Data', 'Definition'];
 const initialHeight = 320;
 const minHeight = 140;
@@ -147,8 +163,10 @@ type SandboxTablesProps = SandboxPanelProps & {
 };
 
 const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
-	const { id, sandbox, selection, tables, height, allowsRealData, maxRows, onSelect, onReopen } = props;
+	const { id, sandbox, selection, tables, pickedColumn, height, allowsRealData, maxRows, onSelect, onReopen } = props;
 	const [drafts, setDrafts] = useState<TableDrafts>({ table: sandbox.selected, rows: [] });
+	const [parameterValues, setParameterValues] = useState<ReadonlyMap<string, ParameterValues>>(new Map());
+	const [closedParameters, setClosedParameters] = useState<ReadonlySet<string>>(new Set());
 	const [shownMessages, setShownMessages] = useState<ShownMessages | null>(null);
 	const [cutOffTable, setCutOffTable] = useState<string | null>(null);
 	const [isBusy, setBusy] = useState<boolean>(false);
@@ -313,8 +331,14 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 				</div>
 			</div>
 
+			{shown?.warning && !problem && tab === 'Data' && (
+				<Alert severity="warning" className="ch-sandbox-alert" sx={alertStyle}>
+					{shown.warning}
+				</Alert>
+			)}
+
 			{shown?.note && !problem && tab === 'Data' && (
-				<Alert severity={shown.isWarning ? 'warning' : 'info'} className="ch-sandbox-alert" sx={alertStyle}>
+				<Alert severity="info" className="ch-sandbox-alert" sx={alertStyle}>
 					{shown.note}
 				</Alert>
 			)}
@@ -338,7 +362,7 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 			{tab === 'Definition' && table && <Definition key={current} table={table} />}
 
 			{tab === 'Data' && problem && (
-				<Placeholder>{object?.isWarning ? <Alert severity="warning">{problem}</Alert> : problem}</Placeholder>
+				<Placeholder>{object?.isLooping ? <Alert severity="warning">{problem}</Alert> : problem}</Placeholder>
 			)}
 
 			{tab === 'Data' && !problem && target !== null && (
@@ -365,16 +389,28 @@ const SandboxTables: React.FC<SandboxTablesProps> = (props) => {
 					engine={tables.get(stored)?.engine ?? ''}
 					copyEngine={shown?.engine ?? tables.get(stored)?.engine ?? ''}
 					hasProjections={Boolean(tables.get(stored)?.projections?.length)}
+					parameters={tables.get(stored)?.parameters ?? noParameters}
+					parameterValues={parameterValues.get(stored)}
+					areParametersOpen={!closedParameters.has(stored)}
 					allowsRealData={allowsRealData}
 					maxRows={props.maxRows}
 					role={role}
 					selection={selection}
 					height={height}
+					pickedColumn={pickedColumn?.table === current ? pickedColumn.column : null}
 					drafts={drafts.rows}
 					version={version}
 					isBusy={isBusy}
 					run={run}
 					onDraftsChange={(rows) => setDrafts({ table: current, rows })}
+					onParametersChange={(values) => setParameterValues((all) => new Map(all).set(stored, values))}
+					onParametersToggle={() =>
+						setClosedParameters((closed) =>
+							closed.has(stored)
+								? new Set([...closed].filter((view) => view !== stored))
+								: new Set([...closed, stored]),
+						)
+					}
 					onSave={save}
 					onMessage={onMessage}
 					onReadError={onReadError}
@@ -418,7 +454,7 @@ function describeLeftOut(selection: SandboxSelection, name: string, engine: stri
 		return `${name} is not copied to the sandbox. Reads and writes go to ${target}, which is not copied either.`;
 	}
 
-	if (engine === 'LiveView' || engine === 'WindowView') {
+	if (isUnsupportedView(engine)) {
 		return `${name} is not copied to the sandbox, because the sandbox does not support ${engine} tables.`;
 	}
 

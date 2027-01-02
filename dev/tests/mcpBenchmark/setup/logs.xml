@@ -1,0 +1,6 @@
+<clickhouse>
+	<text_log remove="1" />
+	<query_views_log remove="1" />
+	<asynchronous_insert_log remove="1" />
+	<processors_profile_log remove="1" />
+</clickhouse>

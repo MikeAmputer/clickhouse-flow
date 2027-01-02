@@ -1,5 +1,5 @@
-import { findMatches, sortByLineage, type NodePosition } from '@/app/utils/search';
-import type { Link } from '../app/utils/layerOrder';
+import { findMatches, sortByLineage, type NodePosition } from '@/app/canvas/search';
+import type { Link } from '../app/canvas/layerOrder';
 import type { ColumnProps } from '@/app/components/ColumnRow';
 import type { TableProps } from '@/app/components/TableCard';
 
@@ -23,6 +23,8 @@ function makeTable(fullName: string, presentationName: string, columnNames: stri
 		sortingKey: '',
 		primaryKey: '',
 		samplingKey: '',
+		computedNames: [],
+		parameters: [],
 		refreshable: null,
 		asSelect: null,
 		createCommand: '',

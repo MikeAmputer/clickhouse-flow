@@ -357,7 +357,7 @@ describe('badly shaped config files', () => {
 		expect(consoleError).toHaveBeenCalledWith('Skipping database config at index 0: expected an object.');
 	});
 
-	test.each(['exportConfig', 'canvasConfig', 'stylingConfig'] as const)(
+	test.each(['exportConfig', 'canvasConfig', 'stylingConfig', 'columnLineageConfig'] as const)(
 		'a %s that is not an object is replaced by the defaults',
 		(section) => {
 			const defaults = loadFile({}, {}).getConfig()[section];
@@ -373,6 +373,7 @@ describe('styling config', () => {
 	const defaults: StylingConfig = {
 		joinEdgeStyle: 'DASHED',
 		distributedEdgeStyle: 'DOTTED',
+		influenceEdgeStyle: 'NONE',
 		engineArgumentsStyle: 'SHORTEN_LONG',
 		materializedViewStyle: 'AS_SELECT',
 	};
@@ -382,13 +383,22 @@ describe('styling config', () => {
 
 	test('values missing in the file have defaults', () => {
 		expect(loadStyling(undefined)).toEqual(defaults);
-		expect(loadStyling({ joinEdgeStyle: 'NONE' })).toEqual({ ...defaults, joinEdgeStyle: 'NONE' });
+		expect(loadStyling({ joinEdgeStyle: 'COMMON' })).toEqual({ ...defaults, joinEdgeStyle: 'COMMON' });
+	});
+
+	test.each([
+		['joinEdgeStyle', 'CHF_STYLING_JOIN_EDGE_STYLE', 'COMMON, DASHED'],
+		['distributedEdgeStyle', 'CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'COMMON, DASHED, DOTTED'],
+	])('NONE is an error for %s, in the file and in %s', (key, variable, styles) => {
+		expect(() => loadStyling({ [key]: 'NONE' })).toThrow(`Invalid stylingConfig.${key}: expected one of ${styles}.`);
+		expect(() => loadStyling({}, { [variable]: 'NONE' })).toThrow(variable);
 	});
 
 	test('is read from the file', () => {
 		const section: StylingConfig = {
 			joinEdgeStyle: 'COMMON',
-			distributedEdgeStyle: 'NONE',
+			distributedEdgeStyle: 'DASHED',
+			influenceEdgeStyle: 'DASHED',
 			engineArgumentsStyle: 'ROWS',
 			materializedViewStyle: 'CREATE_COMMAND',
 		};
@@ -397,8 +407,9 @@ describe('styling config', () => {
 	});
 
 	test.each<[string, keyof StylingConfig, string[]]>([
-		['CHF_STYLING_JOIN_EDGE_STYLE', 'joinEdgeStyle', ['NONE', 'COMMON', 'DASHED']],
-		['CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'distributedEdgeStyle', ['NONE', 'COMMON', 'DASHED', 'DOTTED']],
+		['CHF_STYLING_JOIN_EDGE_STYLE', 'joinEdgeStyle', ['COMMON', 'DASHED']],
+		['CHF_STYLING_DISTRIBUTED_EDGE_STYLE', 'distributedEdgeStyle', ['COMMON', 'DASHED', 'DOTTED']],
+		['CHF_STYLING_INFLUENCE_EDGE_STYLE', 'influenceEdgeStyle', ['NONE', 'COMMON', 'DASHED', 'DOTTED']],
 		['CHF_STYLING_ENGINE_ARGUMENTS_STYLE', 'engineArgumentsStyle', ['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']],
 		['CHF_STYLING_MATERIALIZED_VIEW_STYLE', 'materializedViewStyle', ['ROWS', 'AS_SELECT', 'CREATE_COMMAND']],
 	])('%s wins over %s in the file', (variable, key, styles) => {
@@ -406,6 +417,31 @@ describe('styling config', () => {
 			expect(loadStyling({ [key]: 'from-file' }, { [variable]: style })).toEqual({ ...defaults, [key]: style });
 		});
 	});
+});
+
+describe('column lineage config', () => {
+	const loadMaxSteps = (section: unknown, env: Record<string, string> = {}): number =>
+		loadFile({ columnLineageConfig: section }, env).getConfig().columnLineageConfig.maxSteps;
+
+	test('the env variable wins over the file, and the file over the default', () => {
+		expect(loadMaxSteps(undefined)).toBe(100_000);
+		expect(loadMaxSteps({ maxSteps: 500 })).toBe(500);
+		expect(loadMaxSteps({ maxSteps: 500 }, { CHF_COLUMN_LINEAGE_MAX_STEPS: '700' })).toBe(700);
+	});
+
+	test.each([0, -1, 1.5, '500', true])(
+		'maxSteps of %j is ignored and logged, so there is always a limit',
+		(maxSteps) => {
+			const consoleError: jest.SpyInstance = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+			expect(loadMaxSteps({ maxSteps })).toBe(100_000);
+			expect(consoleError).toHaveBeenCalledWith(
+				'Ignoring columnLineageConfig.maxSteps: expected a positive whole number.',
+			);
+
+			consoleError.mockRestore();
+		},
+	);
 });
 
 describe('sandbox config', () => {
@@ -440,6 +476,13 @@ describe('sandbox config', () => {
 			lifetimeMinutes: 5,
 			requestTimeoutSeconds: 60,
 			allowRealData: false,
+			allowComputedNames: true,
+			allowUnsafeSqlFunctions: true,
+			allowExecutableFunctions: true,
+			allowWebAssemblyFunctions: true,
+			allowFileFunctions: true,
+			allowAiFunctions: true,
+			allowSerialIds: true,
 			maxRows: 50,
 			replaceLogTables: true,
 			replaceMemoryTables: true,
@@ -460,6 +503,13 @@ describe('sandbox config', () => {
 			CHF_SANDBOX_LIFETIME_MINUTES: '1.5',
 			CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS: '90',
 			CHF_SANDBOX_ALLOW_REAL_DATA: 'false',
+			CHF_SANDBOX_ALLOW_COMPUTED_NAMES: 'true',
+			CHF_SANDBOX_ALLOW_UNSAFE_SQL_FUNCTIONS: 'true',
+			CHF_SANDBOX_ALLOW_EXECUTABLE_FUNCTIONS: 'true',
+			CHF_SANDBOX_ALLOW_WEB_ASSEMBLY_FUNCTIONS: 'true',
+			CHF_SANDBOX_ALLOW_FILE_FUNCTIONS: 'false',
+			CHF_SANDBOX_ALLOW_AI_FUNCTIONS: 'true',
+			CHF_SANDBOX_ALLOW_SERIAL_IDS: 'true',
 			CHF_SANDBOX_MAX_ROWS: '25',
 			CHF_SANDBOX_REPLACE_LOG_TABLES: 'true',
 			CHF_SANDBOX_REPLACE_MEMORY_TABLES: 'false',
@@ -467,7 +517,15 @@ describe('sandbox config', () => {
 		};
 
 		expect(
-			loadSandbox({ ...complete, replaceMemoryTables: true, clickhouseSettings: { max_memory_usage: 1 } }, env),
+			loadSandbox(
+				{
+					...complete,
+					allowFileFunctions: true,
+					replaceMemoryTables: true,
+					clickhouseSettings: { max_memory_usage: 1 },
+				},
+				env,
+			),
 		).toEqual({
 			enabled: true,
 			connectionSettings: {
@@ -480,6 +538,13 @@ describe('sandbox config', () => {
 			lifetimeMinutes: 1.5,
 			requestTimeoutSeconds: 90,
 			allowRealData: false,
+			allowComputedNames: true,
+			allowUnsafeSqlFunctions: true,
+			allowExecutableFunctions: true,
+			allowWebAssemblyFunctions: true,
+			allowFileFunctions: false,
+			allowAiFunctions: true,
+			allowSerialIds: true,
 			maxRows: 25,
 			replaceLogTables: true,
 			replaceMemoryTables: false,
@@ -508,6 +573,7 @@ describe('sandbox config', () => {
 		['a positive timeout', { requestTimeoutSeconds: 0 }, 'requestTimeoutSeconds is not a positive whole number'],
 		['a whole number of rows', { maxRows: 1.5 }, 'maxRows is not a positive whole number'],
 		['a yes or no about real data', { allowRealData: 'no' }, 'allowRealData is not true or false'],
+		['a yes or no about files', { allowFileFunctions: 'no' }, 'allowFileFunctions is not true or false'],
 		['a yes or no', { replaceLogTables: 'no' }, 'replaceLogTables is not true or false'],
 		['an object of settings', { clickhouseSettings: ['max_threads'], database: '' }, 'clickhouseSettings is not'],
 		['a value for every setting', { clickhouseSettings: { max_threads: null } }, 'clickhouseSettings is not'],
@@ -529,6 +595,13 @@ describe('sandbox config', () => {
 			lifetimeMinutes: 120,
 			requestTimeoutSeconds: 30,
 			allowRealData: true,
+			allowComputedNames: false,
+			allowUnsafeSqlFunctions: false,
+			allowExecutableFunctions: false,
+			allowWebAssemblyFunctions: false,
+			allowFileFunctions: false,
+			allowAiFunctions: false,
+			allowSerialIds: false,
 			maxRows: 1000,
 			replaceLogTables: false,
 			replaceMemoryTables: false,

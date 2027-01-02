@@ -10,10 +10,12 @@ import DatabaseSelector from './components/DatabaseSelector';
 import LoadingOverlay from './components/LoadingOverlay';
 import ToolbarButton from './components/ToolbarButton';
 import FlowCanvasProvider, { FlowCanvasProps } from './components/FlowCanvas';
+import { composeColumnFlow, type ColumnFlow } from './schema/columnTrace';
 import { SchemaModel } from './schema/SchemaModel';
-import { suppressNativeContextMenu } from './utils/contextMenu';
-import { toTableProps } from './utils/tableProps';
-import { buildComparisonFlow, type ComparisonFlowResult } from './utils/comparison';
+import { warnAboutStepLimit } from './schema/stepLimit';
+import { suppressNativeContextMenu } from './canvas/contextMenu';
+import { toTableProps } from './canvas/tableProps';
+import { buildComparisonFlow, type ComparisonFlowResult } from './canvas/comparison';
 import { selectSandboxObjects } from './sandbox/selection';
 import { useSandbox } from './sandbox/useSandbox';
 
@@ -103,12 +105,7 @@ export default function Home() {
 		const dbInfo = result.info;
 		const presentationDatabase = dbInfo.presentationDatabase;
 		const { stylingConfig } = settings;
-		const model = new SchemaModel(
-			dbInfo.tables,
-			dbInfo.columns,
-			stylingConfig.joinEdgeStyle !== 'NONE',
-			stylingConfig.distributedEdgeStyle !== 'NONE',
-		);
+		const model = new SchemaModel(dbInfo.tables, dbInfo.columns);
 
 		const tableNodes = model.getTables<TableNodeProps>((entry) => ({
 			table: toTableProps(entry, {
@@ -119,14 +116,21 @@ export default function Home() {
 			}),
 		}));
 
+		const loadColumnFlow = (): ColumnFlow => {
+			const flow: ColumnFlow = composeColumnFlow(model, settings.columnLineageConfig.maxSteps);
+
+			warnAboutStepLimit(dbConfigName, flow.lineage);
+
+			return flow;
+		};
+
 		return {
 			ok: true,
 			flowProps: {
 				tableNodes,
 				tableEdges: model.getEdges(),
-				sandboxSelection: settings.sandboxEnabled
-					? selectSandboxObjects(new SchemaModel(dbInfo.tables, dbInfo.columns, true))
-					: null,
+				loadColumnFlow,
+				sandboxSelection: settings.sandboxEnabled ? selectSandboxObjects(model) : null,
 				appSettings: settings,
 				dbConfigName,
 			},

@@ -22,6 +22,9 @@
  *              `valueText` is my-table for TABLE `my-table` and for TABLE 'my-table'
  *
  * After the name, we accept clauses in any order.
+ *
+ * `parameters` are the parameters of a view, such as {since:Date}. They may stand anywhere in its query, so we search the
+ * whole statement for them, also the parts that we cannot read.
  */
 
 import type {
@@ -41,6 +44,7 @@ import type {
 	ListItem,
 	Name,
 	OtherDefinition,
+	QueryParameter,
 	RefreshDefinition,
 	Security,
 	Select,
@@ -121,6 +125,7 @@ export function parseCreateStatement(cursor: Cursor): CreateStatement {
 		asTable: null,
 		asFunction: null,
 		query: null,
+		parameters: [],
 		comment: null,
 		start: 0,
 		end: 0,
@@ -140,7 +145,21 @@ export function parseCreateStatement(cursor: Cursor): CreateStatement {
 		}
 	}
 
-	return { ...statement, ...cursor.rangeFrom(start) };
+	return { ...statement, parameters: findParameters(cursor, start), ...cursor.rangeFrom(start) };
+}
+
+export function parseFunctionStatement(cursor: Cursor): Expression {
+	cursor.expectAnyKeyword(['CREATE OR REPLACE FUNCTION', 'CREATE FUNCTION']);
+	cursor.takeKeyword('IF NOT EXISTS');
+	cursor.expectName();
+
+	if (cursor.takeKeyword('ON CLUSTER') && cursor.takeString() === null) {
+		parseCompoundIdentifier(cursor);
+	}
+
+	cursor.expectKeyword('AS');
+
+	return parseExpression(cursor, 'none');
 }
 
 export function parseStorage(cursor: Cursor): Storage {
@@ -191,7 +210,7 @@ function skipUnknownWords(cursor: Cursor): void {
 }
 
 function createDictionary(): DictionaryDefinition {
-	return { primaryKey: null, source: null, layout: null, lifetime: null };
+	return { primaryKey: null, source: null, layout: null, lifetime: null, range: null };
 }
 
 function parseStatementPart(cursor: Cursor, statement: CreateStatement): boolean {
@@ -269,6 +288,44 @@ function parseStatementStorage(cursor: Cursor, statement: CreateStatement): bool
 	statement.storage = storage;
 
 	return true;
+}
+
+function findParameters(cursor: Cursor, start: number): QueryParameter[] {
+	const { position: end, unreadable }: Cursor = cursor;
+	const parameters: Map<string, QueryParameter> = new Map();
+
+	for (let position: number = start; position < end; position++) {
+		cursor.position = position;
+
+		const parameter: QueryParameter | null = cursor.isSymbol('{')
+			? cursor.attempt(() => parseQueryParameter(cursor))
+			: null;
+
+		if (parameter && !parameters.has(parameter.name.text)) {
+			parameters.set(parameter.name.text, parameter);
+		}
+	}
+
+	cursor.position = end;
+	cursor.unreadable = unreadable;
+
+	return Array.from(parameters.values());
+}
+
+function parseQueryParameter(cursor: Cursor): QueryParameter {
+	const start: number = cursor.position;
+
+	cursor.expectSymbol('{');
+
+	const name: Name = cursor.expectName();
+
+	cursor.expectSymbol(':');
+
+	const type: DataType = parseDataType(cursor);
+
+	cursor.expectSymbol('}');
+
+	return { name, type, ...cursor.rangeFrom(start) };
 }
 
 function parseStatementSource(cursor: Cursor, statement: CreateStatement): boolean {
@@ -461,6 +518,10 @@ function parseGroupedTtl(cursor: Cursor): Expression[] {
 	} while (cursor.isSymbol(',') && cursor.isName(1) && cursor.isSymbol('=', 2) && cursor.takeSymbol(','));
 
 	return expressions;
+}
+
+export function parseColumnDefinitions(cursor: Cursor): ColumnDefinition[] {
+	return cursor.list(() => parseColumn(cursor));
 }
 
 function parseItemList(cursor: Cursor): ItemList {
@@ -806,7 +867,7 @@ function parseDictionaryPart(cursor: Cursor, dictionary: DictionaryDefinition): 
 			dictionary.lifetime = { ...cursor.parenthesized(() => parseLifetime(cursor)), ...cursor.rangeFrom(start) };
 			break;
 		case 'RANGE':
-			cursor.parenthesized(() => parseKeyValues(cursor));
+			dictionary.range = cursor.parenthesized(() => parseKeyValues(cursor));
 			break;
 		case 'SETTINGS':
 			cursor.parenthesized(() => parseSettings(cursor));

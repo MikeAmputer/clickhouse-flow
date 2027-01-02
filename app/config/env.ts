@@ -1,6 +1,9 @@
 import { parseEnv } from 'znv';
 import { z } from 'zod';
 
+export const joinEdgeStyles = ['COMMON', 'DASHED'] as const;
+export const distributedEdgeStyles = ['COMMON', 'DASHED', 'DOTTED'] as const;
+
 export const ENV = parseEnv(process.env, {
 	CHF_CONFIG_PATH: z.string().nonempty().optional().default('/app/config/config.json'),
 	CHF_CACHE_CONFIG: z.coerce.boolean().optional().default(true),
@@ -26,10 +29,13 @@ export const ENV = parseEnv(process.env, {
 		})
 		.optional(),
 
-	CHF_STYLING_JOIN_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED']).optional(),
-	CHF_STYLING_DISTRIBUTED_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
+	CHF_STYLING_JOIN_EDGE_STYLE: z.enum(joinEdgeStyles).optional(),
+	CHF_STYLING_DISTRIBUTED_EDGE_STYLE: z.enum(distributedEdgeStyles).optional(),
+	CHF_STYLING_INFLUENCE_EDGE_STYLE: z.enum(['NONE', 'COMMON', 'DASHED', 'DOTTED']).optional(),
 	CHF_STYLING_ENGINE_ARGUMENTS_STYLE: z.enum(['SHORTEN_LONG', 'SHORTEN_ALL', 'FULL', 'ROWS']).optional(),
 	CHF_STYLING_MATERIALIZED_VIEW_STYLE: z.enum(['ROWS', 'AS_SELECT', 'CREATE_COMMAND']).optional(),
+
+	CHF_COLUMN_LINEAGE_MAX_STEPS: z.coerce.number().int().positive().optional(),
 
 	CHF_MCP_ENABLED: z.coerce.boolean().optional(),
 	CHF_MCP_TOKEN: z.string().optional(),
@@ -44,6 +50,13 @@ export const ENV = parseEnv(process.env, {
 	CHF_SANDBOX_LIFETIME_MINUTES: z.coerce.number().positive().optional(),
 	CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS: z.coerce.number().int().positive().optional(),
 	CHF_SANDBOX_ALLOW_REAL_DATA: z.coerce.boolean().optional(),
+	CHF_SANDBOX_ALLOW_COMPUTED_NAMES: z.coerce.boolean().optional(),
+	CHF_SANDBOX_ALLOW_UNSAFE_SQL_FUNCTIONS: z.coerce.boolean().optional(),
+	CHF_SANDBOX_ALLOW_EXECUTABLE_FUNCTIONS: z.coerce.boolean().optional(),
+	CHF_SANDBOX_ALLOW_WEB_ASSEMBLY_FUNCTIONS: z.coerce.boolean().optional(),
+	CHF_SANDBOX_ALLOW_FILE_FUNCTIONS: z.coerce.boolean().optional(),
+	CHF_SANDBOX_ALLOW_AI_FUNCTIONS: z.coerce.boolean().optional(),
+	CHF_SANDBOX_ALLOW_SERIAL_IDS: z.coerce.boolean().optional(),
 	CHF_SANDBOX_MAX_ROWS: z.coerce.number().int().positive().optional(),
 	CHF_SANDBOX_REPLACE_LOG_TABLES: z.coerce.boolean().optional(),
 	CHF_SANDBOX_REPLACE_MEMORY_TABLES: z.coerce.boolean().optional(),

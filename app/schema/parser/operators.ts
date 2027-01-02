@@ -27,6 +27,7 @@ export type Operator = {
 
 export const notPriority = 5;
 const betweenPriority = 7;
+export const comparisonPriority = 9;
 export const negatePriority = 13;
 
 const operators: readonly Operator[] = [
@@ -53,7 +54,7 @@ const operators: readonly Operator[] = [
 		['NOT BETWEEN', 'notBetween'],
 	]),
 	...listOperators('binary', 8, [['|', '__compose']]),
-	...listOperators('binary', 9, [
+	...listOperators('binary', comparisonPriority, [
 		['==', 'equals'],
 		['=', 'equals'],
 		['!=', 'notEquals'],

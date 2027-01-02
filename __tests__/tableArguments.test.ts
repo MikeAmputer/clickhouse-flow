@@ -3,7 +3,9 @@ import { renameTables } from '../app/sandbox/rewrite';
 import { canonicalizeDefinition, withoutDatabaseNames, type Normalization } from '../app/schema/canonical';
 import { readDefinition, type ObjectDefinition } from '../app/schema/definition';
 import { SchemaModel } from '../app/schema/SchemaModel';
-import { tableArgumentRules, type TableArgumentRule } from '../app/schema/tableArguments';
+import { engineRules } from '../app/schema/rules/engines';
+import { functionRules } from '../app/schema/rules/functions';
+import type { TableArgumentRule } from '../app/schema/rules/tableArguments';
 
 type Case = {
 	name: string;
@@ -40,7 +42,7 @@ const composeCases = (rule: TableArgumentRule, name: string): Case[] => {
 				rule,
 				call: (database, table = 'item') => wrap(write(database, table)),
 				readable: wrap(readable),
-				copied: wrap("'box.copy'"),
+				copied: wrap(rule.kind === 'table' ? "'box', 'copy'" : "'box.copy'"),
 			};
 		});
 	const separate: Case[] = compose(separateNames, 1);
@@ -57,8 +59,8 @@ const composeCases = (rule: TableArgumentRule, name: string): Case[] => {
 	}
 };
 
-const cases: Case[] = tableArgumentRules.flatMap((rule) =>
-	rule.functions.flatMap((name) => composeCases(rule, name.replace('*', ''))),
+const cases: Case[] = [...functionRules, ...engineRules].flatMap(({ names, table }) =>
+	table ? names.flatMap((name) => composeCases(table, name.replace('*', ''))) : [],
 );
 
 const options = (database: string): Normalization => ({
@@ -123,7 +125,7 @@ describe('a table in the arguments of a function or an engine', () => {
 				database: 'shop',
 				name: 'item',
 			};
-			const model: SchemaModel = new SchemaModel([target, define(composeSql(call('shop'), rule)).table], [], true);
+			const model: SchemaModel = new SchemaModel([target, define(composeSql(call('shop'), rule)).table], []);
 
 			expect(model.getEdges()).toHaveLength(1);
 			expect(model.getUnresolvedReferences()).toEqual([]);
@@ -139,11 +141,21 @@ describe('a table in the arguments of a function or an engine', () => {
 			expect(
 				renameTables(
 					{ sql, names: define(sql).definition.names },
-					{ renames, defaultDatabase: 'main', columnNames: new Set() },
+					{ renames, database: 'main', joinGetDatabases: ['main'], calls: [] },
 				).sql,
 			).toBe(composeSql(copied, rule));
 		},
 	);
+});
+
+describe('an alias of a full name', () => {
+	const sql = (database: string): string =>
+		`CREATE VIEW v AS SELECT '${database}.item' AS d, dictGet(d, 'x', 1), dictHas(d, 1), joinGet(d, 'x', 1)`;
+
+	test('the database does not matter in a comparison', () => {
+		expect(canonical(sql('dev'), 'dev')).toBe(canonical(sql('prod'), 'prod'));
+		expect(canonical(sql('other'), 'dev')).not.toBe(canonical(sql('prod'), 'prod'));
+	});
 });
 
 describe('an argument that is not a full name', () => {
@@ -173,4 +185,15 @@ describe('an argument that is not a full name', () => {
 
 		expect(read('dev')).toBe(read('prod'));
 	});
+});
+
+test.each([
+	['[[0.0, 1.0]]', []],
+	['[[0.0]]::Array(Array(Float32))', []],
+	['c', []],
+	["concat('a', '.b')", ["concat('a', '.b')"]],
+])('assignCentroid may get an array instead of the name of a dictionary: %s', (centroids, computedNames) => {
+	const sql = `CREATE VIEW v AS WITH [[1.0]] AS c SELECT assignCentroid(vec, ${centroids}) FROM shop.item`;
+
+	expect(define(sql).definition.computedNames).toEqual(computedNames);
 });

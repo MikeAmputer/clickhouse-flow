@@ -61,3 +61,20 @@ services:
     volumes:
       - ./migrations:/migrations
     command: up
+
+  ch-migrate-benchmark:
+    image: mikeamputer/ch-migrate:0.4.1
+    container_name: ch-migrate-benchmark-ch-flow-dev
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      - CH_MIGRATIONS_HOST=clickhouse
+      - CH_MIGRATIONS_PORT=8123
+      - CH_MIGRATIONS_USER=developer
+      - CH_MIGRATIONS_PASSWORD=developer
+      - CH_MIGRATIONS_DATABASE=benchmark_migrations
+      - CH_MIGRATIONS_DIRECTORY=/migrations
+    volumes:
+      - ./tests/mcpBenchmark/migrations:/migrations
+    command: up

@@ -5,13 +5,16 @@
  *     ItemList                columns, indexes, constraints and projections
  *     Storage                 engine, keys, TTL and settings
  *     RefreshDefinition       REFRESH of a materialized view
- *     DictionaryDefinition    SOURCE, LAYOUT, LIFETIME and the key of a dictionary
+ *     DictionaryDefinition    SOURCE, LAYOUT, LIFETIME, RANGE and the key of a dictionary
  *     Query                   one or more Select with UNION, EXCEPT or INTERSECT between them
  *   Expression                any value. An operator is a function call too: a + b is plus(a, b)
  *   DataType                  a type of a column
  *
  * `start` and `end` of a node are its place in the source text. `Unreadable` is text that the parser skipped, with the
  * parts that it could read.
+ *
+ * `interpolatedNames` of a Select are the columns that INTERPOLATE (a AS a + 1, b) computes, in the order of the expressions
+ * of this clause: `a` and `b`. For text that was skipped it is null.
  */
 import type { IntervalUnit } from './intervals';
 
@@ -46,8 +49,10 @@ export type Literal = SourceRange & {
 export type FunctionCall = SourceRange & {
 	kind: 'function';
 	name: string;
+	nameParts: Name[];
 	nameRange: SourceRange;
 	isOperator: boolean;
+	isDistinct: boolean;
 	parameters: Expression[] | null;
 	arguments: Expression[] | null;
 	filter: Expression | null;
@@ -72,8 +77,19 @@ export type ColumnsMatcher = SourceRange & {
 	kind: 'columns';
 	source: Expression | null;
 	columns: Expression[];
-	transformers: Expression[];
+	like: ColumnsLike | null;
+	transformers: ColumnTransformer[];
 	alias?: Name;
+};
+
+export type ColumnsLike = {
+	pattern: string;
+	ignoresCase: boolean;
+};
+
+export type ColumnTransformer = {
+	kind: 'APPLY' | 'EXCEPT' | 'REPLACE';
+	expressions: Expression[];
 };
 
 export type SettingsExpression = SourceRange & {
@@ -101,6 +117,7 @@ export type Expression =
 
 export type WindowDefinition = SourceRange & {
 	kind: 'window';
+	parent: Name | null;
 	expressions: Expression[];
 };
 
@@ -132,6 +149,7 @@ export type TableName = SourceRange & {
 export type TableSource = SourceRange & {
 	source: TableName | FunctionCall | SubqueryExpression | JoinedTables | Unreadable;
 	alias: Name | null;
+	columnNames: Name[];
 };
 
 export type JoinedTables = SourceRange & {
@@ -142,12 +160,20 @@ export type JoinedTables = SourceRange & {
 export type JoinKind = 'first' | 'comma' | 'join';
 
 export type TableElement =
-	| (TableSource & { kind: 'source'; join: JoinKind; conditions: Expression[] })
+	| (TableSource & {
+			kind: 'source';
+			join: JoinKind;
+			joinModifiers: string[];
+			isUsing: boolean;
+			conditions: Expression[];
+			streamExpressions: Expression[];
+	  })
 	| (SourceRange & { kind: 'array-join'; expressions: Expression[] });
 
 export type CommonTable = SourceRange & {
 	kind: 'common-table';
 	name: Name;
+	columnNames: Name[];
 	query: Query;
 };
 
@@ -161,7 +187,11 @@ export type ClauseKeyword =
 	| 'WINDOW'
 	| 'QUALIFY'
 	| 'ORDER BY'
+	| 'INTERPOLATE'
 	| 'LIMIT'
+	| 'LIMIT BY'
+	| 'LIMIT AFTER'
+	| 'LIMIT UNTIL'
 	| 'OFFSET'
 	| 'FETCH'
 	| 'SETTINGS';
@@ -177,11 +207,21 @@ export type Select = SourceRange & {
 	with: (CommonTable | Expression)[];
 	tables: TableElement[];
 	clauses: Clause[];
+	windows: NamedWindow[];
+	interpolatedNames: (Name | null)[];
 };
+
+export type NamedWindow = {
+	name: Name;
+	definition: WindowDefinition;
+};
+
+export type SetOperator = 'UNION' | 'EXCEPT' | 'INTERSECT';
 
 export type Query = SourceRange & {
 	kind: 'query';
 	selects: (Select | Query)[];
+	operators: SetOperator[];
 	pipes: Pipe[];
 };
 
@@ -293,6 +333,7 @@ export type DictionaryDefinition = {
 	source: KeyValueCall | null;
 	layout: KeyValueCall | null;
 	lifetime: (SourceRange & { minimum: string | null; maximum: string | null }) | null;
+	range: KeyValueList | null;
 };
 
 export type StatementKind = 'table' | 'view' | 'materialized-view' | 'dictionary';
@@ -321,7 +362,13 @@ export type CreateStatement = SourceRange & {
 	asTable: TableName | null;
 	asFunction: FunctionCall | null;
 	query: Query | null;
+	parameters: QueryParameter[];
 	comment: StringLiteral | null;
+};
+
+export type QueryParameter = SourceRange & {
+	name: Name;
+	type: DataType;
 };
 
 export type Parsed<T> = {

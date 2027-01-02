@@ -1,6 +1,6 @@
 import { findNearestSide, moveEdgeEnd, type TableLink } from '../app/components/edges/edgeEnds';
-import type { EdgeBox } from '../app/utils/floatingEdge';
-import type { EdgeEnd, EdgeEnds, HandleSide } from '../app/utils/tableLayout';
+import type { EdgeBox } from '../app/canvas/floatingEdge';
+import type { EdgeEnd, EdgeEnds, HandleSide } from '../app/canvas/tableLayout';
 
 const end = (side: HandleSide, slot: number, total: number): EdgeEnd => ({ side, slot, total });
 

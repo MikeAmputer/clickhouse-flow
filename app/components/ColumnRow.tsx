@@ -3,8 +3,12 @@ import { Collapse, IconButton, Table, TableBody, Tooltip } from '@mui/material';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { HighlightedText } from './SearchPanel';
+import { rowColors } from './columnLineage/colors';
+import type { ColumnMark } from './columnLineage/traceView';
+import TransformExpression from './columnLineage/TransformExpression';
 import { diffColors } from '../ui/diffColors';
-import { columnMatches, enumValueMatches, normalizeQuery } from '../utils/search';
+import { definitionStyle, definitionTooltipProps } from '../ui/definitionTooltip';
+import { columnMatches, enumValueMatches, normalizeQuery } from '../canvas/search';
 
 export type ColumnDiffProps = {
 	status: 'added' | 'removed' | 'changed';
@@ -28,6 +32,7 @@ export type ColumnRowProps = ColumnProps & {
 	highlight?: string | null;
 	flat?: boolean;
 	depth?: number;
+	mark?: ColumnMark;
 };
 
 const namePadding = 8;
@@ -43,14 +48,6 @@ const guideStyle: React.CSSProperties = {
 	width: 1,
 	backgroundColor: '#999',
 };
-const definitionStyle: React.CSSProperties = {
-	fontFamily: 'monospace',
-	whiteSpace: 'pre-wrap',
-	overflowWrap: 'anywhere',
-};
-const tooltipSlotProps = {
-	tooltip: { sx: { backgroundColor: '#424242', maxWidth: 480, maxHeight: '60vh', overflowY: 'auto' } },
-};
 const expandButtonStyle = {
 	height: 20,
 	width: 20,
@@ -61,7 +58,7 @@ const expandButtonStyle = {
 	'&:active': { transform: 'scale(0.9)' },
 };
 
-const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, ...column }) => {
+const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, mark, ...column }) => {
 	const fields: ColumnProps[] = column.fields ?? [];
 	const [open, setOpen] = useState(column.diff?.status === 'changed' && fields.some((field) => field.diff));
 	const needle: string = normalizeQuery(highlight ?? '');
@@ -74,7 +71,13 @@ const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, ...co
 	const tooltip: string =
 		diff?.hint ??
 		(column.defaultKind || column.defaultExpression ? `${column.defaultKind} ${column.defaultExpression}` : '');
-	const background: React.CSSProperties | undefined = isHighlighted ? highlightedStyle : flat ? flatStyle : undefined;
+	const background: React.CSSProperties | undefined = mark
+		? { backgroundColor: rowColors[mark.role] }
+		: isHighlighted
+			? highlightedStyle
+			: flat
+				? flatStyle
+				: undefined;
 	const textDecoration: string | undefined = diff?.status === 'removed' ? 'line-through' : undefined;
 	const typeText: string = diff?.previousType ? `${diff.previousType} → ${column.type}` : column.type;
 	const fieldNoun: string = column.enumValues ? 'value' : 'field';
@@ -85,7 +88,7 @@ const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, ...co
 
 	const row: React.ReactElement = (
 		<tr
-			className={isField ? 'ch-nested-field' : 'ch-column'}
+			className={isField ? 'ch-nested-field' : `ch-column ${stripe}`}
 			export-trim={isField ? undefined : 'true'}
 			style={background}
 			data-diff={diff?.status}
@@ -124,6 +127,7 @@ const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, ...co
 					/>
 				))}
 				<HighlightedText text={column.name} query={highlight ?? null} />
+				<TransformExpression origin={mark?.origin ?? null} />
 				{!open && matchingFields.length > 0 && (
 					<span style={{ marginLeft: 8, fontSize: 11, color: '#555', whiteSpace: 'nowrap' }}>
 						{`${matchingFields.length} ${fieldNoun}${matchingFields.length === 1 ? ' matches' : 's match'}`}
@@ -137,7 +141,7 @@ const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, ...co
 			>
 				{tooltip || column.definition ? (
 					<Tooltip
-						slotProps={column.definition ? tooltipSlotProps : undefined}
+						slotProps={column.definition ? definitionTooltipProps : undefined}
 						title={
 							<>
 								{tooltip && <div style={{ whiteSpace: 'pre-line' }}>{tooltip}</div>}
@@ -167,33 +171,34 @@ const ColumnRow: React.FC<ColumnRowProps> = ({ highlight, flat, depth = 0, ...co
 		</tr>
 	);
 
-	if (fields.length === 0) {
-		return row;
-	}
+	const rows: React.ReactElement =
+		fields.length === 0 ? (
+			row
+		) : (
+			<>
+				{row}
+				<tr>
+					<td colSpan={2} style={{ padding: 0 }}>
+						<Collapse in={open} timeout="auto" unmountOnExit>
+							<Table size="small" aria-label="nested-fields" style={fieldsTableStyle}>
+								<TableBody>
+									{fields.map((field) => (
+										<MemoizedColumn
+											key={field.position}
+											{...field}
+											highlight={matchingFields.includes(field) ? highlight : null}
+											depth={depth + 1}
+										/>
+									))}
+								</TableBody>
+							</Table>
+						</Collapse>
+					</td>
+				</tr>
+			</>
+		);
 
-	return (
-		<>
-			{row}
-			<tr>
-				<td colSpan={2} style={{ padding: 0 }}>
-					<Collapse in={open} timeout="auto" unmountOnExit>
-						<Table size="small" aria-label="nested-fields" style={fieldsTableStyle}>
-							<TableBody>
-								{fields.map((field) => (
-									<MemoizedColumn
-										key={field.position}
-										{...field}
-										highlight={matchingFields.includes(field) ? highlight : null}
-										depth={depth + 1}
-									/>
-								))}
-							</TableBody>
-						</Table>
-					</Collapse>
-				</td>
-			</tr>
-		</>
-	);
+	return isField ? rows : <tbody data-column={column.name}>{rows}</tbody>;
 };
 
 const MemoizedColumn = memo(ColumnRow);

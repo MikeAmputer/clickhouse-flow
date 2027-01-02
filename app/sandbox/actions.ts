@@ -38,6 +38,10 @@ export type SerializedRows = {
 	rows: string;
 };
 
+export type SerializedValues = {
+	values: string;
+};
+
 export type JoinedRowIds = {
 	rowIds: string;
 };
@@ -79,9 +83,14 @@ export async function closeSandbox(id: string): Promise<SandboxResult> {
 	);
 }
 
-export async function readSandboxTable(id: string, table: string, merged: boolean): Promise<ReadSandboxResult> {
+export async function readSandboxTable(
+	id: string,
+	table: string,
+	merged: boolean,
+	parameters: SerializedValues | null = null,
+): Promise<ReadSandboxResult> {
 	const outcome = await runInSandbox(`read "${table}" in the sandbox "${id}"`, (session) =>
-		session.read(id, table, merged),
+		session.read(id, table, merged, readValues(parameters)),
 	);
 
 	return outcome.ok ? { ok: true, data: outcome.value } : outcome;
@@ -103,9 +112,10 @@ export async function copySandboxText(
 	id: string,
 	table: string,
 	selected: JoinedRowIds | null,
+	parameters: SerializedValues | null = null,
 ): Promise<CopyTextResult> {
 	const outcome = await runInSandbox(`copy the rows of "${table}" in the sandbox "${id}"`, (session) =>
-		session.copyText(id, table, selected && selected.rowIds.split(',')),
+		session.copyText(id, table, selected && selected.rowIds.split(','), readValues(parameters)),
 	);
 
 	return outcome.ok ? { ok: true, rows: outcome.value } : outcome;
@@ -179,6 +189,10 @@ export async function refreshSandboxView(id: string, view: string): Promise<Chan
 	);
 }
 
+function readValues(parameters: SerializedValues | null): SandboxInputRow {
+	return parameters ? (JSON.parse(parameters.values) as SandboxInputRow) : {};
+}
+
 type CopyRequest = {
 	client: ClickHouseClient;
 	table: string;
@@ -238,7 +252,7 @@ async function loadModel(databaseConfig: DatabaseConfig): Promise<SchemaModel> {
 			getColumns(client, databaseConfig.targetDatabases),
 		]);
 
-		return new SchemaModel(tables, columns, true);
+		return new SchemaModel(tables, columns);
 	} finally {
 		await client.close();
 	}

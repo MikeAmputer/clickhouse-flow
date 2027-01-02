@@ -3,9 +3,12 @@ import { Readable } from 'stream';
 import { createClient, executeQuery, type ClickHouseClient } from '@/app/db';
 import { describeDatabaseError } from '@/app/db/errors';
 import type { SandboxConfig } from '@/app/config';
-import { readEngineSettings } from '@/app/schema/definition';
+import { readDefinition, readEngineSettings, type ViewParameter } from '@/app/schema/definition';
+import type { NameUse } from '@/app/schema/names';
+import { findLookups, findReads } from '@/app/schema/references';
 import { fillInnerTablePattern, listInnerTablePatterns, listPossiblePatterns } from '@/app/schema/innerTables';
 import { quoteIdentifier, quoteString } from '@/app/schema/parser';
+import type { CustomFunction } from './functions';
 import { quoteTable, type QualifiedName } from './rewrite';
 import { composeTransferText, splitTransferText, transferFormat, type TransferLines } from './transfer';
 import { parseCellValue } from './cellValues';
@@ -31,13 +34,15 @@ import {
 	type TriggerLink,
 	type WriteLink,
 } from './plan';
+import { composeViewCall, listMissingValues, type ViewCall } from './viewParameters';
 import { shardNumberColumn } from './virtualColumns';
 
 export type SandboxObject = {
 	name: string;
 	problem: string | null;
+	warning: string | null;
 	note: string | null;
-	isWarning: boolean;
+	isLooping: boolean;
 	engine: string | null;
 };
 
@@ -106,6 +111,13 @@ type StoredColumn = {
 	defaultKind: string;
 };
 
+type ReadSource = {
+	from: string;
+	params: ViewCall['params'];
+	columns: StoredColumn[];
+	problem: string | null;
+};
+
 type ServerFacts = {
 	now: number;
 	databases: number | string;
@@ -118,6 +130,7 @@ type ServerFacts = {
 
 type DictionaryRow = {
 	name: string;
+	createCommand: string;
 	dependencies: string[];
 };
 
@@ -145,7 +158,9 @@ const unreadableHints: ReadonlyMap<string, string> = new Map([
 
 const innerTablePrefix = '.inner';
 
-const parameterizedHint = 'This view needs parameters, so its rows cannot be shown.';
+const missingValuesHint = 'Enter a value for every parameter to see the rows of this view.';
+const unknownParametersHint =
+	'ClickHouse does not list the columns of this view and does not tell its parameters, so its rows cannot be shown.';
 
 const createSettings: ClickHouseSettings = { flatten_nested: 0 };
 const dropSettings: ClickHouseSettings = { check_table_dependencies: 0 };
@@ -192,6 +207,7 @@ export class SandboxSession {
 			throw new Error(`The sandbox database "${database}" does not exist or is not visible to the sandbox user.`);
 		}
 
+		const customFunctions: CustomFunction[] = await this.query<CustomFunction>(customFunctionsSql, {});
 		const id: string = composeSandboxId(facts.now, randomBytes(4).toString('hex'));
 		const plan: SandboxPlan = compose({
 			id,
@@ -204,6 +220,8 @@ export class SandboxSession {
 			reservesTableNameColumns: Number(facts.reservedNameSettings) === 1,
 			allowsTimeSeries: Number(facts.timeSeriesSettings) > 0,
 			timeSeriesSetting: facts.timeSeriesSetting || null,
+			customFunctions,
+			permissions: this.config,
 		});
 
 		try {
@@ -224,11 +242,16 @@ export class SandboxSession {
 		}
 	}
 
-	public async read(id: string, original: string, merged: boolean): Promise<SandboxTableData> {
+	public async read(
+		id: string,
+		original: string,
+		merged: boolean,
+		values: SandboxInputRow = {},
+	): Promise<SandboxTableData> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table', 'view', 'dictionary']);
-		const columns: StoredColumn[] = await this.loadColumns(object.table);
+		const { from, params, columns, problem }: ReadSource = await this.composeSource(id, object, values);
 		const isStored: boolean = (object.kind === 'table' || object.kind === 'source') && object.engine !== 'Dictionary';
-		const hint: string | null = columns.length === 0 ? parameterizedHint : (unreadableHints.get(object.engine) ?? null);
+		const hint: string | null = problem ?? unreadableHints.get(object.engine) ?? null;
 		const canMerge: boolean = mergingEngineRegex.test(object.engine);
 		const isMerged: boolean = merged && canMerge;
 		const isOrdered: boolean =
@@ -242,7 +265,8 @@ export class SandboxSession {
 		const read: SandboxCell[][] = hint
 			? []
 			: await this.readCells(
-					`SELECT ${expressions.join(', ')} FROM ${this.ownTable(id, object.table)}${isMerged ? ' FINAL' : ''}${suffix} LIMIT ${maxRows + 1}`,
+					`SELECT ${expressions.join(', ')} FROM ${from}${isMerged ? ' FINAL' : ''}${suffix} LIMIT ${maxRows + 1}`,
+					params,
 				);
 		const rows: SandboxCell[][] = read.slice(0, maxRows);
 
@@ -298,19 +322,31 @@ export class SandboxSession {
 		return this.finishInsert(id, inserted);
 	}
 
-	public async copyText(id: string, original: string, rowIds: readonly string[] | null): Promise<string> {
+	public async copyText(
+		id: string,
+		original: string,
+		rowIds: readonly string[] | null,
+		values: SandboxInputRow = {},
+	): Promise<string> {
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table', 'view', 'dictionary']);
-		const columns: string = await this.listTransferredColumns(
-			object.table,
+		const source: ReadSource = await this.composeSource(id, object, values);
+
+		if (source.problem) {
+			throw new Error(source.problem);
+		}
+
+		const columns: string = composeTransferredColumns(
+			source.columns,
 			object.engine === 'TimeSeries' ? composeDeclaredColumn : undefined,
 		);
 		const filter: string = rowIds ? ` WHERE ${composeRowCondition(rowIds)} ORDER BY _block_number, _block_offset` : '';
-		const query = `SELECT ${columns} FROM ${this.ownTable(id, object.table)}${filter} LIMIT ${this.config.maxRows}`;
+		const query = `SELECT ${columns} FROM ${source.from}${filter} LIMIT ${this.config.maxRows}`;
 		const result = await this.client.query({
 			query,
+			query_params: source.params,
 			format: transferFormat,
 			clickhouse_settings: this.withConfigured({
-				...copyTextSettings,
+				...(await this.findKnownSettings(copyTextSettings)),
 				...(rowIds && { max_query_size: String(Buffer.byteLength(query) + 10000) }),
 			}),
 		});
@@ -330,7 +366,7 @@ export class SandboxSession {
 		}
 
 		const object: StoredObject = findObject(await this.use(id), original, ['source', 'table']);
-		const columns: string = await this.listTransferredColumns(object.table);
+		const columns: string = composeTransferredColumns(await this.loadColumns(object.table));
 		const inserted: Promise<void> = this.insertText(
 			`INSERT INTO ${this.ownTable(id, object.table)} (${columns}) FORMAT ${transferFormat}`,
 			composeTransferText(lines.header, lines.rows),
@@ -451,19 +487,50 @@ export class SandboxSession {
 		);
 	}
 
-	private async listTransferredColumns(
-		table: string,
-		compose: (column: StoredColumn) => string = ({ name }) => quoteIdentifier(name),
-	): Promise<string> {
-		const columns: string[] = (await this.loadColumns(table))
-			.filter(({ type, defaultKind }) => !computedKinds.has(defaultKind) && !type.startsWith('AggregateFunction('))
-			.map(compose);
+	private async composeSource(id: string, object: StoredObject, values: SandboxInputRow): Promise<ReadSource> {
+		const from: string = this.ownTable(id, object.table);
+		const columns: StoredColumn[] = await this.loadColumns(object.table);
 
-		if (columns.length === 0) {
-			throw new Error('The table has no columns whose values can be copied or pasted.');
+		if (columns.length > 0) {
+			return { from, params: {}, columns, problem: null };
 		}
 
-		return columns.join(', ');
+		const parameters: ViewParameter[] = await this.loadParameters(object.table);
+
+		if (parameters.length === 0 || listMissingValues(parameters, values).length > 0) {
+			return {
+				from,
+				params: {},
+				columns,
+				problem: parameters.length === 0 ? unknownParametersHint : missingValuesHint,
+			};
+		}
+
+		const call: ViewCall = composeViewCall(parameters, values);
+		const view = `${from}(${call.arguments})`;
+
+		return { from: view, params: call.params, columns: await this.describeColumns(view, call.params), problem: null };
+	}
+
+	private async loadParameters(table: string): Promise<ViewParameter[]> {
+		const { database } = this.config;
+		const [view] = await this.query<{ createCommand: string }>(definitionSql, { database, table });
+
+		return view ? readDefinition({ database, createCommand: view.createCommand }).parameters : [];
+	}
+
+	private async describeColumns(from: string, params: ViewCall['params']): Promise<StoredColumn[]> {
+		const result = await this.client.query({
+			query: `SELECT * FROM ${from} LIMIT 0`,
+			query_params: params,
+			format: transferFormat,
+		});
+		const [names, types] = (await result.text())
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line) as string[]);
+
+		return names.map((name, index): StoredColumn => ({ name, type: types[index], defaultKind: '' }));
 	}
 
 	private async insertText(query: string, text: string, settings: ClickHouseSettings): Promise<void> {
@@ -501,7 +568,7 @@ export class SandboxSession {
 	}
 
 	private async createObjects(id: string, plan: SandboxPlan): Promise<SandboxObject[]> {
-		const { steps, problems, notes } = plan;
+		const { steps, problems, warnings, notes, engines } = plan;
 		const planned: Set<string> = new Set(steps.map((step) => step.name));
 		const failures: Map<string, string> = new Map();
 		const innerNames: Map<string, string> = new Map();
@@ -531,14 +598,15 @@ export class SandboxSession {
 
 		const looping: Set<string> = new Set(await this.findLoops(id, steps, failures, innerNames));
 
-		for (const step of steps.filter(({ name }) => looping.has(name))) {
+		const loopingSteps: SandboxStep[] = steps.filter(({ name }) => looping.has(name));
+
+		for (const step of loopingSteps) {
 			await this.run(id, step.name, (name) => `DROP VIEW ${name}`);
 
 			problems.set(
 				step.object,
 				`Not the real behavior. In the sandbox the rows this view writes into ${originalOf(step.writesTo as string)} would come back to it and be written again and again, so it is not created here.`,
 			);
-			plan.warnings.add(step.object);
 		}
 
 		steps.forEach((step) => {
@@ -549,14 +617,20 @@ export class SandboxSession {
 			}
 		});
 
-		const names: Set<string> = new Set([...steps.map((step) => step.object), ...problems.keys(), ...notes.keys()]);
+		const names: Set<string> = new Set([
+			...steps.map((step) => step.object),
+			...problems.keys(),
+			...warnings.keys(),
+			...notes.keys(),
+		]);
 
 		return Array.from(names, (name) => ({
 			name,
 			problem: problems.get(name) ?? null,
+			warning: warnings.get(name) ?? null,
 			note: notes.get(name) ?? null,
-			isWarning: plan.warnings.has(name),
-			engine: plan.engines.get(name) ?? null,
+			isLooping: loopingSteps.some(({ object }) => object === name),
+			engine: engines.get(name) ?? null,
 		}));
 	}
 
@@ -631,7 +705,7 @@ export class SandboxSession {
 				prefix: composeSandboxName(id, 'dictionary', ''),
 			});
 
-			for (const dictionary of orderByLoading(dictionaries)) {
+			for (const dictionary of orderByLoading(dictionaries, this.config.database)) {
 				await this.run(id, dictionary, (name) => `SYSTEM RELOAD DICTIONARY ${name}`).catch((error: unknown) => {
 					report(`the dictionary ${originalOf(dictionary)}`, error);
 				});
@@ -665,7 +739,7 @@ export class SandboxSession {
 			owners.flatMap((owner) =>
 				listInnerTablePatterns({
 					table: { name: owner.table, uuid: owner.uuid, engine: owner.engine },
-					definition: { statement: null },
+					definition: { viewTarget: null },
 				}).map((pattern): [string, StoredObject] => [pattern, owner]),
 			),
 		);
@@ -691,8 +765,8 @@ export class SandboxSession {
 		return this.query<StoredColumn>(columnsSql, { database: this.config.database, table });
 	}
 
-	private async readCells(query: string): Promise<SandboxCell[][]> {
-		const result = await this.client.query({ query, format: 'JSONCompactStringsEachRow' });
+	private async readCells(query: string, params: ViewCall['params']): Promise<SandboxCell[][]> {
+		const result = await this.client.query({ query, query_params: params, format: 'JSONCompactStringsEachRow' });
 		const rows = await result.json<string[]>();
 
 		return rows.map((row) => row.map((cell) => (cell === nullText ? null : cell)));
@@ -700,6 +774,13 @@ export class SandboxSession {
 
 	private async query<T>(query: string, params?: Record<string, unknown>): Promise<T[]> {
 		return executeQuery<T>(this.client, query, params);
+	}
+
+	private async findKnownSettings(settings: ClickHouseSettings): Promise<ClickHouseSettings> {
+		const known: { name: string }[] = await this.query(knownSettingsSql, { names: Object.keys(settings) });
+		const names: ReadonlySet<string> = new Set(known.map(({ name }) => name));
+
+		return Object.fromEntries(Object.entries(settings).filter(([name]) => names.has(name)));
 	}
 
 	private async run(
@@ -775,7 +856,7 @@ function originalOf(table: string): string {
 	return parseSandboxName(table)?.original ?? table;
 }
 
-function orderByLoading(dictionaries: readonly DictionaryRow[]): string[] {
+function orderByLoading(dictionaries: readonly DictionaryRow[], database: string): string[] {
 	const byName: Map<string, DictionaryRow> = new Map(
 		dictionaries.map((dictionary): [string, DictionaryRow] => [dictionary.name, dictionary]),
 	);
@@ -792,7 +873,7 @@ function orderByLoading(dictionaries: readonly DictionaryRow[]): string[] {
 		const dictionary: DictionaryRow | undefined = byName.get(name);
 
 		if (dictionary) {
-			dictionary.dependencies.forEach(visit);
+			[...dictionary.dependencies, ...listLoadedTables(dictionary, database)].forEach(visit);
 			ordered.push(name);
 		}
 	};
@@ -800,6 +881,16 @@ function orderByLoading(dictionaries: readonly DictionaryRow[]): string[] {
 	dictionaries.forEach((dictionary) => visit(dictionary.name));
 
 	return ordered;
+}
+
+function listLoadedTables({ createCommand }: DictionaryRow, database: string): string[] {
+	const names: NameUse[] = readDefinition({ database, createCommand }).loading?.query?.names ?? [];
+	const tables: string[] = [
+		...findReads(names, database, database).map(({ name }) => name),
+		...findLookups(names, database, [database]).flatMap(({ candidates }) => candidates),
+	];
+
+	return tables.map((name) => name.slice(database.length + 1));
 }
 
 function findObject(objects: readonly StoredObject[], original: string, kinds: readonly SandboxKind[]): StoredObject {
@@ -893,6 +984,21 @@ function composeDeclaredColumn({ name, type }: StoredColumn): string {
 	return `CAST(${column}, ${quoteString(type)}) AS ${column}`;
 }
 
+function composeTransferredColumns(
+	columns: readonly StoredColumn[],
+	compose: (column: StoredColumn) => string = ({ name }) => quoteIdentifier(name),
+): string {
+	const transferred: string[] = columns
+		.filter(({ type, defaultKind }) => !computedKinds.has(defaultKind) && !type.startsWith('AggregateFunction('))
+		.map(compose);
+
+	if (transferred.length === 0) {
+		throw new Error('The table has no columns whose values can be copied or pasted.');
+	}
+
+	return transferred.join(', ');
+}
+
 function composeDisplayExpression({ name, type, defaultKind }: StoredColumn): string {
 	if (defaultKind === 'EPHEMERAL') {
 		return 'NULL';
@@ -946,9 +1052,25 @@ select
     ) as timeSeriesSettings
 `;
 
+const knownSettingsSql = `
+select name
+from system.settings
+where name in ({names: Array(String)})
+`;
+
+const customFunctionsSql = `
+select
+    name,
+    toString(origin) as origin,
+    create_query as createCommand
+from system.functions
+where origin != 'System'
+`;
+
 const dictionariesSql = `
 select
     name,
+    create_table_query as createCommand,
     loading_dependencies_table as dependencies
 from system.tables
 where database = {database: String} and startsWith(name, {prefix: String})
@@ -973,6 +1095,12 @@ select
 from system.columns
 where database = {database: String} and table = {table: String}
 order by position
+`;
+
+const definitionSql = `
+select create_table_query as createCommand
+from system.tables
+where database = {database: String} and name = {table: String}
 `;
 
 const triggersSql = `

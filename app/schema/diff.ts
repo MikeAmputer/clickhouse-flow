@@ -28,8 +28,6 @@ export type SchemaSide = {
 };
 
 export type DiffOptions = {
-	respectJoins: boolean;
-	linkDistributed: boolean;
 	ignoreReplication: boolean;
 };
 
@@ -132,7 +130,7 @@ function unionKeys(base: Map<string, unknown>, target: Map<string, unknown>): st
 }
 
 function prepareSide(side: SchemaSide, singleDatabase: boolean, options: DiffOptions): PreparedSide {
-	const model = new SchemaModel(side.tables, side.columns, options.respectJoins, options.linkDistributed);
+	const model = new SchemaModel(side.tables, side.columns);
 	const tables: TableEntry[] = model.getTables((entry) => entry);
 	const ownerNames: Map<string, string> = new Map(
 		tables.filter(ownsInnerTables).map(({ table }): [string, string] => [table.uuid, table.name]),

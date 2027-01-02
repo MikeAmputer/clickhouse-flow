@@ -1,0 +1,219 @@
+import type { ComparisonSideInfo } from '@/app/actions';
+import { withoutDatabaseNames } from '@/app/schema/canonical';
+import {
+	compareSchemas,
+	type ColumnDiff,
+	type SchemaDiff,
+	type EdgeDiff,
+	type ObjectChange,
+	type ObjectDiff,
+	type SchemaDiffResult,
+	type SchemaSide,
+} from '@/app/schema/diff';
+import type { TableEdge, TableEntry } from '@/app/schema/SchemaModel';
+import type { TableProps, TableDefinitions, TableDiffProps } from '@/app/components/TableCard';
+import type { ColumnProps } from '@/app/components/ColumnRow';
+import type { TableNodeProps } from '@/app/components/TableNode';
+import type { StylingConfig } from '@/app/config';
+import { toColumnProps, toRetypedColumnProps, withStatus } from './columnProps';
+import { getEngineRepresentation, stripOuterParentheses } from './engine';
+import { toTableProps } from './tableProps';
+
+export type EdgeStatus = EdgeDiff['status'];
+
+export type FlowEdge = TableEdge & {
+	status?: EdgeStatus;
+};
+
+export type ComparisonStatus = Exclude<ObjectDiff['status'], 'same'>;
+
+export type ComparisonSummary = Record<ComparisonStatus, number>;
+
+export type ComparisonFlow = {
+	tableNodes: TableNodeProps[];
+	tableEdges: FlowEdge[];
+	summary: ComparisonSummary;
+};
+
+export type ComparisonFlowResult = { ok: true; flow: ComparisonFlow } | { ok: false; error: string };
+
+const changeLabels: Record<ObjectChange, string> = {
+	columns: 'columns',
+	columnOrder: 'column order',
+	engine: 'engine',
+	sortingKey: 'sorting key',
+	primaryKey: 'primary key',
+	partitionKey: 'partition key',
+	samplingKey: 'sampling key',
+	ttl: 'TTL',
+	query: 'query',
+	definition: 'definition',
+	comments: 'comments',
+};
+
+const keyRowNames = {
+	sortingKey: 'ORDER BY',
+	partitionKey: 'PARTITION BY',
+	primaryKey: 'PRIMARY KEY',
+	samplingKey: 'SAMPLE BY',
+} as const;
+
+export function buildComparisonFlow(
+	base: ComparisonSideInfo,
+	target: ComparisonSideInfo,
+	stylingConfig: StylingConfig,
+): ComparisonFlowResult {
+	const result: SchemaDiffResult = compareSchemas(toSchemaSide(base), toSchemaSide(target), {
+		ignoreReplication: false,
+	});
+
+	if (!result.ok) {
+		return result;
+	}
+
+	const { objects, edges, normalization } = result.diff;
+
+	return {
+		ok: true,
+		flow: {
+			tableNodes: objects.map((object) => ({
+				table: toComparedTableProps(object, normalization, stylingConfig),
+			})),
+			tableEdges: edges.map((edge) => ({
+				source: edge.from,
+				target: edge.to,
+				type: edge.status === 'removed' ? edge.base : edge.target,
+				status: edge.status,
+			})),
+			summary: summarize(objects),
+		},
+	};
+}
+
+function toSchemaSide(side: ComparisonSideInfo): SchemaSide {
+	return { databases: side.databases, tables: side.info.tables, columns: side.info.columns };
+}
+
+function summarize(objects: ObjectDiff[]): ComparisonSummary {
+	const summary: ComparisonSummary = { added: 0, removed: 0, changed: 0, environment: 0 };
+
+	objects.forEach((object) => {
+		if (object.status !== 'same') {
+			summary[object.status]++;
+		}
+	});
+
+	return summary;
+}
+
+function toComparedTableProps(
+	object: ObjectDiff,
+	normalization: SchemaDiff['normalization'],
+	stylingConfig: StylingConfig,
+): TableProps {
+	const entry: TableEntry = object.target ?? object.base;
+	const props: TableProps = toTableProps(entry, {
+		presentationName: object.key,
+		stylingConfig,
+	});
+	const comparesColumns: boolean = object.status === 'changed' || object.status === 'environment';
+
+	return {
+		...props,
+		fullName: object.key,
+		hasStats: false,
+		columns: comparesColumns ? object.columns.map(toComparedColumn) : props.columns,
+		diff: toTableDiff(object, normalization),
+	};
+}
+
+function toDefinitions(object: ObjectDiff, normalization: SchemaDiff['normalization']): TableDefinitions {
+	return {
+		base: object.base && withoutDatabaseNames(object.base, normalization.base),
+		target: object.target && withoutDatabaseNames(object.target, normalization.target),
+	};
+}
+
+function toTableDiff(object: ObjectDiff, normalization: SchemaDiff['normalization']): TableDiffProps {
+	switch (object.status) {
+		case 'changed':
+		case 'environment': {
+			const changes: string = object.changes.map((change) => changeLabels[change]).join(', ');
+
+			return {
+				status: object.status,
+				label: `${object.status === 'changed' ? 'changed' : 'environment only'}: ${changes}`,
+				changedRows: findChangedRows(object.base, object.target, object.changes),
+				definitions: toDefinitions(object, normalization),
+			};
+		}
+		case 'same':
+			return { status: 'same', label: null, changedRows: {}, definitions: null };
+		default:
+			return {
+				status: object.status,
+				label: object.status,
+				changedRows: {},
+				definitions: toDefinitions(object, normalization),
+			};
+	}
+}
+
+function describeChange(previous: string, value: string): string {
+	return `${previous || '—'} → ${value || '—'}`;
+}
+
+function findChangedRows(base: TableEntry, target: TableEntry, changes: ObjectChange[]): Record<string, string> {
+	const result: Record<string, string> = {};
+
+	(['sortingKey', 'partitionKey', 'primaryKey', 'samplingKey'] as const).forEach((key) => {
+		if (changes.includes(key)) {
+			result[keyRowNames[key]] = describeChange(
+				stripOuterParentheses(base.table[key]),
+				stripOuterParentheses(target.table[key]),
+			);
+		}
+	});
+
+	if (changes.includes('engine')) {
+		const describe = (entry: TableEntry): string => getEngineRepresentation(entry, 'FULL').label;
+
+		if (describe(base) !== describe(target)) {
+			result.ENGINE = describeChange(describe(base), describe(target));
+		}
+	}
+
+	return result;
+}
+
+function toComparedColumn(diff: ColumnDiff, index: number): ColumnProps {
+	const column = diff.target ?? diff.base;
+	const props: ColumnProps = toColumnProps(column, index + 1);
+
+	switch (diff.status) {
+		case 'same':
+			return props;
+		case 'changed': {
+			const changed: ColumnProps = diff.changes.includes('type')
+				? toRetypedColumnProps(diff.base.type, column, index + 1)
+				: props;
+
+			return {
+				...changed,
+				diff: {
+					status: 'changed',
+					previousType: changed.diff?.previousType ?? null,
+					hint: diff.changes.includes('default')
+						? `${describeDefault(diff.base)} → ${describeDefault(diff.target)}`
+						: (changed.diff?.hint ?? null),
+				},
+			};
+		}
+		default:
+			return withStatus(props, diff.status);
+	}
+}
+
+function describeDefault(column: { defaultKind: string; defaultExpression: string }): string {
+	return `${column.defaultKind} ${column.defaultExpression}`.trim() || 'none';
+}

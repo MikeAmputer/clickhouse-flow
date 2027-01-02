@@ -16,6 +16,7 @@ import {
 	type SandboxCopySource,
 	type SandboxInputRow,
 } from '../app/sandbox/session';
+import type { CustomFunction } from '../app/sandbox/functions';
 
 const id = '1797781524_91ade9cf';
 const config: SandboxConfig = {
@@ -25,6 +26,13 @@ const config: SandboxConfig = {
 	lifetimeMinutes: 2,
 	requestTimeoutSeconds: 30,
 	allowRealData: true,
+	allowComputedNames: false,
+	allowUnsafeSqlFunctions: false,
+	allowExecutableFunctions: false,
+	allowWebAssemblyFunctions: false,
+	allowFileFunctions: false,
+	allowAiFunctions: false,
+	allowSerialIds: false,
 	maxRows: 1000,
 	replaceLogTables: true,
 	replaceMemoryTables: true,
@@ -37,8 +45,11 @@ type Responses = {
 	innerTables?: Stored[];
 	columns?: { name: string; type: string; defaultKind: string }[];
 	triggers?: { database: string; name: string; views: string[] }[];
-	dictionaries?: { name: string; dependencies: string[] }[];
+	dictionaries?: { name: string; dependencies: string[]; createCommand?: string }[];
 	expiry?: { now: number; expiresAt: number };
+	viewCommand?: string;
+	customFunctions?: CustomFunction[];
+	unknownSettings?: string[];
 };
 
 const command: jest.Mock = jest.fn();
@@ -65,6 +76,9 @@ const respond = ({
 	triggers = [],
 	dictionaries = [],
 	expiry,
+	viewCommand = '',
+	customFunctions = [],
+	unknownSettings = [],
 }: Responses): void => {
 	jest.mocked(executeQuery).mockImplementation(async (_, query, params): Promise<never[]> => {
 		const find = (): unknown[] => {
@@ -72,16 +86,28 @@ const respond = ({
 				return [{ now: 1797781524, databases: 1, rowIdSettings: 2 }];
 			}
 
+			if (query.includes('from system.settings\nwhere name in ({names')) {
+				return (params?.names as string[]).filter((name) => !unknownSettings.includes(name)).map((name) => ({ name }));
+			}
+
+			if (query.includes('system.functions')) {
+				return customFunctions;
+			}
+
 			if (query.includes('expiresAt')) {
 				return [expiry];
 			}
 
 			if (query.includes('loading_dependencies_table')) {
-				return dictionaries;
+				return dictionaries.map((dictionary) => ({ createCommand: '', ...dictionary }));
 			}
 
 			if (query.includes('dependencies_table')) {
 				return triggers;
+			}
+
+			if (query.includes('create_table_query as createCommand\nfrom system.tables')) {
+				return [{ createCommand: viewCommand }];
 			}
 
 			if (query.includes('system.columns')) {
@@ -129,8 +155,8 @@ beforeEach(() => {
 		command,
 		insert,
 		exec,
-		query: async (request: { query: string }) => ({
-			json: () => queryCells(request.query),
+		query: async (request: { query: string; query_params?: Record<string, unknown> }) => ({
+			json: () => queryCells(request.query, request.query_params),
 			text: () => queryText(request),
 		}),
 	} as unknown as ClickHouseClient);
@@ -211,7 +237,7 @@ describe('ClickHouse settings', () => {
 			steps: [step('table', 'd.a')],
 			problems: new Map(),
 			notes: new Map(),
-			warnings: new Set(),
+			warnings: new Map(),
 			engines: new Map(),
 		}));
 		await opened.insert(id, 'd.a', [{ id: '1' }]);
@@ -227,7 +253,7 @@ describe('ClickHouse settings', () => {
 			steps: [step('table', 'd.a')],
 			problems: new Map(),
 			notes: new Map(),
-			warnings: new Set(),
+			warnings: new Map(),
 			engines: new Map(),
 		}));
 
@@ -253,7 +279,7 @@ describe('open', () => {
 			steps,
 			problems: new Map(),
 			notes: new Map(),
-			warnings: new Set(),
+			warnings: new Map(),
 			engines: new Map(),
 			...plan,
 		}));
@@ -275,17 +301,17 @@ describe('open', () => {
 		expect(createTable).toBe('CREATE table d.a');
 		expect(opened).toEqual({
 			id,
-			objects: [{ name: 'd.a', problem: null, note: null, isWarning: false, engine: null }],
+			objects: [{ name: 'd.a', problem: null, warning: null, note: null, isLooping: false, engine: null }],
 		});
 	});
 
-	test('a replaced object, and a Distributed table that only has a warning, carry a warning', async () => {
+	test('a replaced object, and a Distributed table that only has a warning, carry it apart from the note', async () => {
 		const { objects } = await open([step('table', 'd.q')], {
-			notes: new Map([
+			warnings: new Map([
 				['d.q', 'Not the real behavior. Kafka'],
 				['d.all', 'Not the real behavior. Distributed'],
 			]),
-			warnings: new Set(['d.q', 'd.all']),
+			notes: new Map([['d.q', 'About its rows']]),
 			engines: new Map([
 				['d.q', 'MergeTree'],
 				['d.all', 'MergeTree'],
@@ -293,12 +319,20 @@ describe('open', () => {
 		});
 
 		expect(objects).toEqual([
-			{ name: 'd.q', problem: null, note: 'Not the real behavior. Kafka', isWarning: true, engine: 'MergeTree' },
+			{
+				name: 'd.q',
+				problem: null,
+				warning: 'Not the real behavior. Kafka',
+				note: 'About its rows',
+				isLooping: false,
+				engine: 'MergeTree',
+			},
 			{
 				name: 'd.all',
 				problem: null,
-				note: 'Not the real behavior. Distributed',
-				isWarning: true,
+				warning: 'Not the real behavior. Distributed',
+				note: null,
+				isLooping: false,
 				engine: 'MergeTree',
 			},
 		]);
@@ -313,9 +347,16 @@ describe('open', () => {
 		const { objects } = await open([table, view, step('table', 'd.b')]);
 
 		expect(objects).toEqual([
-			{ name: 'd.a', problem: 'Unknown data type', note: null, isWarning: false, engine: null },
-			{ name: 'd.v', problem: 'It needs d.a, which was not created.', note: null, isWarning: false, engine: null },
-			{ name: 'd.b', problem: null, note: null, isWarning: false, engine: null },
+			{ name: 'd.a', problem: 'Unknown data type', warning: null, note: null, isLooping: false, engine: null },
+			{
+				name: 'd.v',
+				problem: 'It needs d.a, which was not created.',
+				warning: null,
+				note: null,
+				isLooping: false,
+				engine: null,
+			},
+			{ name: 'd.b', problem: null, warning: null, note: null, isLooping: false, engine: null },
 		]);
 		expect(statements()).not.toContain(view.statement);
 	});
@@ -347,8 +388,9 @@ describe('open', () => {
 			name: 'd.mv',
 			problem:
 				'Not the real behavior. In the sandbox the rows this view writes into d.a would come back to it and be written again and again, so it is not created here.',
+			warning: null,
 			note: null,
-			isWarning: true,
+			isLooping: true,
 			engine: null,
 		});
 	});
@@ -370,6 +412,27 @@ describe('open', () => {
 			`DROP VIEW IF EXISTS \`box\`.\`${view.name}\``,
 			`DROP TABLE IF EXISTS \`box\`.\`${marker.table}\``,
 		]);
+	});
+
+	test('passes the custom functions of the server and the permissions to the plan', async () => {
+		const customFunctions: CustomFunction[] = [{ name: 'f', origin: 'ExecutableUserDefined', createCommand: '' }];
+		const compose = jest.fn(() => ({
+			steps: [],
+			problems: new Map(),
+			notes: new Map(),
+			warnings: new Map(),
+			engines: new Map(),
+		}));
+
+		respond({ customFunctions });
+		await session().open(compose);
+
+		expect(compose).toHaveBeenCalledWith(
+			expect.objectContaining({
+				customFunctions,
+				permissions: expect.objectContaining({ allowExecutableFunctions: false }),
+			}),
+		);
 	});
 
 	test('names the missing sandbox database', async () => {
@@ -440,6 +503,54 @@ describe('read', () => {
 		expect(queryCells.mock.calls[0][0]).toContain(view.table);
 		expect(data).toMatchObject({ rows: [['1']], rowIds: null, canInsert: false });
 		expect(data.columns[0].editable).toBe(false);
+	});
+
+	describe('a view with parameters', () => {
+		const view = stored('view', 'd.v', 'View', '');
+		const call = `\`box\`.\`${view.table}\`(\`min\` = {min:UInt32})`;
+
+		beforeEach(() => {
+			respond({
+				objects: [marker, view],
+				viewCommand: 'CREATE VIEW box.v AS SELECT id, total FROM box.t WHERE id > {min:UInt32}',
+			});
+			queryText.mockResolvedValue('["id", "total"]\n["UInt32", "AggregateFunction(sum, UInt8)"]\n');
+		});
+
+		test('is read with the values, and ClickHouse names its columns', async () => {
+			queryCells.mockResolvedValue([['7', '3']]);
+
+			const data = await session().read(id, 'd.v', false, { min: '5' });
+
+			expect(queryText.mock.calls[0][0]).toMatchObject({
+				query: `SELECT * FROM ${call} LIMIT 0`,
+				query_params: { min: '5' },
+			});
+			expect(queryCells).toHaveBeenCalledWith(`SELECT \`id\`, finalizeAggregation(\`total\`) FROM ${call} LIMIT 1001`, {
+				min: '5',
+			});
+			expect(data).toMatchObject({ rows: [['7', '3']], canInsert: false, hint: null });
+			expect(data.columns.map(({ name, type }) => [name, type])).toEqual([
+				['id', 'UInt32'],
+				['total', 'AggregateFunction(sum, UInt8)'],
+			]);
+		});
+
+		test('is copied with the values', async () => {
+			await session().copyText(id, 'd.v', null, { min: '5' });
+
+			expect(queryText.mock.calls[1][0]).toMatchObject({
+				query: `SELECT \`id\` FROM ${call} LIMIT 1000`,
+				query_params: { min: '5' },
+			});
+		});
+
+		test('is not read until every parameter has a value', async () => {
+			expect((await session().read(id, 'd.v', false, { max: '5' })).hint).toMatch(/Enter a value/);
+			await expect(session().copyText(id, 'd.v', null)).rejects.toThrow('Enter a value');
+			expect(queryText).not.toHaveBeenCalled();
+			expect(queryCells).not.toHaveBeenCalled();
+		});
 	});
 
 	test('a dictionary shows the rows it holds, read-only', async () => {
@@ -527,6 +638,26 @@ describe('copying to the clipboard', () => {
 		const [{ query, clickhouse_settings }] = queryText.mock.calls[0];
 
 		expect(Number(clickhouse_settings.max_query_size)).toBeGreaterThan(query.length);
+	});
+
+	test.each([
+		['every setting that the server knows', [], { output_format_json_map_as_array_of_tuples: 0 }],
+		['no setting that an older server would refuse', ['output_format_json_map_as_array_of_tuples'], {}],
+	])('sends %s', async (_, unknownSettings, expected) => {
+		respond({
+			objects: [marker, table],
+			columns: [{ name: 'id', type: 'UInt64', defaultKind: '' }],
+			unknownSettings,
+		});
+		await session().copyText(id, 'd.a', null);
+
+		expect(queryText.mock.calls[0][0].clickhouse_settings).toEqual({
+			date_time_output_format: 'simple',
+			output_format_json_named_tuples_as_objects: 1,
+			output_format_json_quote_64bit_integers: 0,
+			output_format_json_quote_denormals: 1,
+			...expected,
+		});
 	});
 
 	test('refuses a row id that is not one', async () => {
@@ -684,6 +815,34 @@ describe('changes', () => {
 				`SYSTEM RELOAD DICTIONARY \`box\`.\`${second}\``,
 			]).flat(),
 		);
+	});
+
+	test.each([
+		(name: string) => `dictHas(\\'box.${name}\\', id)`,
+		(name: string) => `id IN (SELECT id FROM dictionary(\\'box.${name}\\'))`,
+		(name: string) => `id IN (SELECT id FROM box.\`${name}\`)`,
+	])('a dictionary is reloaded after those that the WHERE of its source reads, case %#', async (compose) => {
+		const first = composeSandboxName(id, 'dictionary', 'd.first');
+		const second = composeSandboxName(id, 'dictionary', 'd.second');
+
+		respond({
+			objects: [marker, stored('table', 'd.a')],
+			columns,
+			dictionaries: [
+				{
+					name: second,
+					dependencies: [],
+					createCommand: `CREATE DICTIONARY box.\`${second}\` (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'box' TABLE 't' WHERE '${compose(first)}'))`,
+				},
+				{ name: first, dependencies: [] },
+			],
+		});
+		await session().insert(id, 'd.a', [{ id: '1' }]);
+
+		expect(statements().filter((query) => query.startsWith('SYSTEM RELOAD'))).toEqual([
+			`SYSTEM RELOAD DICTIONARY \`box\`.\`${first}\``,
+			`SYSTEM RELOAD DICTIONARY \`box\`.\`${second}\``,
+		]);
 	});
 
 	test('a dictionary that fails to reload does not fail the change, or stop the other reloads', async () => {

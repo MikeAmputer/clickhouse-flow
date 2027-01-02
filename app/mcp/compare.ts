@@ -15,22 +15,36 @@ type EdgeChange = {
 	toType: EdgeType | null;
 };
 
-type ColumnNames = {
+type ColumnSide = {
+	type: string;
+	default?: string;
+};
+
+type ChangedColumn = {
+	name: string;
+	from: ColumnSide | null;
+	to: ColumnSide | null;
+};
+
+type ColumnChanges = {
 	added?: string[];
 	removed?: string[];
-	changed?: string[];
+	changed?: ChangedColumn[];
+};
+
+type TableKey = (typeof tableKeys)[number];
+
+type KeyChange = {
+	from: string;
+	to: string;
 };
 
 type ObjectSummary = {
 	name: string;
 	status: ObjectStatus;
 	changes?: ObjectChange[];
-	columns?: ColumnNames;
-};
-
-type ColumnSide = {
-	type: string;
-	default?: string;
+	columns?: ColumnChanges;
+	keys?: Partial<Record<TableKey, KeyChange>>;
 };
 
 type ColumnDetail = {
@@ -59,6 +73,8 @@ export type ComparisonDetail = {
 	edges: EdgeChange[];
 };
 
+const tableKeys = ['sortingKey', 'primaryKey', 'partitionKey', 'samplingKey'] as const;
+
 function statusOf(object: ObjectDiff): ObjectStatus {
 	return object.status === 'environment' ? 'environment_only' : object.status;
 }
@@ -71,13 +87,15 @@ function changedEdges(diff: SchemaDiff): EdgeChange[] {
 	);
 }
 
-function columnNames(columns: ColumnDiff[]): ColumnNames {
+function summarizeColumns(columns: ColumnDiff[]): ColumnChanges {
 	const namesWith = (status: ColumnDiff['status']): string[] =>
 		columns.filter((column) => column.status === status).map((column) => column.name);
 
 	const added: string[] = namesWith('added');
 	const removed: string[] = namesWith('removed');
-	const changed: string[] = namesWith('changed');
+	const changed: ChangedColumn[] = columns
+		.filter((column) => column.status === 'changed')
+		.map(({ name, base, target }) => ({ name, from: describeColumn(base), to: describeColumn(target) }));
 
 	return {
 		...(added.length > 0 && { added }),
@@ -91,13 +109,18 @@ function summarizeObject(object: ObjectDiff): ObjectSummary {
 		return { name: object.key, status: statusOf(object) };
 	}
 
-	const columns: ColumnNames = columnNames(object.columns);
+	const { base, target, changes }: typeof object = object;
+	const columns: ColumnChanges = summarizeColumns(object.columns);
+	const keys: [TableKey, KeyChange][] = tableKeys
+		.filter((key) => changes.includes(key))
+		.map((key) => [key, { from: base.table[key], to: target.table[key] }]);
 
 	return {
 		name: object.key,
 		status: statusOf(object),
-		changes: object.changes,
+		changes,
 		...(Object.keys(columns).length > 0 && { columns }),
+		...(keys.length > 0 && { keys: Object.fromEntries(keys) }),
 	};
 }
 

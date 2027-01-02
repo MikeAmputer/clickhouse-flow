@@ -1,0 +1,14 @@
+[
+  {
+    "file": "06134_explain_pretty_shared_dag_nodes",
+    "reason": "Stops ClickHouse 26.12.9: a query with expressions that share many parts crashes the server or makes it hang"
+  },
+  {
+    "file": "06135_constant_group_by_key_shared_source",
+    "reason": "Stops ClickHouse 26.12.9: a chain of 30 aliases has 2^30 paths, and EXPLAIN QUERY TREE follows all of them"
+  },
+  {
+    "file": "06301_protobuf_oneof_presence_unmatched_nested_column",
+    "reason": "Stops ClickHouse 26.12.9: format() with ProtobufSingle crashes the server. The file has no tables"
+  }
+]

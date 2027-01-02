@@ -1,20 +1,24 @@
 import type { ConnectionSettings } from '@/app/db';
 import type { ChColumn } from '@/app/db/columns';
 import type { SchemaModel, RefreshableMaterializedViewEntry, TableEntry } from '@/app/schema/SchemaModel';
-import type { ObjectDefinition, SourceParameter } from '@/app/schema/definition';
+import { createCatalog } from '@/app/schema/catalog';
+import type { Catalog } from '@/app/schema/columnLineage';
+import type { LoadingQuery, ObjectDefinition, SourceParameter } from '@/app/schema/definition';
 import { listPossiblePatterns } from '@/app/schema/innerTables';
-import { findMentionedNames } from '@/app/schema/names';
-import { quoteIdentifier, quoteString, type CreateStatement, type Query } from '@/app/schema/parser';
-import { findBaseEngine } from '@/app/schema/replication';
-import { findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
+import { findMentionedNames, findQueryCalls, findStatementCalls, type NameUse } from '@/app/schema/names';
+import { quoteIdentifier, quoteString, type CreateStatement, type Query, type SourceRange } from '@/app/schema/parser';
+import { findBaseEngine } from '@/app/schema/rules/engines';
+import { addDefaultDatabase, findJoinGetDatabases, serverDefaultDatabase } from '@/app/schema/references';
+import { listStatementNames, resolveSourceNames, type SourceNames } from '@/app/schema/setNames';
 import {
 	composeColumnList,
 	composeLocalEngine,
 	quoteTable,
+	renameInLoadedTable,
 	renameTables,
 	rewriteDictionary,
+	type ColumnListElement,
 	type LocalEngine,
-	type NamedSql,
 	type QualifiedName,
 	type RenamedColumnList,
 	type RenamedSql,
@@ -23,12 +27,13 @@ import {
 import { composeSandboxName, type SandboxKind } from './names';
 import { canCopyTimeSeries, composeTimeSeriesEngine, hasInnerProjections } from './timeSeries';
 import {
-	describeBareNames,
 	describeBuffer,
 	describeCopy,
 	describeDictionary,
+	describeDictionaryUpdates,
 	describeInnerTable,
 	describeMissingTarget,
+	describeOutsideUses,
 	describeReplacedElements,
 	describeReplacedForDeletes,
 	describeReplacedTimeSeries,
@@ -44,6 +49,16 @@ import {
 	type SourceLocation,
 	type StandInUsage,
 } from './descriptions';
+import {
+	createFunctionCheck,
+	describeOutsideUse,
+	isLocalTableFunction,
+	systemDatabaseRegex,
+	type CustomFunction,
+	type FindOutsideUses,
+	type OutsideUse,
+	type SandboxPermissions,
+} from './functions';
 import {
 	findVirtualColumnTypes,
 	pickVirtualColumns,
@@ -64,6 +79,8 @@ export type SandboxTarget = {
 	reservesTableNameColumns: boolean;
 	allowsTimeSeries: boolean;
 	timeSeriesSetting: string | null;
+	customFunctions: readonly CustomFunction[];
+	permissions: SandboxPermissions;
 };
 
 export type SandboxStep = {
@@ -79,8 +96,8 @@ export type SandboxStep = {
 export type SandboxPlan = {
 	steps: SandboxStep[];
 	problems: Map<string, string>;
+	warnings: Map<string, string>;
 	notes: Map<string, string>;
-	warnings: Set<string>;
 	engines: Map<string, string>;
 };
 
@@ -94,9 +111,15 @@ type PlanContext = {
 	selection: SandboxSelection;
 	entries: ReadonlyMap<string, TableEntry>;
 	renames: ReadonlyMap<string, QualifiedName>;
-	columnNames: ReadonlySet<string>;
+	catalog: Catalog;
 	mentionedNames: ReadonlyMap<string, ReadonlySet<string>>;
+	findOutsideUses: FindOutsideUses;
 	plan: SandboxPlan;
+};
+
+type IsolationCheck = {
+	problem: string | null;
+	outsideUses: string[];
 };
 
 type StepDraft = Omit<SandboxStep, 'name' | 'statement'> & {
@@ -123,24 +146,10 @@ const replacedSourceParameters: ReadonlySet<string> = new Set([
 	'DB',
 	'TABLE',
 	'QUERY',
+	'WHERE',
 	'SECURE',
 	'NAME',
 	'INVALIDATE_QUERY',
-]);
-
-const localTableFunctions: ReadonlySet<string> = new Set([
-	'dictionary',
-	'format',
-	'generateRandom',
-	'generateSeries',
-	'generate_series',
-	'null',
-	'numbers',
-	'numbers_mt',
-	'values',
-	'view',
-	'zeros',
-	'zeros_mt',
 ]);
 
 const constantSystemTables: ReadonlySet<string> = new Set([
@@ -155,8 +164,6 @@ const unreadableProblem = 'ch-flow cannot read a part of its definition, so it i
 
 const instantBufferLimits = '1, 0, 0, 0, 0, 0, 0';
 
-const systemDatabaseRegex = /^(?:system|information_schema)\./i;
-
 export function planSandbox(
 	model: SchemaModel,
 	selection: SandboxSelection,
@@ -164,7 +171,14 @@ export function planSandbox(
 	target: SandboxTarget,
 ): SandboxPlan {
 	const members: Set<string> = new Set(lineage.filter((name) => selection.roles.has(name)));
-	const entries: TableEntry[] = model.getTables((entry) => entry).filter((entry) => members.has(entry.fullName));
+	const catalog: Catalog = createCatalog(model.getEntries());
+	const entries: TableEntry[] = model
+		.getTables((entry) => entry)
+		.filter((entry) => members.has(entry.fullName))
+		.map((entry) => ({
+			...entry,
+			definition: { ...entry.definition, names: listStatementNames(entry, catalog) },
+		}));
 
 	const context: PlanContext = {
 		model,
@@ -172,7 +186,7 @@ export function planSandbox(
 		selection,
 		entries: new Map(entries.map((entry): [string, TableEntry] => [entry.fullName, entry])),
 		renames: composeRenames(selection, lineage, target),
-		columnNames: new Set(entries.flatMap((entry) => entry.columns.map((column) => column.name))),
+		catalog,
 		mentionedNames: new Map(
 			entries.map(({ fullName, definition }): [string, ReadonlySet<string>] => {
 				const query: Query | null = definition.statement?.query ?? null;
@@ -180,7 +194,8 @@ export function planSandbox(
 				return [fullName, query ? findMentionedNames(query) : new Set()];
 			}),
 		),
-		plan: { steps: [], problems: new Map(), notes: new Map(), warnings: new Set(), engines: new Map() },
+		findOutsideUses: createFunctionCheck(target.customFunctions, target.permissions),
+		plan: { steps: [], problems: new Map(), warnings: new Map(), notes: new Map(), engines: new Map() },
 	};
 
 	entries.forEach((entry) => {
@@ -278,11 +293,18 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 	}
 
 	const options: RenameOptions = composeRenameOptions(entry, context);
+	const outsideUses: string[] = [];
 	const renamed: RenamedColumnList = composeColumnList(
 		table.createCommand,
 		definition,
 		options,
-		(expression, element) => findIsolationProblem(expression, role, context, nameElement(element)),
+		(expression, element) => {
+			const check: IsolationCheck = checkIsolation(expression, role, context, nameElement(element));
+
+			outsideUses.push(...check.outsideUses);
+
+			return check.problem;
+		},
 	) ?? { ...withoutNames(composeColumns(entry.columns)), replaced: [] };
 	const { replaced }: RenamedColumnList = renamed;
 	const virtualColumns: VirtualColumn[] = role === 'stand-in' ? findVirtualColumns(entry, context) : [];
@@ -296,16 +318,18 @@ function planTable(entry: TableEntry, role: SandboxRole, context: PlanContext): 
 		: bufferTarget
 			? composeInstantBuffer(bufferTarget)
 			: composeEngine(entry, context);
-	const engineProblem: string | null = findIsolationProblem(engine, role, context, 'Its engine');
+	const engineCheck: IsolationCheck = checkIsolation(engine, role, context, 'Its engine');
 	const linked: QualifiedName | null = dictionary ?? bufferTarget;
 	const isTimeSeries: boolean = isCopiedTimeSeries(entry, context);
 	const comment: string = isTimeSeries ? ` COMMENT ${quoteString(composeInnerTablePattern(entry, context))}` : '';
 
-	if (engineProblem !== null) {
-		context.plan.problems.set(fullName, engineProblem);
+	if (engineCheck.problem !== null) {
+		context.plan.problems.set(fullName, engineCheck.problem);
 
 		return;
 	}
+
+	warnAboutOutsideUses(fullName, [...outsideUses, ...engineCheck.outsideUses], context);
 
 	addStep(context, {
 		object: fullName,
@@ -467,7 +491,7 @@ function composeDictionaryEngine({ database, table }: QualifiedName): LocalEngin
 }
 
 function withoutNames(sql: string): RenamedSql {
-	return { sql, references: [], tableFunctions: [], bareNames: [] };
+	return { sql, references: [], hiddenCalls: [], tableFunctions: [], computedNames: [], functions: [] };
 }
 
 function planDictionary(entry: TableEntry, context: PlanContext): void {
@@ -486,7 +510,7 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 
 	const options: RenameOptions = composeRenameOptions(entry, context);
 	const renamed: RenamedSql = renameTables({ sql: table.createCommand, names: definition.names }, options);
-	const problem: string | null = findIsolationProblem(renamed, 'dictionary', context, 'A column of it');
+	const { problem, outsideUses }: IsolationCheck = checkIsolation(renamed, 'dictionary', context, 'A column of it');
 
 	if (problem !== null) {
 		context.plan.problems.set(fullName, problem);
@@ -507,7 +531,11 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 			table.createCommand,
 			{ statement: definition.statement as CreateStatement, names: definition.names },
 			options,
-			{ name, source: `CLICKHOUSE(${parameters})` },
+			{
+				name,
+				source: `CLICKHOUSE(${parameters})`,
+				expressions: source.kind === 'copy' ? source.expressions : new Map(),
+			},
 		);
 
 	addStep(context, {
@@ -517,14 +545,23 @@ function planDictionary(entry: TableEntry, context: PlanContext): void {
 		requires: [...location.requires, ...findRequirements(renamed, context)],
 	});
 
+	warnAboutOutsideUses(fullName, [...outsideUses, ...(source.kind === 'copy' ? source.outsideUses : [])], context);
+
 	if (source.kind === 'copy') {
-		addNote(context, fullName, describeDictionary(entry, source));
+		addNote(context, fullName, describeDictionary(source));
+
+		if (source.replaced.length > 0) {
+			addWarning(context, fullName, describeReplacedElements(source.replaced));
+		}
 	} else {
-		addWarning(context, fullName, describeDictionary(entry, source));
+		addWarning(context, fullName, describeDictionary(source));
 	}
+
+	addNote(context, fullName, describeDictionaryUpdates(entry));
 }
 
-function findDictionarySourceCopy({ definition }: TableEntry, context: PlanContext): DictionarySource {
+function findDictionarySourceCopy(entry: TableEntry, context: PlanContext): DictionarySource {
+	const { definition }: TableEntry = entry;
 	const { loading, dictionarySource: sourceTable }: ObjectDefinition = definition;
 	const type: string | null = loading?.sourceType ?? null;
 	const parameters: SourceParameter[] = loading?.parameters ?? [];
@@ -545,10 +582,6 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		return standIn(`It takes its source from the named collection ${collection.value}, which ch-flow cannot read.`);
 	}
 
-	if (loading?.readsInCondition) {
-		return standIn('Its WHERE condition reads other tables.');
-	}
-
 	if (loading && loading.unreadable.length > 0) {
 		return standIn('ch-flow cannot read a part of its source.');
 	}
@@ -557,6 +590,12 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		.filter((parameter) => !replacedSourceParameters.has(parameter.name))
 		.map((parameter) => parameter.text);
 
+	const query: LoadingQuery | null = loading?.query ?? null;
+
+	if (!query) {
+		return standIn('ch-flow cannot tell which table it loads from.');
+	}
+
 	if (sourceTable !== null) {
 		const copy: QualifiedName | undefined = context.renames.get(sourceTable);
 
@@ -564,21 +603,15 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 			return standIn(`It loads from ${sourceTable}, which is not part of the sandbox.`);
 		}
 
-		return {
-			kind: 'copy',
-			origin: sourceTable,
-			parameters: [`DB ${quoteString(copy.database)}`, `TABLE ${quoteString(copy.table)}`, ...kept],
-			requires: [copy.table],
-		};
+		return composeTableSource(entry, query, { name: sourceTable, copy }, kept, context);
 	}
 
-	if (!loading?.queryText) {
-		return standIn('ch-flow cannot tell which table it loads from.');
-	}
-
-	const renamed: RenamedSql = rename({ sql: loading.queryText, names: loading.names }, serverDefaultDatabase, context);
-	const problem: string | null =
-		describeBareNames(renamed) ?? findIsolationProblem(renamed, 'dictionary', context, 'Its query');
+	const { names }: SourceNames = resolveSourceNames(entry, context.catalog);
+	const renamed: RenamedSql = renameTables(
+		{ sql: query.text, names: addDefaultDatabase(names) },
+		composeLoadingOptions(query, context),
+	);
+	const { problem, outsideUses }: IsolationCheck = checkIsolation(renamed, 'dictionary', context, 'Its query');
 
 	if (problem !== null) {
 		return standIn(problem);
@@ -589,6 +622,80 @@ function findDictionarySourceCopy({ definition }: TableEntry, context: PlanConte
 		origin: `a query on ${renamed.references.join(', ')}`,
 		parameters: [`DB ${quoteString(context.target.database)}`, `QUERY ${quoteString(renamed.sql)}`, ...kept],
 		requires: findRequirements(renamed, context),
+		outsideUses,
+		expressions: new Map(),
+		replaced: [],
+	};
+}
+
+function composeTableSource(
+	entry: TableEntry,
+	query: LoadingQuery,
+	{ name: origin, copy }: { name: string; copy: QualifiedName },
+	keptParameters: readonly string[],
+	context: PlanContext,
+): DictionarySource {
+	const { names, tableMentions }: SourceNames = resolveSourceNames(entry, context.catalog);
+	const options: RenameOptions = composeLoadingOptions(query, context);
+	const fullNames: NameUse[] = addDefaultDatabase(names);
+	const rename = (range: SourceRange): RenamedSql =>
+		renameInLoadedTable({ sql: query.text, names: fullNames, range }, options, tableMentions, copy);
+	const condition: RenamedSql | null = query.condition && rename(query.condition);
+	const { problem, outsideUses }: IsolationCheck = condition
+		? checkIsolation(condition, 'dictionary', context, 'Its WHERE condition')
+		: { problem: null, outsideUses: [] };
+
+	if (problem !== null) {
+		return { kind: 'stand-in', reason: problem };
+	}
+
+	const expressions = query.expressions.map(({ attribute: name, range }) => {
+		const element: ColumnListElement = { kind: 'attribute', name };
+		const renamed: RenamedSql = rename(range);
+
+		return { element, renamed, check: checkIsolation(renamed, 'dictionary', context, nameElement(element)) };
+	});
+	const used = expressions.filter(({ check }) => check.problem === null);
+
+	return {
+		kind: 'copy',
+		origin,
+		parameters: [
+			`DB ${quoteString(copy.database)}`,
+			`TABLE ${quoteString(copy.table)}`,
+			...(condition ? [`WHERE ${quoteString(condition.sql)}`] : []),
+			...keptParameters,
+		],
+		requires: [
+			copy.table,
+			...(condition ? findRequirements(condition, context) : []),
+			...used.flatMap(({ renamed }) => findRequirements(renamed, context)),
+		],
+		outsideUses: [...outsideUses, ...used.flatMap(({ check }) => check.outsideUses)],
+		expressions: new Map(
+			expressions.map(({ element: { name }, renamed, check }) => [
+				name,
+				check.problem === null ? renamed.sql : composeEmptyValue(entry, name),
+			]),
+		),
+		replaced: expressions.flatMap(({ element, check: { problem } }) =>
+			problem === null ? [] : [{ ...element, problem }],
+		),
+	};
+}
+
+function composeEmptyValue({ columns }: TableEntry, name: string): string {
+	const type: string = columns.find((column) => column.name === name)?.type ?? 'String';
+
+	return `defaultValueOfTypeName(${quoteString(type)})`;
+}
+
+function composeLoadingOptions({ tree }: LoadingQuery, { renames }: PlanContext): RenameOptions {
+	return {
+		renames,
+		database: serverDefaultDatabase,
+		joinGetDatabases: [serverDefaultDatabase],
+		calls: tree ? findQueryCalls(tree) : [],
 	};
 }
 
@@ -622,7 +729,7 @@ function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): v
 		{ sql: table.createCommand, names: definition.names, range },
 		composeRenameOptions(entry, context),
 	);
-	const problem: string | null = findIsolationProblem(renamed, role, context);
+	const { problem, outsideUses }: IsolationCheck = checkIsolation(renamed, role, context);
 
 	if (problem !== null) {
 		plan.problems.set(fullName, problem);
@@ -639,6 +746,7 @@ function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): v
 			statement: (name) => `CREATE VIEW ${name} AS ${renamed.sql}`,
 			requires,
 		});
+		warnAboutOutsideUses(fullName, outsideUses, context);
 
 		return;
 	}
@@ -665,6 +773,7 @@ function planView(entry: TableEntry, role: SandboxRole, context: PlanContext): v
 		requires: [...requires, target.table],
 		writesTo: target.table,
 	});
+	warnAboutOutsideUses(fullName, outsideUses, context);
 
 	if (role === 'materialized-view') {
 		warnAboutReplacingRefreshes(fullName, context);
@@ -693,41 +802,75 @@ function warnAboutReplacingRefreshes(view: string, context: PlanContext): void {
 		});
 }
 
-function findIsolationProblem(
-	{ references, tableFunctions }: RenamedSql,
+function warnAboutOutsideUses(object: string, uses: readonly string[], context: PlanContext): void {
+	if (uses.length > 0) {
+		addWarning(context, object, describeOutsideUses(uses));
+	}
+}
+
+function checkIsolation(
+	{ references, hiddenCalls, tableFunctions, computedNames, functions }: RenamedSql,
 	role: SandboxRole,
-	{ renames }: PlanContext,
+	{ renames, target, findOutsideUses }: PlanContext,
 	subject = 'It',
-): string | null {
+): IsolationCheck {
+	const refuse = (problem: string): IsolationCheck => ({ problem, outsideUses: [] });
 	const isAllowedSystemTable = (name: string): boolean =>
 		role === 'materialized-view' ? constantSystemTables.has(name) : systemDatabaseRegex.test(name);
 	const outside: string[] = references.filter((name) => !renames.has(name));
 	const forbidden: string[] = outside.filter((name) => !isAllowedSystemTable(name));
-	const externalFunction: string | undefined = tableFunctions.find((name) => !localTableFunctions.has(name));
+	const externalFunction: string | undefined = tableFunctions.find((name) => !isLocalTableFunction(name));
+
+	if (hiddenCalls.length > 0) {
+		return refuse(
+			`${subject} reads ${hiddenCalls.join(', ')} with parameters. ClickHouse hides their values in the definition, so it cannot be created here.`,
+		);
+	}
 
 	if (forbidden.length > 0) {
-		return `${subject} reads ${forbidden.join(', ')}, which is not part of the sandbox.`;
+		return refuse(`${subject} reads ${forbidden.join(', ')}, which is not part of the sandbox.`);
 	}
 
 	if (externalFunction !== undefined) {
-		return `${subject} reads from the table function ${externalFunction}(), which can reach data outside the sandbox.`;
+		return refuse(
+			`${subject} reads from the table function ${externalFunction}(), which can reach data outside the sandbox.`,
+		);
+	}
+
+	const uses: OutsideUse[] = [
+		...(computedNames.length > 0
+			? [
+					describeOutsideUse(
+						{
+							reason: `takes the name of a dictionary or a table from ${computedNames.join(', ')}, which ch-flow cannot read, so it may use one outside the sandbox`,
+							setting: 'allowComputedNames',
+						},
+						target.permissions,
+					),
+				]
+			: []),
+		...functions.flatMap(findOutsideUses),
+	];
+	const refused: OutsideUse | undefined = uses.find(({ isAllowed }) => !isAllowed);
+
+	if (refused) {
+		return refuse(`${subject} ${refused.text}`);
 	}
 
 	if (role === 'materialized-view' && outside.length === references.length) {
-		return 'It reads no table that rows can be inserted into.';
+		return refuse('It reads no table that rows can be inserted into.');
 	}
 
-	return null;
+	return { problem: null, outsideUses: [...new Set(uses.map(({ text }) => `${subject} ${text}`))] };
 }
 
-function rename(sql: NamedSql, defaultDatabase: string, { renames, columnNames }: PlanContext): RenamedSql {
-	return renameTables(sql, { renames, defaultDatabase, columnNames });
-}
-
-function composeRenameOptions({ table }: TableEntry, { renames, columnNames }: PlanContext): RenameOptions {
-	const [defaultDatabase, ...otherJoinGetDatabases] = findJoinGetDatabases(table);
-
-	return { renames, defaultDatabase, otherJoinGetDatabases, columnNames };
+function composeRenameOptions({ table, definition }: TableEntry, { renames }: PlanContext): RenameOptions {
+	return {
+		renames,
+		database: table.database,
+		joinGetDatabases: findJoinGetDatabases(table),
+		calls: definition.statement ? findStatementCalls(definition.statement) : [],
+	};
 }
 
 function findRequirements({ references }: RenamedSql, { renames }: PlanContext): string[] {
@@ -832,14 +975,17 @@ function composeRefresh({ refresh }: RefreshableMaterializedViewEntry): string {
 }
 
 function addNote({ plan }: PlanContext, object: string, text: string): void {
-	const note: string | undefined = plan.notes.get(object);
-
-	plan.notes.set(object, note === undefined ? text : `${note} ${text}`);
+	appendText(plan.notes, object, text);
 }
 
-function addWarning(context: PlanContext, object: string, text: string): void {
-	addNote(context, object, text);
-	context.plan.warnings.add(object);
+function addWarning({ plan }: PlanContext, object: string, text: string): void {
+	appendText(plan.warnings, object, text);
+}
+
+function appendText(texts: Map<string, string>, object: string, text: string): void {
+	const existing: string | undefined = texts.get(object);
+
+	texts.set(object, existing === undefined ? text : `${existing} ${text}`);
 }
 
 function addStep({ plan, target }: PlanContext, { statement, ...draft }: StepDraft): string {

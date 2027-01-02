@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useRef, useState, type CSSProperties } from 'react';
+import React, { createContext, useContext, useMemo, useRef, useState, type CSSProperties } from 'react';
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
 import OpenInFullIcon from '@mui/icons-material/OpenInFull';
@@ -28,6 +28,15 @@ export type FieldWidths = {
 };
 
 export const FieldWidthsContext = createContext<FieldWidths>({ widths: {}, onResize: () => {} });
+
+export const useFieldWidths = (): FieldWidths => {
+	const [widths, setWidths] = useState<FieldWidths['widths']>({});
+
+	return useMemo<FieldWidths>(
+		() => ({ widths, onResize: (path, width) => setWidths((current) => ({ ...current, [path]: width })) }),
+		[widths],
+	);
+};
 
 export const ReadOnlyContext = createContext<boolean>(false);
 

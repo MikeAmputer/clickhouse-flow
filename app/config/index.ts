@@ -1,13 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import type { ConnectionSettings, TlsSettings } from '@/app/db';
-import { ENV } from './env';
+import { distributedEdgeStyles, ENV, joinEdgeStyles } from './env';
 
 export interface ConfigFile {
 	databaseConfigs: DatabaseConfigEntry[];
 	exportConfig: ExportConfig;
 	canvasConfig: CanvasConfig;
 	stylingConfig: StylingConfig;
+	columnLineageConfig: ColumnLineageConfig;
 	mcpConfig: McpConfig;
 	sandboxConfig: SandboxConfig;
 }
@@ -34,9 +35,11 @@ export interface CanvasConfig {
 	autoFitView: boolean;
 }
 
-export type JoinEdgeStyle = 'NONE' | 'COMMON' | 'DASHED';
+export type JoinEdgeStyle = (typeof joinEdgeStyles)[number];
 
-export type DistributedEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
+export type DistributedEdgeStyle = (typeof distributedEdgeStyles)[number];
+
+export type InfluenceEdgeStyle = 'NONE' | 'COMMON' | 'DASHED' | 'DOTTED';
 
 export type EngineArgumentsStyle = 'SHORTEN_LONG' | 'SHORTEN_ALL' | 'FULL' | 'ROWS';
 
@@ -45,8 +48,13 @@ export type MaterializedViewStyle = 'ROWS' | 'AS_SELECT' | 'CREATE_COMMAND';
 export interface StylingConfig {
 	joinEdgeStyle: JoinEdgeStyle;
 	distributedEdgeStyle: DistributedEdgeStyle;
+	influenceEdgeStyle: InfluenceEdgeStyle;
 	engineArgumentsStyle: EngineArgumentsStyle;
 	materializedViewStyle: MaterializedViewStyle;
+}
+
+export interface ColumnLineageConfig {
+	maxSteps: number;
 }
 
 export interface McpConfig {
@@ -63,6 +71,13 @@ export interface SandboxConfig {
 	lifetimeMinutes: number;
 	requestTimeoutSeconds: number;
 	allowRealData: boolean;
+	allowComputedNames: boolean;
+	allowUnsafeSqlFunctions: boolean;
+	allowExecutableFunctions: boolean;
+	allowWebAssemblyFunctions: boolean;
+	allowFileFunctions: boolean;
+	allowAiFunctions: boolean;
+	allowSerialIds: boolean;
 	maxRows: number;
 	replaceLogTables: boolean;
 	replaceMemoryTables: boolean;
@@ -83,8 +98,12 @@ const defaultConfig: ConfigFile = {
 	stylingConfig: {
 		joinEdgeStyle: 'DASHED',
 		distributedEdgeStyle: 'DOTTED',
+		influenceEdgeStyle: 'NONE',
 		engineArgumentsStyle: 'SHORTEN_LONG',
 		materializedViewStyle: 'AS_SELECT',
+	},
+	columnLineageConfig: {
+		maxSteps: 100_000,
 	},
 	mcpConfig: {
 		enabled: false,
@@ -96,6 +115,13 @@ const defaultConfig: ConfigFile = {
 		lifetimeMinutes: 120,
 		requestTimeoutSeconds: 30,
 		allowRealData: true,
+		allowComputedNames: false,
+		allowUnsafeSqlFunctions: false,
+		allowExecutableFunctions: false,
+		allowWebAssemblyFunctions: false,
+		allowFileFunctions: false,
+		allowAiFunctions: false,
+		allowSerialIds: false,
 		maxRows: 1000,
 		replaceLogTables: false,
 		replaceMemoryTables: false,
@@ -189,7 +215,14 @@ function removeBadlyShapedValues(config: ConfigFile): void {
 		return true;
 	});
 
-	const sections = ['exportConfig', 'canvasConfig', 'stylingConfig', 'mcpConfig', 'sandboxConfig'] as const;
+	const sections = [
+		'exportConfig',
+		'canvasConfig',
+		'stylingConfig',
+		'columnLineageConfig',
+		'mcpConfig',
+		'sandboxConfig',
+	] as const;
 
 	sections.forEach((section) => {
 		if (config[section] != null && !isObject(config[section])) {
@@ -330,13 +363,24 @@ function substituteEnv(config: ConfigFile) {
 
 	config.stylingConfig ??= { ...defaultConfig.stylingConfig };
 
-	config.stylingConfig.joinEdgeStyle =
-		ENV.CHF_STYLING_JOIN_EDGE_STYLE ?? config.stylingConfig.joinEdgeStyle ?? defaultConfig.stylingConfig.joinEdgeStyle;
+	config.stylingConfig.joinEdgeStyle = requireStyle(
+		'joinEdgeStyle',
+		ENV.CHF_STYLING_JOIN_EDGE_STYLE ?? config.stylingConfig.joinEdgeStyle ?? defaultConfig.stylingConfig.joinEdgeStyle,
+		joinEdgeStyles,
+	);
 
-	config.stylingConfig.distributedEdgeStyle =
+	config.stylingConfig.distributedEdgeStyle = requireStyle(
+		'distributedEdgeStyle',
 		ENV.CHF_STYLING_DISTRIBUTED_EDGE_STYLE ??
-		config.stylingConfig.distributedEdgeStyle ??
-		defaultConfig.stylingConfig.distributedEdgeStyle;
+			config.stylingConfig.distributedEdgeStyle ??
+			defaultConfig.stylingConfig.distributedEdgeStyle,
+		distributedEdgeStyles,
+	);
+
+	config.stylingConfig.influenceEdgeStyle =
+		ENV.CHF_STYLING_INFLUENCE_EDGE_STYLE ??
+		config.stylingConfig.influenceEdgeStyle ??
+		defaultConfig.stylingConfig.influenceEdgeStyle;
 
 	config.stylingConfig.engineArgumentsStyle =
 		ENV.CHF_STYLING_ENGINE_ARGUMENTS_STYLE ??
@@ -348,6 +392,8 @@ function substituteEnv(config: ConfigFile) {
 		config.stylingConfig.materializedViewStyle ??
 		defaultConfig.stylingConfig.materializedViewStyle;
 
+	config.columnLineageConfig = { maxSteps: resolveMaxSteps(config.columnLineageConfig?.maxSteps) };
+
 	config.mcpConfig ??= { ...defaultConfig.mcpConfig };
 
 	config.mcpConfig.enabled = ENV.CHF_MCP_ENABLED ?? config.mcpConfig.enabled ?? defaultConfig.mcpConfig.enabled;
@@ -355,6 +401,26 @@ function substituteEnv(config: ConfigFile) {
 	config.mcpConfig.token = ENV.CHF_MCP_TOKEN ?? config.mcpConfig.token;
 
 	config.sandboxConfig = resolveSandboxConfig(config.sandboxConfig ?? {});
+}
+
+function requireStyle<Style extends string>(key: keyof StylingConfig, style: Style, styles: readonly Style[]): Style {
+	if (!styles.includes(style)) {
+		throw new Error(`Invalid stylingConfig.${key}: expected one of ${styles.join(', ')}.`);
+	}
+
+	return style;
+}
+
+function resolveMaxSteps(fromFile: unknown): number {
+	const maxSteps: unknown = ENV.CHF_COLUMN_LINEAGE_MAX_STEPS ?? fromFile ?? defaultConfig.columnLineageConfig.maxSteps;
+
+	if (typeof maxSteps === 'number' && Number.isInteger(maxSteps) && maxSteps > 0) {
+		return maxSteps;
+	}
+
+	console.error('Ignoring columnLineageConfig.maxSteps: expected a positive whole number.');
+
+	return defaultConfig.columnLineageConfig.maxSteps;
 }
 
 function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
@@ -382,6 +448,22 @@ function resolveSandboxConfig(section: Partial<SandboxConfig>): SandboxConfig {
 		requestTimeoutSeconds:
 			ENV.CHF_SANDBOX_REQUEST_TIMEOUT_SECONDS ?? section.requestTimeoutSeconds ?? defaults.requestTimeoutSeconds,
 		allowRealData: ENV.CHF_SANDBOX_ALLOW_REAL_DATA ?? section.allowRealData ?? defaults.allowRealData,
+		allowComputedNames:
+			ENV.CHF_SANDBOX_ALLOW_COMPUTED_NAMES ?? section.allowComputedNames ?? defaults.allowComputedNames,
+		allowUnsafeSqlFunctions:
+			ENV.CHF_SANDBOX_ALLOW_UNSAFE_SQL_FUNCTIONS ?? section.allowUnsafeSqlFunctions ?? defaults.allowUnsafeSqlFunctions,
+		allowExecutableFunctions:
+			ENV.CHF_SANDBOX_ALLOW_EXECUTABLE_FUNCTIONS ??
+			section.allowExecutableFunctions ??
+			defaults.allowExecutableFunctions,
+		allowWebAssemblyFunctions:
+			ENV.CHF_SANDBOX_ALLOW_WEB_ASSEMBLY_FUNCTIONS ??
+			section.allowWebAssemblyFunctions ??
+			defaults.allowWebAssemblyFunctions,
+		allowFileFunctions:
+			ENV.CHF_SANDBOX_ALLOW_FILE_FUNCTIONS ?? section.allowFileFunctions ?? defaults.allowFileFunctions,
+		allowAiFunctions: ENV.CHF_SANDBOX_ALLOW_AI_FUNCTIONS ?? section.allowAiFunctions ?? defaults.allowAiFunctions,
+		allowSerialIds: ENV.CHF_SANDBOX_ALLOW_SERIAL_IDS ?? section.allowSerialIds ?? defaults.allowSerialIds,
 		maxRows: ENV.CHF_SANDBOX_MAX_ROWS ?? section.maxRows ?? defaults.maxRows,
 		replaceLogTables: ENV.CHF_SANDBOX_REPLACE_LOG_TABLES ?? section.replaceLogTables ?? defaults.replaceLogTables,
 		replaceMemoryTables:
@@ -409,6 +491,13 @@ function findSandboxProblems({
 	lifetimeMinutes,
 	requestTimeoutSeconds,
 	allowRealData,
+	allowComputedNames,
+	allowUnsafeSqlFunctions,
+	allowExecutableFunctions,
+	allowWebAssemblyFunctions,
+	allowFileFunctions,
+	allowAiFunctions,
+	allowSerialIds,
 	maxRows,
 	replaceLogTables,
 	replaceMemoryTables,
@@ -442,7 +531,18 @@ function findSandboxProblems({
 		problems.push('maxRows is not a positive whole number');
 	}
 
-	Object.entries({ allowRealData, replaceLogTables, replaceMemoryTables }).forEach(([name, value]) => {
+	Object.entries({
+		allowRealData,
+		allowComputedNames,
+		allowUnsafeSqlFunctions,
+		allowExecutableFunctions,
+		allowWebAssemblyFunctions,
+		allowFileFunctions,
+		allowAiFunctions,
+		allowSerialIds,
+		replaceLogTables,
+		replaceMemoryTables,
+	}).forEach(([name, value]) => {
 		if (typeof value !== 'boolean') {
 			problems.push(`${name} is not true or false`);
 		}

@@ -1,5 +1,6 @@
 import {
 	parseCreate,
+	parseCreateFunction,
 	parseDataType,
 	parseEngineDefinition,
 	parseExpressions,
@@ -11,6 +12,7 @@ import {
 	type Query,
 	type Select,
 	type SourceRange,
+	type SubqueryExpression,
 	type TableElement,
 	type TableName,
 } from '@/app/schema/parser';
@@ -124,10 +126,25 @@ describe('expressions', () => {
 		['a::Nullable(String)', 'cast(a, Nullable(String))'],
 		['CAST(a AS Array(UInt8))', 'cast(a, Array(UInt8))'],
 		["CAST(a, 'UInt8')", "CAST(a, 'UInt8')"],
-		['CASE a WHEN 1 THEN 2 ELSE 3 END', 'case(a, 1, 2, 3)'],
+		['CASE a WHEN 1 THEN 2 ELSE 3 END', 'caseWithExpression(a, 1, 2, 3)'],
 		['INTERVAL 1 DAY', 'interval(1)'],
 		['extract(DAY FROM d.src)', 'extract(DAY, d.src)'],
 		["trim(BOTH ' ' FROM a)", "trim(' ', a)"],
+		['EXTRACT(epoch FROM day)', 'EXTRACT(epoch, day)'],
+		["extract(day, 'a+')", "extract(day, 'a+')"],
+		['dateDiff(day, a, b)', 'dateDiff(day, a, b)'],
+		['timestamp_add(SQL_TSI_MONTH, 1, a)', 'timestamp_add(SQL_TSI_MONTH, 1, a)'],
+		['position(a || b IN t)', 'position(concat(a, b), t)'],
+		['position(a, b IN (1, 2))', 'position(a, in(b, tuple(1, 2)))'],
+		['substring(a x FROM 1 FOR 2 y)', 'substring(a as x, 1, 2 as y)'],
+		["trim(LEADING 'a' x FROM b y)", "trim('a' as x, b as y)"],
+		['position(a x IN b y)', 'position(a as x, b as y)'],
+		["CAST(a x, 'UInt8' y)", "CAST(a as x, 'UInt8' as y)"],
+		['CASE WHEN a x THEN b AS y ELSE c z END', 'case(a as x, b as y, c as z)'],
+		['ARRAY[a, b]', 'array(a, b)'],
+		['ARRAY[]', 'array()'],
+		['array[f(a, b)]', 'arrayElement(array, f(a, b))'],
+		['a AS {x:Identifier}', 'a as {x:Identifier}'],
 		['count(DISTINCT a)', 'count(a)'],
 		['f(1)(a)', 'f(a)'],
 		['interval', 'interval'],
@@ -136,6 +153,20 @@ describe('expressions', () => {
 		['(a,)', 'tuple(a)'],
 	])('reads %s', (sql, expected) => {
 		expect(print(readExpression(sql))).toBe(expected);
+	});
+
+	it.each([
+		['EXTRACT(DAY FROM a)', 'literal'],
+		['dateAdd(DAY, 1, a)', 'literal'],
+		['date_sub(d, 1, a)', 'literal'],
+		['timestampDiff(hours, a, b)', 'literal'],
+		['dateDiff(`day`, a, b)', 'identifier'],
+		['dateAdd(day.x, 1, a)', 'identifier'],
+		['toStartOfInterval(day, 1)', 'identifier'],
+	])('reads the first argument of %s as %s', (sql, kind) => {
+		const call = readExpression(sql);
+
+		expect(call.kind === 'function' && call.arguments?.[0].kind).toBe(kind);
 	});
 
 	it('keeps the position of every part', () => {
@@ -175,6 +206,8 @@ describe('queries', () => {
 		['SELECT 1 FROM d.v(id = 1) JOIN d.t AS t (a, b)', ['first d.v(equals(id, 1))', 'join d.t as t']],
 		['SELECT 1 FROM a SAMPLE 1/10 OFFSET 1/2 WHERE 1', ['first a']],
 		['SELECT from FROM a', ['first a']],
+		['SELECT b, from FROM a WHERE (from IS NOT NULL)', ['first a']],
+		['SELECT from, from + 1, from AS c, FROM a', ['first a']],
 		["SELECT Settings['a'], b FROM a", ['first a']],
 	])('finds the tables of %s', (sql, expected) => {
 		expect(readSelect(sql).tables.map(printTable)).toEqual(expected);
@@ -214,6 +247,107 @@ describe('queries', () => {
 		expect(clauses[1].expressions.map(print)).toEqual(['b', ...expected]);
 	});
 
+	it('keeps the names of windows and of the windows that they extend', () => {
+		const { windows } = readSelect('SELECT sum(v) OVER w FROM d.t WINDOW w AS (ORDER BY a), x AS (w ROWS 1 PRECEDING)');
+
+		expect(windows.map(({ name, definition }) => [name.text, definition.parent?.text])).toEqual([
+			['w', undefined],
+			['x', 'w'],
+		]);
+	});
+
+	it.each([
+		['* EXCEPT (a, b)', ['EXCEPT a, b']],
+		['* EXCEPT a REPLACE (b + 1 AS b, c AS d) APPLY sum', ['EXCEPT a', 'REPLACE plus(b, 1) as b, c as d', 'APPLY sum']],
+		["t.* EXCEPT 'x'", ["EXCEPT 'x'"]],
+	])('reads the transformers of %s', (sql, expected) => {
+		const [item] = readSelect(`SELECT ${sql} FROM t`).clauses[0].expressions;
+		const transformers = item.kind === 'columns' ? item.transformers : [];
+
+		expect(transformers.map(({ kind, expressions }) => `${kind} ${expressions.map(print).join(', ')}`)).toEqual(
+			expected,
+		);
+	});
+
+	it.each([
+		['a GLOBAL ANY LEFT JOIN b USING (id)', ['GLOBAL', 'ANY', 'LEFT'], true],
+		['a FULL OUTER JOIN b ON a.id = b.id', ['FULL', 'OUTER'], false],
+		['a JOIN b USING id', [], true],
+		['a LEFT JOIN LATERAL (SELECT 1) AS b ON true', ['LEFT', 'LATERAL'], false],
+		['a, b', [], false],
+	])('reads the kind of the join in %s', (sql, joinModifiers, isUsing) => {
+		expect(readSelect(`SELECT 1 FROM ${sql}`).tables[1]).toMatchObject({ joinModifiers, isUsing });
+	});
+
+	it('keeps the new names of columns', () => {
+		const { with: elements, tables } = readSelect('WITH c (x, y) AS (SELECT 1, 2) SELECT 1 FROM (SELECT 1) AS s (z)');
+
+		expect(elements[0]).toMatchObject({ columnNames: [{ text: 'x' }, { text: 'y' }] });
+		expect(tables[0]).toMatchObject({ columnNames: [{ text: 'z' }] });
+	});
+
+	it('keeps INTERPOLATE apart from ORDER BY', () => {
+		const { clauses, interpolatedNames } = readSelect(
+			'SELECT a, b, c FROM t ORDER BY a WITH FILL INTERPOLATE (b, c AS c + 1) LIMIT 1',
+		);
+
+		expect(clauses.map(({ keyword, expressions }) => `${keyword} ${expressions.map(print).join(', ')}`)).toEqual([
+			'SELECT a, b, c',
+			'ORDER BY a',
+			'INTERPOLATE b, plus(c, 1)',
+			'LIMIT 1',
+		]);
+		expect(interpolatedNames.map((name) => name?.text)).toEqual(['b', 'c']);
+	});
+
+	it('reads VALUES in brackets as ClickHouse saves it', () => {
+		const { tables, clauses } = readSelect('SELECT 1 FROM (VALUES (1, 2), (3, 4)) AS t');
+		const [{ source }] = tables as Extract<TableElement, { kind: 'source' }>[];
+		const [inner] = (source as SubqueryExpression).query.selects as Select[];
+
+		expect(clauses).toHaveLength(1);
+		expect(inner).toMatchObject({ clauses: [], tables: [{ source: { name: 'SQLStandardValues' } }] });
+	});
+
+	it('reads the keys of GROUPING SETS without their brackets', () => {
+		const { clauses } = readSelect('SELECT a FROM t GROUP BY GROUPING SETS ((a), (a, (b, c)), d, ())');
+
+		expect(clauses[1].expressions.map(print)).toEqual(['a', 'a', 'tuple(b, c)', 'd', 'tuple()']);
+	});
+
+	it.each([
+		['count(DISTINCT a)', true],
+		['quantile(0.5)(DISTINCT a)', true],
+		['count(ALL a)', false],
+		['count(distinct)', false],
+	])('knows that %s is distinct: %s', (sql, expected) => {
+		expect(parseExpressions(sql)?.value[0]).toMatchObject({ kind: 'function', isDistinct: expected });
+	});
+
+	it.each([
+		['LIMIT 2, 3', ['LIMIT 2, 3']],
+		['LIMIT 1 BY a, b', ['LIMIT 1', 'LIMIT BY a, b']],
+		['LIMIT 1 BY ALL LIMIT 5', ['LIMIT 1', 'LIMIT BY ', 'LIMIT 5']],
+		['LIMIT 3 AFTER a ALL UNTIL b', ['LIMIT 3', 'LIMIT AFTER a', 'LIMIT UNTIL b']],
+		['LIMIT UNTIL b', ['LIMIT UNTIL b']],
+		['LIMIT after', ['LIMIT after']],
+		['LIMIT after BY a', ['LIMIT after', 'LIMIT BY a']],
+	])('reads the parts of %s', (limit, expected) => {
+		const { clauses } = readSelect(`SELECT a FROM t ${limit}`);
+
+		expect(
+			clauses.slice(1).map(({ keyword, expressions }) => `${keyword} ${expressions.map(print).join(', ')}`),
+		).toEqual(expected);
+	});
+
+	it('keeps set operators in their order', () => {
+		expect(readQuery('SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 3 INTERSECT SELECT 4').operators).toEqual([
+			'UNION',
+			'EXCEPT',
+			'INTERSECT',
+		]);
+	});
+
 	it('reads clauses, set operators and pipes', () => {
 		const query = readQuery('SELECT a FROM t WHERE b GROUP BY c ORDER BY d LIMIT 1 UNION ALL SELECT 2 |> WHERE x');
 
@@ -229,14 +363,33 @@ describe('queries', () => {
 	});
 });
 
-test('the expressions of a stream are kept', () => {
+test.each([
+	'(SELECT a FROM d.t) UNION ALL (SELECT b FROM d.u) SETTINGS max_threads = 1',
+	'(SELECT a FROM d.t) SETTINGS max_threads = 1',
+	'FROM d.t |> WHERE a > 1 |> SELECT a, |> LIMIT 1 SETTINGS max_threads = 1',
+	'SELECT * FROM (FROM d.t |> LIMIT 1 SETTINGS max_threads = 1 |> WHERE a) AS s',
+	'SELECT * FROM (EXPLAIN PLAN tree = 1, estimates = 1 SELECT a FROM d.t)',
+])('reads all of %s', (sql) => {
+	expect(parseSelectQuery(sql)?.unreadable).toEqual([]);
+});
+
+test('the expressions of a stream are kept apart from the conditions of a join', () => {
 	const sql =
 		"SELECT id FROM d.a AS a STREAM BOUNDED WATERMARK FOR ts AS dictGet('d.dict', 'ts', id) JOIN d.b ON a.id = b.id";
 	const tables: TableElement[] = readSelect(sql).tables;
 
-	expect(tables.map((table) => table.kind === 'source' && table.conditions.map((range) => textOf(sql, range)))).toEqual(
-		[["dictGet('d.dict', 'ts', id)"], ['a.id = b.id']],
-	);
+	expect(
+		tables.map(
+			(table) =>
+				table.kind === 'source' && [
+					table.streamExpressions.map((range) => textOf(sql, range)),
+					table.conditions.map((range) => textOf(sql, range)),
+				],
+		),
+	).toEqual([
+		[["dictGet('d.dict', 'ts', id)"], []],
+		[[], ['a.id = b.id']],
+	]);
 });
 
 test('the settings of a query do not replace the settings of a table', () => {
@@ -339,7 +492,16 @@ describe('CREATE statements', () => {
 			['port', 'function'],
 			['headers', 'pairs'],
 		]);
-		expect(dictionary).toMatchObject({ layout: { name: 'HASHED' }, lifetime: { minimum: '1', maximum: '2' } });
+		expect(dictionary).toMatchObject({
+			layout: { name: 'HASHED' },
+			lifetime: { minimum: '1', maximum: '2' },
+			range: {
+				pairs: [
+					{ key: 'min', valueText: 'a' },
+					{ key: 'max', valueText: 'b' },
+				],
+			},
+		});
 	});
 
 	it('reads the targets of a TimeSeries table', () => {
@@ -407,6 +569,20 @@ describe('syntax that the parser does not know', () => {
 		]);
 	});
 
+	it('keeps the parts of LIMIT apart after something that it cannot read', () => {
+		const sql = 'CREATE VIEW d.v AS SELECT a @ 1 FROM d.src LIMIT 1 BY a LIMIT 3 AFTER b > 1';
+		const { value, unreadable } = parseCreate(sql)!;
+
+		expect((value.query!.selects[0] as Select).clauses.map(({ keyword }) => keyword)).toEqual([
+			'SELECT',
+			'LIMIT',
+			'LIMIT BY',
+			'LIMIT',
+			'LIMIT AFTER',
+		]);
+		expect(unreadable.map((range) => textOf(sql, range))).toEqual(['a @ 1']);
+	});
+
 	it('reads the rest after an unknown word before the kind of the object', () => {
 		const sql = 'CREATE FANCY VIEW d.v AS SELECT 1 FROM d.src';
 		const { value, unreadable } = parseCreate(sql)!;
@@ -423,5 +599,22 @@ describe('syntax that the parser does not know', () => {
 		expect(parseCreate(`CREATE VIEW d.v AS SELECT ${nested}1 @ ${')'.repeat(60)} FROM d.t`)!.unreadable).toHaveLength(
 			1,
 		);
+	});
+});
+
+describe('parseCreateFunction', () => {
+	test.each([
+		['CREATE FUNCTION f AS x -> (x + 1)', 'x -> (x + 1)'],
+		['CREATE OR REPLACE FUNCTION `my f` AS (x, y) -> x', '(x, y) -> x'],
+		["CREATE FUNCTION IF NOT EXISTS f ON CLUSTER 'main' AS () -> 1", '() -> 1'],
+	])('reads the lambda: %s', (sql, lambda) => {
+		const parsed = parseCreateFunction(sql);
+
+		expect(parsed?.unreadable).toEqual([]);
+		expect(textOf(sql, parsed?.value)).toBe(lambda);
+	});
+
+	test('does not read other statements', () => {
+		expect(parseCreateFunction('CREATE TABLE f (id UInt64) ENGINE = Memory')).toBeNull();
 	});
 });

@@ -1,13 +1,7 @@
 import type { ObjectDefinition, DictionaryLifetime, SourceParameter } from '@/app/schema/definition';
 import type { SchemaModel, TableEntry } from '@/app/schema/SchemaModel';
-import { findBaseEngine } from '@/app/schema/replication';
-import {
-	storageSettings,
-	type ColumnListElement,
-	type QualifiedName,
-	type RenamedSql,
-	type ReplacedElement,
-} from './rewrite';
+import { findBaseEngine } from '@/app/schema/rules/engines';
+import { storageSettings, type ColumnListElement, type QualifiedName, type ReplacedElement } from './rewrite';
 import { isQueueEngine } from './selection';
 import { shardNumberColumn, type VirtualColumn } from './virtualColumns';
 
@@ -17,7 +11,14 @@ export type SourceLocation = {
 };
 
 export type DictionarySource =
-	(SourceLocation & { kind: 'copy'; origin: string }) | { kind: 'stand-in'; reason: string };
+	| (SourceLocation & {
+			kind: 'copy';
+			origin: string;
+			outsideUses: string[];
+			expressions: ReadonlyMap<string, string>;
+			replaced: ReplacedElement[];
+	  })
+	| { kind: 'stand-in'; reason: string };
 
 export type StandInUsage = {
 	isRead: boolean;
@@ -31,9 +32,19 @@ export const notRealBehavior = 'Not the real behavior.';
 export const shardNumberHint = `${shardNumberColumn} is 0 here unless you fill it. In production it is also 0 in materialized views that run on inserts, while other views read the real number of the shard.`;
 
 export function nameElement({ kind, name }: ColumnListElement): string {
-	return kind === 'column' || kind === 'alias'
-		? `The expression of column ${name}`
-		: `The ${kind} ${name} of this table`;
+	switch (kind) {
+		case 'column':
+		case 'alias':
+			return `The expression of column ${name}`;
+		case 'attribute':
+			return `The EXPRESSION of attribute ${name}`;
+		default:
+			return `The ${kind} ${name} of this table`;
+	}
+}
+
+export function describeOutsideUses(uses: readonly string[]): string {
+	return ['Not isolated.', ...new Set(uses)].join(' ');
 }
 
 export function describeReplacedElements(replaced: readonly ReplacedElement[]): string {
@@ -42,6 +53,7 @@ export function describeReplacedElements(replaced: readonly ReplacedElement[]): 
 	const effects: Record<ColumnListElement['kind'], string> = {
 		column: `Here such a column gets ${emptyValue}, unless you set it.`,
 		alias: `Here such an ALIAS column always has ${emptyValue}.`,
+		attribute: `Here such an attribute always has ${emptyValue}.`,
 		constraint: 'Such a constraint is left out here, so rows that it would reject are accepted.',
 		index: leftOut,
 		projection: leftOut,
@@ -199,22 +211,13 @@ export function describeCopy({ table, definition }: TableEntry, keepsTtl = false
 		.join(' ');
 }
 
-export function describeBareNames({ bareNames }: RenamedSql): string | null {
-	return bareNames.length > 0
-		? `Its query reads ${bareNames.join(', ')} without naming the database, so ch-flow cannot tell which object that is.`
-		: null;
+export function describeDictionary(source: DictionarySource): string {
+	return source.kind === 'copy'
+		? `ClickHouse cannot insert into a dictionary: it loads its rows from ${source.origin}. Put rows there, and this shows what the dictionary holds.`
+		: `${notRealBehavior} ${source.reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`;
 }
 
-export function describeDictionary({ definition }: TableEntry, source: DictionarySource): string {
-	const loading: string =
-		source.kind === 'copy'
-			? `ClickHouse cannot insert into a dictionary: it loads its rows from ${source.origin}. Put rows there, and this shows what the dictionary holds.`
-			: `${notRealBehavior} ${source.reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`;
-
-	return `${loading} ${describeDictionaryUpdates(definition)}`;
-}
-
-function describeDictionaryUpdates({ loading }: ObjectDefinition): string {
+export function describeDictionaryUpdates({ definition: { loading } }: TableEntry): string {
 	const layout: string = loading?.layout ?? '';
 
 	if (layout.endsWith('DIRECT')) {

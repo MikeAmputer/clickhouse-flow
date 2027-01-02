@@ -2,7 +2,8 @@ import React, { SetStateAction, Dispatch } from 'react';
 import { styled } from '@mui/material/styles';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
-import { TableCell, TableRow, IconButton } from '@mui/material';
+import { TableCell, TableRow, IconButton, Tooltip } from '@mui/material';
+import { WarningIcon } from './columnLineage/SectionIcons';
 import { HighlightedText } from './SearchPanel';
 import { ownDataStyling } from '@/app/ui/ownDataStyling';
 
@@ -67,6 +68,7 @@ export type TableHeaderProps = {
 	hasOwnData: boolean;
 	openState: [boolean, Dispatch<SetStateAction<boolean>>];
 	highlight?: string | null;
+	computedNames: string[];
 	note?: string | null;
 };
 
@@ -76,7 +78,22 @@ const TableHeader: React.FC<TableHeaderProps> = (props) => {
 	return (
 		<TableHeadRow export-trim="true" hasowndata={props.hasOwnData}>
 			<TableNameCell export-trim="true" hasowndata={props.hasOwnData}>
-				<HighlightedText text={props.name} query={props.highlight ?? null} />
+				<span data-table-name="true">
+					<HighlightedText text={props.name} query={props.highlight ?? null} />
+				</span>
+				{props.computedNames.length > 0 && (
+					<Tooltip
+						title={`A link may be missing, because the name of a dictionary or a table is computed: ${props.computedNames.join(', ')}`}
+					>
+						<span
+							export-remove="true"
+							aria-label="computed-names"
+							style={{ display: 'inline-flex', verticalAlign: 'text-bottom', marginLeft: 6, color: '#ffd54f' }}
+						>
+							<WarningIcon style={{ fontSize: 16 }} />
+						</span>
+					</Tooltip>
+				)}
 				{props.note && (
 					<span style={{ marginLeft: 8, fontSize: 11, color: '#ffd54f', whiteSpace: 'nowrap' }}>{props.note}</span>
 				)}

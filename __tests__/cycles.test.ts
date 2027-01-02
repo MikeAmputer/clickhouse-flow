@@ -1,4 +1,4 @@
-import { findCycles, type CycleLink } from '../app/utils/cycles';
+import { findCycles, type CycleLink } from '../app/schema/cycles';
 
 describe('findCycles', () => {
 	test('finds nothing in an acyclic graph', () => {

@@ -5,6 +5,10 @@ import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 import { TableCell, TableRow, IconButton, Tooltip } from '@mui/material';
 import AccessTimeIcon from '@mui/icons-material/AccessTime';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
+import DataObjectIcon from '@mui/icons-material/DataObject';
+import type { ViewParameter } from '@/app/schema/definition';
+import { formatType } from '@/app/schema/nestedType';
+import { definitionStyle, definitionTooltipProps } from '@/app/ui/definitionTooltip';
 import { ownDataStyling } from '@/app/ui/ownDataStyling';
 
 const padding = '4px 5px';
@@ -78,9 +82,23 @@ const DependentIcon = styled(AccountTreeOutlinedIcon)<EngineStyledProps>({
 	marginRight: 2,
 });
 
+const ParametersIcon = styled(DataObjectIcon)<EngineStyledProps>({
+	height: 20,
+	width: 20,
+	color: '#ddd',
+	marginRight: 2,
+});
+
 export type RefreshableProps = {
 	description: string;
 	hasSchedule: boolean;
+};
+
+const parameterListStyle: React.CSSProperties = {
+	...definitionStyle,
+	display: 'grid',
+	gridTemplateColumns: 'auto 1fr',
+	gap: '3px 12px',
 };
 
 export type EngineHeaderProps = {
@@ -90,6 +108,7 @@ export type EngineHeaderProps = {
 	hasEngineKeys: boolean;
 	openState: [boolean, Dispatch<SetStateAction<boolean>>];
 	refreshable: RefreshableProps | null;
+	parameters: ViewParameter[];
 };
 
 const EngineHeader: React.FC<EngineHeaderProps> = (props) => {
@@ -116,6 +135,11 @@ const EngineHeader: React.FC<EngineHeaderProps> = (props) => {
 				) : null}
 			</EngineNameCell>
 			<ExpandCell export-trim="true" hasowndata={props.hasOwnData}>
+				{props.parameters.length > 0 && (
+					<Tooltip slotProps={definitionTooltipProps} title={<ParameterList parameters={props.parameters} />}>
+						<ParametersIcon fontSize="small" sx={{ cursor: 'help' }} />
+					</Tooltip>
+				)}
 				{props.hasEngineKeys ? (
 					<ExpandButton
 						export-hide="true"
@@ -141,5 +165,23 @@ const EngineHeader: React.FC<EngineHeaderProps> = (props) => {
 		</EngineHeaderRow>
 	);
 };
+
+type ParameterListProps = {
+	parameters: readonly ViewParameter[];
+};
+
+const ParameterList: React.FC<ParameterListProps> = ({ parameters }) => (
+	<>
+		<div style={{ marginBottom: 4 }}>Parameters</div>
+		<div style={parameterListStyle}>
+			{parameters.map(({ name, type }) => (
+				<React.Fragment key={name}>
+					<span style={{ fontWeight: 700 }}>{name}</span>
+					<span style={{ color: '#cfd8dc' }}>{formatType(type)}</span>
+				</React.Fragment>
+			))}
+		</div>
+	</>
+);
 
 export default EngineHeader;

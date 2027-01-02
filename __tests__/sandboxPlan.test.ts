@@ -1,4 +1,6 @@
 import { SchemaModel } from '../app/schema/SchemaModel';
+import { readDefinition } from '../app/schema/definition';
+import { quoteString } from '../app/schema/parser';
 import type { ChColumn } from '../app/db/columns';
 import type { ChTable } from '../app/db/tables';
 import { findLoopingViews, planSandbox, type SandboxPlan, type SandboxTarget } from '../app/sandbox/plan';
@@ -17,6 +19,23 @@ const target: SandboxTarget = {
 	reservesTableNameColumns: false,
 	allowsTimeSeries: false,
 	timeSeriesSetting: 'enable_time_series_table',
+	customFunctions: [
+		{ name: 'leakScript', origin: 'ExecutableUserDefined', createCommand: '' },
+		{
+			name: 'leakDict',
+			origin: 'SQLUserDefined',
+			createCommand: "CREATE FUNCTION leakDict AS x -> dictGet('priv.d', 'v', x)",
+		},
+	],
+	permissions: {
+		allowComputedNames: false,
+		allowUnsafeSqlFunctions: false,
+		allowExecutableFunctions: false,
+		allowWebAssemblyFunctions: false,
+		allowFileFunctions: false,
+		allowAiFunctions: false,
+		allowSerialIds: false,
+	},
 };
 
 const nameOf = (kind: string, name: string): string => `\`box\`.\`chflow_sandbox_${id}_${kind}_d:${name}\``;
@@ -58,17 +77,24 @@ const dictionary: ChTable = makeObject('dict', 'Dictionary', {
 		"CREATE DICTIONARY d.dict (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'd' TABLE 'feed' USER 'u' PASSWORD '[HIDDEN]')) LIFETIME(MIN 60 MAX 120) LAYOUT(FLAT())",
 });
 
-const plan = (objects: ChTable[], start: string, overrides: Partial<SandboxTarget> = {}): SandboxPlan => {
-	const columns: ChColumn[] = objects.map((object) => ({
-		database: object.database,
-		table: object.name,
-		name: 'id',
-		type: 'UInt64',
-		position: 1,
-		defaultKind: '',
-		defaultExpression: '',
-	}));
-	const model = new SchemaModel(objects, columns, true);
+const plan = (
+	objects: ChTable[],
+	start: string,
+	overrides: Partial<SandboxTarget> = {},
+	columnNames: string[] = ['id'],
+): SandboxPlan => {
+	const columns: ChColumn[] = objects.flatMap((object) =>
+		columnNames.map((name, index) => ({
+			database: object.database,
+			table: object.name,
+			name,
+			type: 'UInt64',
+			position: index + 1,
+			defaultKind: '',
+			defaultExpression: '',
+		})),
+	);
+	const model = new SchemaModel(objects, columns);
 	const selection = selectSandboxObjects(model);
 
 	return planSandbox(model, selection, selection.lineages.get(`d.${start}`) as string[], { ...target, ...overrides });
@@ -130,15 +156,14 @@ describe('tables', () => {
 
 			expect(statementOf(result, 'table', 't')).toContain(`ENGINE = MergeTree ORDER BY tuple() SETTINGS ${rowIds}`);
 			expect(result.engines.get('d.t')).toBe('MergeTree');
-			expect(result.warnings.has('d.t')).toBe(true);
-			expect(result.notes.get('d.t')).toBe(
+			expect(result.warnings.get('d.t')).toBe(
 				`Not the real behavior. In production this is a ${engine} table, whose rows cannot be deleted one by one. ` +
 					'Here it is a MergeTree table, so that you can delete single rows. Views read the same rows from both.',
 			);
 		});
 
 		test('a replaced Memory table says that its limit is not applied', () => {
-			expect(planEngine('Memory SETTINGS max_rows_to_keep = 100').notes.get('d.t')).toContain(
+			expect(planEngine('Memory SETTINGS max_rows_to_keep = 100').warnings.get('d.t')).toContain(
 				'keeps only its newest rows',
 			);
 		});
@@ -153,7 +178,7 @@ describe('tables', () => {
 			const result = planEngine(engine, overrides);
 
 			expect(statementOf(result, 'table', 't')).toMatch(new RegExp(`ENGINE = ${engine}$`));
-			expect(result.notes.size + result.engines.size).toBe(0);
+			expect(result.warnings.size + result.notes.size + result.engines.size).toBe(0);
 		});
 
 		test('each option applies only to its own engines', () => {
@@ -177,7 +202,7 @@ describe('tables', () => {
 			'The copy is not replicated. Its TTL is removed, so ClickHouse does not delete or move rows while you test. ' +
 				'It is stored on the default disk, not with its storage policy.',
 		);
-		expect(kept.engines.size + kept.notes.size).toBe(0);
+		expect(kept.engines.size + kept.warnings.size + kept.notes.size).toBe(0);
 		expect(changed.warnings.size).toBe(0);
 	});
 
@@ -215,7 +240,7 @@ describe('tables', () => {
 
 				expect(virtualColumnsOf(result, 'q')).toEqual(['_timestamp']);
 				expect(virtualColumnsOf(result, 'ext')).toEqual([]);
-				expect(result.notes.get('d.ext')).not.toContain('default value');
+				expect(result.warnings.get('d.ext')).not.toContain('default value');
 			},
 		);
 
@@ -282,7 +307,7 @@ describe('tables', () => {
 				);
 				expect(result.notes.get('d.local')).toMatch(/^The real table has no column _shard_num\./);
 				expect(result.warnings.has('d.local')).toBe(false);
-				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+				expect(result.warnings.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
 			});
 
 			test('are not added for a view that reads the local table itself', () => {
@@ -298,7 +323,8 @@ describe('tables', () => {
 
 				expect(virtualColumnsOf(result, 'local')).toEqual([]);
 				expect(result.notes.has('d.local')).toBe(false);
-				expect(result.notes.get('d.all')).not.toContain('_shard_num');
+				expect(result.warnings.has('d.local')).toBe(false);
+				expect(result.warnings.get('d.all')).not.toContain('_shard_num');
 			});
 
 			test('are added once when its local table is not loaded, also under another Distributed table', () => {
@@ -308,7 +334,7 @@ describe('tables', () => {
 				);
 
 				expect(virtualColumnsOf(result, 'all')).toEqual(['_shard_num']);
-				expect(result.notes.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
+				expect(result.warnings.get('d.all')).toContain('_shard_num is 0 here unless you fill it.');
 			});
 
 			test('are not added to a table with the Dictionary engine, which ClickHouse could not read then', () => {
@@ -336,16 +362,16 @@ describe('tables', () => {
 				const result = plan([merged, byTable], 't');
 
 				expect(statementOf(result, 'table', 't')).toContain('`_table` LowCardinality(String) MATERIALIZED');
-				expect(result.notes.get('d.t')).toContain(
+				expect(result.warnings.get('d.t')).toContain(
 					'In production Merge fills _table itself. Here it has a default value, such as 0 or an empty string, unless you set it.',
 				);
-				expect(result.notes.get('d.t')).not.toContain(sandboxNames);
+				expect(result.warnings.get('d.t')).not.toContain(sandboxNames);
 			});
 
 			test('are named together in one warning', () => {
 				const result = plan([merged, view('v', 'SELECT id, _table, _database FROM d.t')], 't');
 
-				expect(result.notes.get('d.t')).toContain(
+				expect(result.warnings.get('d.t')).toContain(
 					'In production Merge fills _table and _database itself. Here they have default values, such as 0 or an empty string, unless you set them.',
 				);
 			});
@@ -354,16 +380,15 @@ describe('tables', () => {
 				const result = plan([merged, byTable], 't', { reservesTableNameColumns: true });
 
 				expect(virtualColumnsOf(result, 't')).toEqual([]);
-				expect(result.notes.get('d.t')).toContain(`${sandboxNames} This server reserves these column names`);
-				expect(result.notes.get('d.t')).toContain('allow_reserved_column_names');
+				expect(result.warnings.get('d.t')).toContain(`${sandboxNames} This server reserves these column names`);
+				expect(result.warnings.get('d.t')).toContain('allow_reserved_column_names');
 			});
 
 			test('are never added to other tables, whose copies warn about them', () => {
 				const result = plan([table('t'), byTable], 't');
 
 				expect(virtualColumnsOf(result, 't')).toEqual([]);
-				expect(result.notes.get('d.t')).toBe(sandboxNames);
-				expect(result.warnings.has('d.t')).toBe(true);
+				expect(result.warnings.get('d.t')).toBe(sandboxNames);
 			});
 		});
 	});
@@ -385,8 +410,7 @@ describe('tables', () => {
 
 describe('a replaced object warns that it does not behave as in production', () => {
 	const kafka = "Kafka('h', 't', 'g', 'f')";
-	const warningOf = (result: SandboxPlan, name: string): string | undefined =>
-		result.warnings.has(`d.${name}`) ? result.notes.get(`d.${name}`) : undefined;
+	const warningOf = (result: SandboxPlan, name: string): string | undefined => result.warnings.get(`d.${name}`);
 
 	test('a queue that views read', () => {
 		const result = plan(
@@ -646,6 +670,62 @@ describe('dictionaries', () => {
 		);
 	});
 
+	test('with a condition load from the copies of the tables and dictionaries it reads', () => {
+		const inner: ChTable = makeObject('inner', 'Dictionary', {
+			createCommand:
+				"CREATE DICTIONARY d.inner (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(DB 'd' TABLE 'inner_feed')) LAYOUT(FLAT())",
+		});
+		const condition = "id IN (SELECT id FROM d.allowed) AND dictHas(\\'d.inner\\', id)";
+		const result: SandboxPlan = plan(
+			[
+				table('feed'),
+				loadingFrom(`CLICKHOUSE(DB 'd' TABLE 'feed' WHERE '${condition}')`),
+				inner,
+				table('inner_feed'),
+				table('allowed'),
+			],
+			'feed',
+		);
+		const steps: string[] = result.steps.map((step) => `${step.kind} ${step.object}`);
+
+		expect(statementOf(result, 'source', 'dict')).toBeUndefined();
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(
+			`TABLE 'chflow_sandbox_${id}_table_d:feed' WHERE 'id IN (SELECT id FROM ${nameOf('table', 'allowed')} AS \`allowed\`) AND dictHas(\\'box.chflow_sandbox_${id}_dictionary_d:inner\\', id)'`,
+		);
+		expect(steps.indexOf('dictionary d.inner')).toBeLessThan(steps.indexOf('dictionary d.dict'));
+		expect(result.warnings.has('d.dict')).toBe(false);
+	});
+
+	const conditionOf = (condition: string, columnNames: string[] = ['id']): string | undefined => {
+		const loaded: ChTable = loadingFrom(`CLICKHOUSE(DB 'd' TABLE 'feed' WHERE ${quoteString(condition)})`);
+		const createCommand: string | null | undefined = statementOf(
+			plan([table('feed'), loaded], 'feed', {}, columnNames),
+			'dictionary',
+			'dict',
+		);
+
+		return readDefinition({ database: 'box', createCommand: createCommand ?? '' }).loading?.parameters.find(
+			({ name }) => name === 'WHERE',
+		)?.value;
+	};
+
+	test('with a condition use the copy for the name of the table', () => {
+		expect(conditionOf('feed.id > 1')).toBe(`${nameOf('table', 'feed')}.id > 1`);
+	});
+
+	test('with a condition keep a name that is also a column, because it may be an element of a Tuple', () => {
+		expect(conditionOf('feed.id = 1', ['id', 'feed'])).toBe('feed.id = 1');
+	});
+
+	test('with a query do not load if an alias of another SELECT only looks like the name after IN', () => {
+		const query = 'SELECT id FROM d.feed WHERE id IN ids UNION ALL SELECT n FROM (SELECT 5 AS ids, 1 AS n)';
+		const loaded: ChTable = loadingFrom(`CLICKHOUSE(QUERY '${query}')`);
+
+		expect(plan([table('feed'), loaded], 'feed').warnings.get('d.dict')).toContain(
+			'Its query reads default.ids, which is not part of the sandbox.',
+		);
+	});
+
 	test('with a query load from the copies of the tables it reads', () => {
 		const dictionaryStatement = statementOf(
 			planWith("CLICKHOUSE(QUERY 'SELECT id FROM d.feed WHERE id > 1')", 'LIFETIME(300) LAYOUT(FLAT())'),
@@ -664,15 +744,26 @@ describe('dictionaries', () => {
 			'It takes its source from the named collection conn, which ch-flow cannot read.',
 		],
 		["CLICKHOUSE(QUERY 'SELECT id FROM x.y')", 'Its query reads x.y, which is not part of the sandbox.'],
-		["CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM x.y)')", 'Its WHERE condition reads other tables.'],
+		[
+			"CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM x.y)')",
+			'Its WHERE condition reads x.y, which is not part of the sandbox.',
+		],
+		[
+			"CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM feed)')",
+			'Its WHERE condition reads default.feed, which is not part of the sandbox.',
+		],
+		[
+			"CLICKHOUSE(DB 'd' TABLE 'feed' WHERE 'id IN (SELECT id FROM url(\\'http://x\\', CSV))')",
+			'Its WHERE condition reads from the table function url(), which can reach data outside the sandbox.',
+		],
 	])('load from a stand-in when the source is %s', (source, reason) => {
 		const result = planWith(source);
 
 		expect(statementOf(result, 'source', 'dict')).toBeDefined();
-		expect(result.warnings.has('d.dict')).toBe(true);
-		expect(result.notes.get('d.dict')).toContain(
+		expect(result.warnings.get('d.dict')).toBe(
 			`Not the real behavior. ${reason} Here it loads from a MergeTree table with its columns, which you fill: the rows below.`,
 		);
+		expect(result.notes.get('d.dict')).toMatch(/^In the sandbox it reloads right after every change/);
 	});
 
 	test.each([
@@ -717,7 +808,7 @@ describe('views', () => {
 				`(\`id\` UInt64) AS SELECT id FROM ${nameOf('table', 'a')} AS \`a\``,
 		);
 		expect(result.steps.filter((step) => step.object === 'd.mv').map((step) => step.kind)).toEqual(['view']);
-		expect(result.problems.size + result.notes.size).toBe(0);
+		expect(result.problems.size + result.warnings.size + result.notes.size).toBe(0);
 	});
 
 	test('a refreshable view runs only on demand and keeps its mode', () => {
@@ -748,18 +839,17 @@ describe('views', () => {
 		test('warns that it does not run when that view replaces all rows', () => {
 			const result = planChain('', 'SELECT id FROM d.b');
 
-			expect(result.notes.get('d.next')).toBe(
+			expect(result.warnings.get('d.next')).toBe(
 				'It runs only when rows are inserted into d.b. d.refresh replaces all rows of d.b each time it refreshes, ' +
 					'without inserting them, so this view does not run on its result. The same happens in production.',
 			);
-			expect(result.warnings.has('d.next')).toBe(true);
 		});
 
 		test.each([
 			['the refreshable view appends its rows', ' APPEND', 'SELECT id FROM d.b'],
 			['it only joins that target', '', 'SELECT id FROM d.e JOIN d.b USING id'],
 		])('says nothing when %s', (_, mode, next) => {
-			expect(planChain(mode, next).notes.has('d.next')).toBe(false);
+			expect(planChain(mode, next).warnings.has('d.next')).toBe(false);
 		});
 	});
 
@@ -781,7 +871,7 @@ describe('views', () => {
 
 		expect(statementOf(result, 'table', 'sink')).toContain('ENGINE = MergeTree ORDER BY tuple()');
 		expect(writing.map((step) => [step.kind, step.writesTo])).toEqual([['view', `chflow_sandbox_${id}_table_d:sink`]]);
-		expect(result.notes.has('d.mv')).toBe(false);
+		expect(result.warnings.has('d.mv')).toBe(false);
 	});
 
 	test.each([
@@ -886,6 +976,7 @@ describe('isolation', () => {
 	test('constant system tables may be joined, and refreshable views may read any system table', () => {
 		expect(problemOf('SELECT id FROM d.a INNER JOIN system.one AS o ON o.dummy = a.id')).toBeUndefined();
 		expect(problemOf('SELECT 1 AS id FROM system.tables', ' REFRESH EVERY 1 HOUR')).toBeUndefined();
+		expect(problemOf('SELECT 1 AS id FROM System.tables', ' REFRESH EVERY 1 HOUR')).toMatch(/System\.tables/);
 	});
 
 	test('every statement creates an object of this sandbox', () => {
@@ -900,6 +991,31 @@ describe('isolation', () => {
 	});
 });
 
+describe('a view that reads a view with parameters', () => {
+	const pv: ChTable = {
+		...view('pv', ''),
+		createCommand: 'CREATE VIEW d.pv AS SELECT id FROM d.a WHERE id > {min:UInt32}',
+	};
+	const planReader = (query: string): SandboxPlan => plan([table('a'), pv, view('v', query)], 'a');
+
+	test('is created with the copy of that view', () => {
+		const statement = statementOf(planReader('SELECT pv.id FROM `d.pv`(min = 1) WHERE d.pv.id > 2'), 'view', 'v');
+
+		expect(statement).toMatch(
+			/^CREATE VIEW \S+ AS SELECT pv\.id FROM `\w+`\.`[\w:]+`\(min = 1\) AS `pv` WHERE `pv`\.id > 2$/,
+		);
+	});
+
+	test('is not created if the server hides the values', () => {
+		const result: SandboxPlan = planReader("SELECT id FROM `d`.pv(min = '[HIDDEN]') AS p");
+
+		expect(result.problems.get('d.v')).toBe(
+			'It reads d.pv with parameters. ClickHouse hides their values in the definition, so it cannot be created here.',
+		);
+		expect(statementOf(result, 'view', 'pv')).toContain('{min:UInt32}');
+	});
+});
+
 describe('expressions of a table that read outside the sandbox', () => {
 	const planColumns = (columns: string): SandboxPlan =>
 		plan([table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')], 't');
@@ -910,6 +1026,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 		['joinGet with a bare name', "DEFAULT joinGet('j', 'v', id)"],
 		['joinGet with an identifier', "MATERIALIZED joinGet(j, 'v', id)"],
 		['a dictionary of another database', "DEFAULT dictGet('other.dict', 'v', id)"],
+		['a dictionary of the server config', "DEFAULT dictGet('config_dict', 'v', id)"],
 		['in() with a set', 'ALIAS in(id, d.s)'],
 		['IN with a set', 'DEFAULT id IN (d.s)'],
 		['an ephemeral value', "EPHEMERAL joinGet('d.j', 'v', id)"],
@@ -920,8 +1037,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 		expect(columnsOf(result)).toBe(
 			`(\`id\` UInt64, \`x\` String ${keyword} defaultValueOfTypeName('String') COMMENT 'c')`,
 		);
-		expect(result.warnings.has('d.t')).toBe(true);
-		expect(result.notes.get('d.t')).toMatch(/column x reads .+, which is not part of the sandbox\./);
+		expect(result.warnings.get('d.t')).toMatch(/column x reads .+, which is not part of the sandbox\./);
 	});
 
 	test('quotes in the type are escaped', () => {
@@ -934,7 +1050,7 @@ describe('expressions of a table that read outside the sandbox', () => {
 		const result = planColumns('`id` UInt64, CONSTRAINT k CHECK notIn(id, d.s)');
 
 		expect(columnsOf(result)).toBe('(`id` UInt64)');
-		expect(result.notes.get('d.t')).toMatch(/constraint k of this table reads d\.s.+rows that it would reject/);
+		expect(result.warnings.get('d.t')).toMatch(/constraint k of this table reads d\.s.+rows that it would reject/);
 	});
 
 	test('expressions that read nothing outside stay as they are', () => {
@@ -982,15 +1098,391 @@ describe('an engine and a dictionary that read other objects', () => {
 		expect(result.steps.some((step) => step.object === 'd.t')).toBe(false);
 	});
 
-	test('a dictionary is not created when a column of it reads outside the sandbox', () => {
-		const createCommand: string = dictionary.createCommand.replace(
-			'(`id` UInt64)',
-			"(`id` UInt64, `n` String EXPRESSION dictGet('other.dict', 'n', id))",
-		);
-		const result = plan([{ ...dictionary, createCommand }, table('feed')], 'feed');
+	const dictionaryWith = (attribute: string, source = "DB 'd' TABLE 'feed'"): ChTable =>
+		makeObject('dict', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.dict (\`id\` UInt64, \`n\` UInt64 ${attribute}) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LAYOUT(FLAT())`,
+		});
+	const planAttribute = (attribute: string, source?: string): SandboxPlan =>
+		plan([dictionaryWith(attribute, source), table('feed'), table('allowed')], 'feed', {}, ['id', 'n']);
+	const copyWith = (attribute: string): string => `(\`id\` UInt64, \`n\` UInt64 ${attribute}) PRIMARY KEY id`;
 
-		expect(result.problems.get('d.dict')).toBe('A column of it reads other.dict, which is not part of the sandbox.');
-		expect(result.steps.some((step) => step.object === 'd.dict')).toBe(false);
+	test.each([
+		["dictGet('other.dict', 'n', id)", 'reads default.other.dict'],
+		["'dictGet(\\'other.dict\\', \\'n\\', id)'", 'reads other.dict'],
+		["'id IN priv.t'", 'reads priv.t'],
+		["'(SELECT max(id) FROM priv.t)'", 'reads priv.t'],
+		['id IN (vip)', 'reads default.vip'],
+		["'length(file(\\'secret.txt\\'))'", 'calls the function file(), which reads files of the server'],
+	])('an attribute is left empty when its expression reads outside the sandbox: %s', (expression, reason) => {
+		const result = planAttribute(`EXPRESSION ${expression}`);
+
+		expect(result.problems.has('d.dict')).toBe(false);
+		expect(result.warnings.get('d.dict')).toContain(
+			`Not the real behavior. The EXPRESSION of attribute n ${reason.replace('default.other', 'other')}`,
+		);
+		expect(result.warnings.get('d.dict')).toMatch(
+			/Here such an attribute always has the empty value of its type, such as 0 or an empty string\.$/,
+		);
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(
+			copyWith("EXPRESSION 'defaultValueOfTypeName(\\'UInt64\\')'"),
+		);
+	});
+
+	test.each([
+		['EXPRESSION id * 2', 'id * 2'],
+		["EXPRESSION 'id * 2'", 'id * 2'],
+		['EXPRESSION feed.id', `${nameOf('table', 'feed')}.id`],
+		[
+			"EXPRESSION 'id IN (SELECT id FROM d.allowed)'",
+			`id IN (SELECT id FROM ${nameOf('table', 'allowed')} AS \`allowed\`)`,
+		],
+	])('an attribute keeps an expression that reads only the sandbox: %s', (attribute, expected) => {
+		const result = planAttribute(attribute);
+
+		expect(result.warnings.has('d.dict')).toBe(false);
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(copyWith(`EXPRESSION ${quoteString(expected)}`));
+	});
+
+	test.each([
+		['the rows are filled by hand', "HOST 'other' DB 'd' TABLE 'feed'"],
+		['a query returns the attributes', "QUERY 'SELECT id, id AS n FROM d.feed'"],
+	])('an expression is removed when %s', (_, source) => {
+		const result = planAttribute("EXPRESSION 'id IN priv.t'", source);
+
+		expect(statementOf(result, 'dictionary', 'dict')).toContain(copyWith(''));
+		expect(result.warnings.get('d.dict') ?? '').not.toContain('EXPRESSION');
+	});
+});
+
+describe('a table function that reads one table', () => {
+	const planView = (asSelect: string): SandboxPlan => plan([table('t'), view('v', asSelect)], 't');
+
+	test('reads the copy', () => {
+		expect(statementOf(planView('SELECT id FROM loop(d.t) LIMIT 3'), 'view', 'v')).toContain(
+			`SELECT id FROM loop('box', 'chflow_sandbox_${id}_table_d:t') LIMIT 3`,
+		);
+	});
+
+	test('is checked in both parts of viewIfPermitted', () => {
+		const planElse = (other: string): SandboxPlan =>
+			planView(`SELECT id FROM viewIfPermitted(SELECT id FROM d.t ELSE ${other})`);
+
+		expect(planElse("null('id UInt64')").problems.size).toBe(0);
+		expect(planElse("merge('priv', '')").problems.get('d.v')).toContain('the table function merge()');
+	});
+
+	test.each([
+		[
+			'SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(priv.t))',
+			'It reads priv.t, which is not part of the sandbox.',
+		],
+		[
+			"SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(merge('priv', '')))",
+			'It reads from the table function merge(), which can reach data outside the sandbox.',
+		],
+	])('is refused if it reaches outside: %s', (asSelect, problem) => {
+		const result: SandboxPlan = planView(asSelect);
+
+		expect(statementOf(result, 'view', 'v')).toBeUndefined();
+		expect(result.problems.get('d.v')).toBe(problem);
+	});
+});
+
+describe('a name without a database', () => {
+	const inDefault = (object: ChTable): ChTable => ({
+		...object,
+		database: 'default',
+		createCommand: object.createCommand.replace(/\bd\./g, 'default.').replace("DB 'd'", "DB 'default'"),
+	});
+	const pv: ChTable = {
+		...view('pv', ''),
+		createCommand: 'CREATE VIEW d.pv AS SELECT id FROM d.feed WHERE id > {min:UInt32}',
+	};
+	const named: ChTable[] = [table('feed'), dictionary, pv];
+	const sameNames: ChTable[] = [
+		...named,
+		...named.map(inDefault),
+		view('bridge', "SELECT id FROM d.t, default.feed, default.pv(min = 1) WHERE dictHas('default.dict', id)"),
+	];
+	const copyOf = (kind: string, name: string): string => `chflow_sandbox_${id}_${kind}_d:${name}`;
+	const dictionaryCopy = `'box.${copyOf('dictionary', 'dict')}'`;
+	const reads: [string, string][] = [
+		['SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(feed))', `loop('box', '${copyOf('table', 'feed')}')`],
+		['SELECT id FROM d.t WHERE id IN (SELECT id FROM pv(min = 1))', `${nameOf('view', 'pv')}(min = 1)`],
+		["SELECT id FROM d.t WHERE id IN (SELECT id FROM dictionary('dict'))", `dictionary(${dictionaryCopy})`],
+		["WITH 'dict' AS n SELECT dictGet(n, 'id', id) AS id FROM d.t", `dictGet(${dictionaryCopy}, 'id', id)`],
+	];
+
+	test.each(reads)('is in the database of the materialized view: %s', (asSelect, expected) => {
+		[named, sameNames].forEach((objects) => {
+			const result = plan([table('t'), table('b'), ...objects, matView('mv', 'd.b', asSelect)], 't');
+
+			expect(result.problems.get('d.mv')).toBeUndefined();
+			expect(statementOf(result, 'view', 'mv')).toContain(expected);
+		});
+	});
+
+	test('is in the database of the table that uses it', () => {
+		const columns = "`id` UInt64, `x` UInt64 DEFAULT dictGet('dict', 'id', id)";
+		const engine = "MergeTree PARTITION BY dictGet('dict', 'id', id) ORDER BY id";
+		const statement = statementOf(plan([table('t', engine, columns), ...sameNames], 't'), 'table', 't');
+
+		expect(statement).toContain(`DEFAULT dictGet(${dictionaryCopy}, 'id', id)`);
+		expect(statement).toContain(`PARTITION BY dictGet(${dictionaryCopy}, 'id', id)`);
+	});
+
+	test.each(["dictGet('config_dict', 'id', id)", "(SELECT any(id) FROM dictionary('config_dict'))"])(
+		'may belong to a dictionary of the server config, which the sandbox does not read: %s',
+		(expression) => {
+			const asSelect = `SELECT ${expression} AS id FROM d.t`;
+			const result = plan([table('t'), table('b'), view('v', asSelect), matView('mv', 'd.b', asSelect)], 't');
+
+			['v', 'mv'].forEach((name) => {
+				expect(statementOf(result, 'view', name)).toBeUndefined();
+				expect(result.problems.get(`d.${name}`)).toBe('It reads config_dict, which is not part of the sandbox.');
+			});
+		},
+	);
+});
+
+describe('the name of a dictionary that is not a plain string', () => {
+	const planView = (asSelect: string): SandboxPlan =>
+		plan([table('t'), dictionary, table('feed'), view('v', asSelect)], 't');
+
+	test('an alias is replaced by the name of the copy', () => {
+		const statement = statementOf(planView("SELECT 'd.dict' AS n, dictGet(n, 'id', id) AS id FROM d.t"), 'view', 'v');
+
+		expect(statement).toContain(
+			`SELECT 'd.dict' AS n, dictGet('box.chflow_sandbox_${id}_dictionary_d:dict', 'id', id) AS id`,
+		);
+	});
+
+	test.each([
+		["SELECT dictGet(concat('d.', 'dict'), 'id', id) AS id FROM d.t", "concat('d.', 'dict')"],
+		["WITH concat('d.', 'dict') AS n SELECT dictHas(n, id) AS id FROM d.t", 'n'],
+		["SELECT id FROM d.t WHERE id IN (SELECT id FROM dictionary(concat('d.', 'dict')))", "concat('d.', 'dict')"],
+		["SELECT id FROM d.t WHERE id IN (SELECT id FROM loop(currentDatabase(), 'feed'))", 'currentDatabase()'],
+	])('a view with a computed name is not created: %s', (asSelect, name) => {
+		const result: SandboxPlan = planView(asSelect);
+
+		expect(statementOf(result, 'view', 'v')).toBeUndefined();
+		expect(result.problems.get('d.v')).toBe(
+			`It takes the name of a dictionary or a table from ${name}, which ch-flow cannot read, so it may use one outside the sandbox. To allow it, turn on allowComputedNames in sandboxConfig.`,
+		);
+	});
+
+	test('a view with a computed name is created if the config allows it', () => {
+		const objects = [table('t'), view('v', "SELECT dictGet(concat('d.', 'dict'), 'id', id) AS id FROM d.t")];
+		const result = plan(objects, 't', { permissions: { ...target.permissions, allowComputedNames: true } });
+
+		expect(statementOf(result, 'view', 'v')).toContain("dictGet(concat('d.', 'dict'), 'id', id)");
+		expect(result.problems.size).toBe(0);
+	});
+
+	test('a column with a computed name gets the empty value of its type', () => {
+		const columns = "`id` UInt64, `x` String DEFAULT dictGet(concat('d.', 'dict'), 'x', id)";
+		const result = plan([table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')], 't');
+
+		expect(statementOf(result, 'table', 't')).toContain("`x` String DEFAULT defaultValueOfTypeName('String')");
+		expect(result.warnings.get('d.t')).toContain("takes the name of a dictionary or a table from concat('d.', 'dict')");
+	});
+});
+
+describe('a function that reaches outside the sandbox', () => {
+	const allowed: Partial<SandboxTarget> = {
+		permissions: { ...target.permissions, allowFileFunctions: true, allowExecutableFunctions: true },
+	};
+
+	const loaded = (source: string): ChTable =>
+		makeObject('loaded', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.loaded (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LIFETIME(0) LAYOUT(FLAT())`,
+		});
+
+	test.each([
+		"SELECT id, file('secret.txt') AS v FROM d.t",
+		"SELECT id, `file`('secret.txt') AS v FROM d.t",
+		'SELECT id FROM d.t WHERE leakScript(id) > 1',
+		'SELECT * APPLY(leakScript) FROM d.t',
+		'SELECT * APPLY leakScript FROM d.t',
+		"SELECT id, arrayMap(file, ['secret.txt']) AS v FROM d.t",
+		"SELECT id, arrayMap(lower | file, ['SECRET.TXT']) AS v FROM d.t",
+		"SELECT id, arrayMap(file | lower | trim, ['secret.txt']) AS v FROM d.t",
+		'SELECT id, arrayMap(plus(_, 1) | leakScript, [id]) AS v FROM d.t',
+		"WITH f AS (SELECT file('secret.txt') AS v) SELECT id FROM d.t, f",
+	])('a view is not created, and the rest is: %s', (asSelect) => {
+		const objects = [table('t'), table('o'), matView('mv', 'd.o', asSelect), view('r', 'SELECT id FROM d.o')];
+		const result = plan(objects, 't');
+
+		expect(result.problems.get('d.mv')).toMatch(/^It calls the function (file|leakScript)\(\), which /);
+		expect([...result.problems.keys()]).toEqual(['d.mv']);
+		expect(result.steps.map((step) => step.object).sort()).toEqual(['d.o', 'd.r', 'd.t']);
+		expect(plan(objects, 't', allowed).problems.size).toBe(0);
+	});
+
+	test.each([
+		'SELECT id, length(file) AS n FROM d.t',
+		'SELECT arraySum(file) AS n FROM d.t',
+		'SELECT arrayPartialSort(file, [id]) AS n FROM d.t',
+	])('a column with the name of such a function is fine: %s', (asSelect) => {
+		expect(plan([table('t'), view('v', asSelect)], 't').problems.size).toBe(0);
+	});
+
+	test.each([
+		[
+			"QUERY 'SELECT leakDict(id) AS id FROM d.t'",
+			"always reads the real data of 'priv.d', even if the sandbox has a copy",
+		],
+		[
+			"DB 'd' TABLE 't' WHERE 'leakDict(id) > 1'",
+			"always reads the real data of 'priv.d', even if the sandbox has a copy",
+		],
+		["QUERY 'SELECT id FROM d.t WHERE file(''a'') = ''b'''", 'reads files of the server'],
+	])('a dictionary loads from an empty table: %s', (source, reason) => {
+		const result = plan(
+			[table('t'), loaded(source), view('v', "SELECT dictGet('d.loaded', 'id', id) AS id FROM d.t")],
+			't',
+		);
+
+		expect(result.warnings.get('d.loaded')).toContain(reason);
+		expect(statementOf(result, 'source', 'loaded')).toContain('CREATE TABLE');
+		expect(statementOf(result, 'dictionary', 'loaded')).not.toMatch(/leakDict|file\(/);
+	});
+
+	test.each([
+		['argSet(id, priv.t)', 'priv.t'],
+		['argSet(id, d.t)', 'd.t'],
+		['argSet(id, `priv`.`t`)', 'priv.t'],
+		['argSet(id, [1]) AND argSet(id, priv.t)', 'priv.t'],
+		['argSet(id, [2, 3])', null],
+		['argSet(id, (SELECT max(id) FROM d.t))', null],
+		['arrayExists(y -> argSet(1, y), [[id]])', null],
+	])('a dictionary may pass a table to a SQL function: %s', (condition, name) => {
+		const customFunctions = [
+			{ name: 'argSet', origin: 'SQLUserDefined', createCommand: 'CREATE FUNCTION argSet AS (x, s) -> (x IN (s))' },
+		];
+
+		[`QUERY 'SELECT id FROM d.t WHERE ${condition}'`, `DB 'd' TABLE 't' WHERE '${condition}'`].forEach((source) => {
+			const result = plan([table('t'), loaded(source), view('v', 'SELECT id FROM d.t')], 't', { customFunctions });
+			const isRefused = result.steps.some((step) => step.kind === 'source');
+
+			expect(isRefused).toBe(name !== null);
+			expect(result.warnings.get('d.loaded') ?? '').toContain(
+				name === null ? '' : `calls the function argSet(), which looks for values in ${name}, so it may read`,
+			);
+		});
+	});
+
+	test('a default gets the empty value, and a constraint is left out', () => {
+		const columns = "`id` UInt64, `x` String DEFAULT file('secret.txt'), CONSTRAINT c CHECK leakScript(id) > 0";
+		const objects = [table('t', 'MergeTree ORDER BY id', columns), view('v', 'SELECT id FROM d.t')];
+		const result = plan(objects, 't');
+
+		expect(statementOf(result, 'table', 't')).toContain(
+			"(`id` UInt64, `x` String DEFAULT defaultValueOfTypeName('String'))",
+		);
+		expect(result.warnings.get('d.t')).toContain('The expression of column x calls the function file()');
+		expect(statementOf(plan(objects, 't', allowed), 'table', 't')).toContain(columns);
+	});
+
+	test('a table is not created if its engine calls one', () => {
+		const objects = [table('t', 'MergeTree ORDER BY leakScript(id)'), view('v', 'SELECT id FROM d.t')];
+
+		expect(plan(objects, 't').problems.get('d.t')).toContain('Its engine calls the function leakScript()');
+	});
+});
+
+describe('what a setting allows to reach outside', () => {
+	const custom: SandboxTarget['customFunctions'] = [
+		...target.customFunctions,
+		{ name: 'leakWasm', origin: 'WasmUserDefined', createCommand: '' },
+	];
+	const allow = (...settings: (keyof SandboxTarget['permissions'])[]): Partial<SandboxTarget> => ({
+		customFunctions: custom,
+		permissions: { ...target.permissions, ...Object.fromEntries(settings.map((setting) => [setting, true])) },
+	});
+	const loaded = (source: string, columns = '`id` UInt64'): ChTable =>
+		makeObject('loaded', 'Dictionary', {
+			createCommand: `CREATE DICTIONARY d.loaded (${columns}) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LIFETIME(0) LAYOUT(FLAT())`,
+		});
+
+	test.each<[keyof SandboxTarget['permissions'], string, string]>([
+		['allowFileFunctions', "file('secret.txt')", 'calls the function file(), which reads files of the server'],
+		[
+			'allowExecutableFunctions',
+			'leakScript(id)',
+			'calls the function leakScript(), which runs a script on the server',
+		],
+		['allowWebAssemblyFunctions', 'leakWasm(id)', 'calls the function leakWasm(), which runs a WebAssembly module'],
+		['allowUnsafeSqlFunctions', 'leakDict(id)', "which always reads the real data of 'priv.d'"],
+		['allowAiFunctions', "aiGenerate('x')", 'which sends values to an outside service'],
+		['allowSerialIds', "generateSerialID('x')", 'which moves a real counter of the server'],
+		['allowComputedNames', "dictGet(concat('d', '.x'), 'v', id)", 'so it may use one outside the sandbox'],
+	])('%s: a view is created with a warning', (setting, call, reason) => {
+		const objects = [table('t'), table('o'), matView('mv', 'd.o', `SELECT ${call} AS v FROM d.t`)];
+		const result = plan(objects, 't', allow(setting));
+
+		expect(result.problems.size).toBe(0);
+		expect([...result.warnings.keys()]).toEqual(['d.mv']);
+		expect(result.warnings.get('d.mv')).toMatch(/^Not isolated\. It /);
+		expect(result.warnings.get('d.mv')).toContain(reason);
+		expect(result.warnings.get('d.mv')).toContain(` ${setting} in sandboxConfig allows it.`);
+		expect(plan(objects, 't', allow()).problems.get('d.mv')).toContain(`turn on ${setting} `);
+	});
+
+	test.each([
+		["QUERY 'SELECT leakDict(id) AS id FROM d.t'", 'Its query'],
+		["DB 'd' TABLE 't' WHERE 'leakDict(id) > 1'", 'Its WHERE condition'],
+	])('a dictionary says it apart from the note about its rows: %s', (source, subject) => {
+		const objects = [table('t'), loaded(source)];
+		const result = plan(objects, 't', allow('allowUnsafeSqlFunctions'));
+
+		expect(result.warnings.get('d.loaded')).toMatch(
+			new RegExp(`^Not isolated\\. ${subject} calls the function leakDict\\(\\).* allows it\\.$`),
+		);
+		expect(result.notes.get('d.loaded')).toMatch(/^ClickHouse cannot insert into a dictionary: .+ reloads right after/);
+		expect(result.steps.some((step) => step.kind === 'source')).toBe(false);
+	});
+
+	test('the same reason is given only once', () => {
+		const objects = [table('t'), table('o'), matView('mv', 'd.o', "SELECT file('a') AS v, file(id) AS w FROM d.t")];
+
+		expect(
+			plan(objects, 't', allow('allowFileFunctions'))
+				.warnings.get('d.mv')
+				?.match(/file\(\)/g),
+		).toHaveLength(1);
+	});
+
+	test('a dictionary that loads from an empty table does not run its query, so only its columns count', () => {
+		const query = "HOST 'other' QUERY 'SELECT leakScript(id) AS id FROM d.t'";
+		const settings = allow('allowExecutableFunctions', 'allowFileFunctions');
+		const warningOf = (columns?: string): string | undefined =>
+			plan([loaded(query, columns), view('v', 'SELECT id FROM d.loaded')], 'loaded', settings).warnings.get('d.loaded');
+
+		expect(warningOf()).not.toContain('Not isolated.');
+		expect(warningOf("`id` UInt64, `v` String DEFAULT file('a')")).toContain(
+			'Not isolated. A column of it calls the function file()',
+		);
+	});
+
+	test('a table names each part that calls one, next to the parts that are left out', () => {
+		const columns =
+			"`id` UInt64, `x` String DEFAULT file('a'), `y` String DEFAULT aiGenerate('b'), CONSTRAINT c CHECK leakScript(id) > 0";
+		const objects = [table('t', 'MergeTree ORDER BY leakScript(id)', columns), view('v', 'SELECT id FROM d.t')];
+		const warning = plan(objects, 't', allow('allowFileFunctions', 'allowExecutableFunctions')).warnings.get('d.t');
+
+		expect(warning).toMatch(/^Not isolated\. The expression of column x calls the function file\(\)/);
+		expect(warning).toContain('The constraint c of this table calls the function leakScript()');
+		expect(warning).toContain('Its engine calls the function leakScript()');
+		expect(warning).toContain('Not the real behavior. The expression of column y calls the function aiGenerate()');
+	});
+
+	test('an object that is not created has no warning', () => {
+		const objects = [table('t'), view('v', "SELECT file('a') AS a, leakScript(id) AS b FROM d.t")];
+		const result = plan(objects, 't', allow('allowFileFunctions'));
+
+		expect(result.problems.get('d.v')).toContain('leakScript()');
+		expect(result.warnings.size).toBe(0);
 	});
 });
 
@@ -1018,17 +1510,16 @@ describe('a dictionary that loads with a query', () => {
 		return plan([table('feed'), loaded, view('v', "SELECT dictGet('d.loaded', 'id', id) AS id FROM d.feed")], 'feed');
 	};
 
-	test.each(['SELECT id FROM feed', 'SELECT id FROM d.feed WHERE id IN feed_ids'])(
-		'gets a stand-in table when "%s" names a table without its database',
-		(query) => {
-			const result: SandboxPlan = planQuery(query);
+	test.each([
+		['SELECT id FROM feed', 'default.feed'],
+		['SELECT id FROM d.feed WHERE id IN feed_ids', 'default.feed_ids'],
+	])('gets a stand-in table when "%s" reads a table of the default database outside the sandbox', (query, name) => {
+		const result: SandboxPlan = planQuery(query);
 
-			expect(statementOf(result, 'source', 'loaded')).toMatch(/^CREATE TABLE /);
-			expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('QUERY');
-			expect(result.warnings.has('d.loaded')).toBe(true);
-			expect(result.notes.get('d.loaded')).toMatch(/Its query reads feed\w* without naming the database/);
-		},
-	);
+		expect(statementOf(result, 'source', 'loaded')).toMatch(/^CREATE TABLE /);
+		expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('QUERY');
+		expect(result.warnings.get('d.loaded')).toContain(`Its query reads ${name}, which is not part of the sandbox.`);
+	});
 
 	test('loads from the copy of a table named after a comment', () => {
 		const statement: string = statementOf(planQuery('SELECT id FROM /* source */ d.feed'), 'dictionary', 'loaded')!;
@@ -1044,11 +1535,32 @@ describe('a dictionary that loads with a query', () => {
 		expect(statement).not.toContain('d.feed SELECT');
 	});
 
+	test('loads from the copy of a dictionary that only its query reads', () => {
+		const dictionary = (name: string, source: string): ChTable =>
+			makeObject(name, 'Dictionary', {
+				createCommand: `CREATE DICTIONARY d.${name} (\`id\` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(${source})) LIFETIME(0) LAYOUT(FLAT())`,
+			});
+		const result: SandboxPlan = plan(
+			[
+				table('feed'),
+				dictionary('loaded', "QUERY 'SELECT dictGet(\\'d.inner\\', \\'id\\', id) AS id FROM d.feed'"),
+				table('inner_feed'),
+				dictionary('inner', "DB 'd' TABLE 'inner_feed'"),
+			],
+			'feed',
+		);
+		const steps: string[] = result.steps.map((step) => `${step.kind} ${step.object}`);
+
+		expect(statementOf(result, 'source', 'loaded')).toBeUndefined();
+		expect(statementOf(result, 'dictionary', 'loaded')).toMatch(/QUERY '[^)]*chflow_sandbox_\w+_dictionary_d:inner/);
+		expect(steps.indexOf('dictionary d.inner')).toBeLessThan(steps.indexOf('dictionary d.loaded'));
+	});
+
 	test('is not loaded from a table outside the sandbox', () => {
 		const result: SandboxPlan = planQuery('FROM other.t SELECT id');
 
 		expect(statementOf(result, 'dictionary', 'loaded')).not.toContain('other.t');
-		expect(result.notes.get('d.loaded')).toMatch(/Its query reads other\.t/);
+		expect(result.warnings.get('d.loaded')).toMatch(/Its query reads other\.t/);
 	});
 });
 
@@ -1119,7 +1631,7 @@ describe('a TimeSeries table that the sandbox server allows', () => {
 		const result = planSeries(engineFull);
 
 		expect(statementOf(result, 'table', 'ts')).toContain('ENGINE = MergeTree ORDER BY tuple()');
-		expect(result.notes.get('d.ts')).toContain('only for version 7 and newer');
+		expect(result.warnings.get('d.ts')).toContain('only for version 7 and newer');
 	});
 
 	test('is not created when an inner table reads something outside the sandbox', () => {
