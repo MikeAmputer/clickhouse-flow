@@ -45,7 +45,7 @@ export async function formatDefinition(sql: string | null): Promise<string | nul
 
 		return format(sql, { language: 'clickhouse', expressionWidth: 40 });
 	} catch (error) {
-		console.error('Failed to format a definition for comparison:', error);
+		console.error('Failed to format a definition:', error);
 
 		return sql;
 	}

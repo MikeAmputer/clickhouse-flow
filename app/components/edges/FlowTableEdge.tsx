@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { BaseEdge, getBezierPath, Position, useInternalNodes, useReactFlow } from '@xyflow/react';
 import type { Edge, EdgeProps } from '@xyflow/react';
-import { toBox } from '@/app/components/StatsEdge';
+import { toBox } from '@/app/components/SideEdge';
 import {
 	findNearestSide,
 	getSameSidePath,

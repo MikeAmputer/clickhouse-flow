@@ -3,9 +3,9 @@ import { BaseEdge, getStraightPath, useInternalNodes } from '@xyflow/react';
 import type { Edge, EdgeProps, InternalNode } from '@xyflow/react';
 import { getFloatingEdgeEnds, type EdgeBox } from '../canvas/floatingEdge';
 
-export type StatsEdge = Edge<Record<string, never>, 'ch-stats'>;
+export type SideEdge = Edge<Record<string, never>, 'ch-side'>;
 
-export const statsEdgeStyle: React.CSSProperties = { stroke: '#000', strokeOpacity: 0.2, strokeWidth: 1 };
+export const sideEdgeStyle: React.CSSProperties = { stroke: '#000', strokeOpacity: 0.2, strokeWidth: 1 };
 
 export const toBox = (node: InternalNode): EdgeBox => ({
 	x: node.internals.positionAbsolute.x,
@@ -14,7 +14,7 @@ export const toBox = (node: InternalNode): EdgeBox => ({
 	height: node.measured.height ?? 0,
 });
 
-const StatsEdge: React.FC<EdgeProps<StatsEdge>> = ({ id, source, target }) => {
+const SideEdge: React.FC<EdgeProps<SideEdge>> = ({ id, source, target }) => {
 	const [sourceNode, targetNode] = useInternalNodes([source, target]);
 
 	if (!sourceNode || !targetNode) {
@@ -29,7 +29,7 @@ const StatsEdge: React.FC<EdgeProps<StatsEdge>> = ({ id, source, target }) => {
 		targetY: ends.target.y,
 	});
 
-	return <BaseEdge id={id} path={path} style={statsEdgeStyle} />;
+	return <BaseEdge id={id} path={path} style={sideEdgeStyle} />;
 };
 
-export default StatsEdge;
+export default SideEdge;

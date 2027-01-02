@@ -2,6 +2,7 @@ import type { SvgIconComponent } from '@mui/icons-material';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import BarChartIcon from '@mui/icons-material/BarChart';
 import CloseIcon from '@mui/icons-material/Close';
+import CodeIcon from '@mui/icons-material/Code';
 import FitScreenIcon from '@mui/icons-material/FitScreen';
 import HandymanOutlinedIcon from '@mui/icons-material/HandymanOutlined';
 import LockIcon from '@mui/icons-material/Lock';
@@ -22,9 +23,12 @@ export type MenuContext = {
 	column: ColumnRef | null;
 	statsOfTableId: string | null;
 	selectedStatsOf: readonly string[];
+	sideNodeId: string | null;
+	selectedSideNodes: readonly string[];
 	lockMode: LockMode;
 	selectedIds: readonly string[];
 	statsTableIds: ReadonlySet<string>;
+	queryTableIds: ReadonlySet<string>;
 	sandboxTableIds: ReadonlySet<string> | null;
 	hasColumnLineage: boolean;
 	isColumnLineageActive: boolean;
@@ -33,7 +37,8 @@ export type MenuContext = {
 
 export type MenuHandlers = {
 	showStats: (tableIds: string[]) => void;
-	closeStats: (tableIds: string[]) => void;
+	showCreateQuery: (tableId: string) => void;
+	closeSideNodes: (nodeIds: string[]) => void;
 	fitView: () => void;
 	setLockMode: (mode: LockMode) => void;
 	exportDiagram: (format: ExportFormat, nodeIds?: string[]) => void;
@@ -133,7 +138,8 @@ export const flowMenuActions: MenuAction[] = [
 		group: 'stats',
 		icon: BarChartIcon,
 		label: () => 'Show stats for selected',
-		visibleWhen: (context) => inMultiSelection(context) && context.selectedIds.length > context.selectedStatsOf.length,
+		visibleWhen: (context) =>
+			inMultiSelection(context) && context.selectedIds.length > context.selectedSideNodes.length,
 		enabledWhen: (context) => selectedStatsTables(context).length > 0,
 		run: (context, handlers) => handlers.showStats(selectedStatsTables(context)),
 	},
@@ -152,6 +158,19 @@ export const flowMenuActions: MenuAction[] = [
 		label: () => 'Reload selected',
 		visibleWhen: (context) => context.statsOfTableId != null && inMultiSelection(context),
 		run: (context, handlers) => handlers.showStats([...context.selectedStatsOf]),
+	},
+	{
+		id: 'show-create-query',
+		group: 'stats',
+		icon: CodeIcon,
+		label: () => 'Show create query',
+		visibleWhen: (context) => context.tableId != null,
+		enabledWhen: (context) => context.tableId != null && context.queryTableIds.has(context.tableId),
+		run: (context, handlers) => {
+			if (context.tableId != null) {
+				handlers.showCreateQuery(context.tableId);
+			}
+		},
 	},
 	{
 		id: 'export',
@@ -229,20 +248,24 @@ export const flowMenuActions: MenuAction[] = [
 		choices: [lockChoice('none', 'Nothing'), lockChoice('edges', 'Edges'), lockChoice('all', 'Everything')],
 	},
 	{
-		id: 'close-stats',
+		id: 'close-side-node',
 		group: 'close',
 		icon: CloseIcon,
 		label: () => 'Close',
-		visibleWhen: (context) => context.statsOfTableId != null && !inMultiSelection(context),
-		run: (context, handlers) => handlers.closeStats(clickedStatsNode(context)),
+		visibleWhen: (context) => context.sideNodeId != null && !inMultiSelection(context),
+		run: (context, handlers) => {
+			if (context.sideNodeId != null) {
+				handlers.closeSideNodes([context.sideNodeId]);
+			}
+		},
 	},
 	{
-		id: 'close-stats-selected',
+		id: 'close-side-nodes-selected',
 		group: 'close',
 		icon: CloseIcon,
 		label: () => 'Close selected',
-		visibleWhen: (context) => context.statsOfTableId != null && inMultiSelection(context),
-		run: (context, handlers) => handlers.closeStats([...context.selectedStatsOf]),
+		visibleWhen: (context) => context.sideNodeId != null && inMultiSelection(context),
+		run: (context, handlers) => handlers.closeSideNodes([...context.selectedSideNodes]),
 	},
 ];
 

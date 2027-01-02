@@ -2,7 +2,7 @@
  * Rewrites the SVG produced by dom-to-svg so that the export looks like the page.
  *
  * dom-to-svg output handled here:
- * - a table or a stats node is a <g aria-label="ch-table-container|ch-stats-container" mask="url(#...)"> holding a
+ * - a table or a side node is a <g aria-label="ch-table-container|ch-side-container" mask="url(#...)"> holding a
  *   rounded <rect> inside <g data-stacking-layer="rootBackgroundAndBorders"> and a square <mask> that clips the
  *   content;
  * - a text node is a <text dominant-baseline="text-after-edge"> with a <tspan x y textLength> per line,
@@ -40,7 +40,7 @@ const winAnsiCharacters = '\\x20-\\x7e\\xa0-\\xff€‚ƒ„…†‡ˆ‰Š‹�
 const unsupportedCharacterRegex = new RegExp(`[^\\s${winAnsiCharacters}]`);
 const runRegex = new RegExp(`[\\s${winAnsiCharacters}]+|[^\\s${winAnsiCharacters}]+`, 'g');
 
-const tableContainerSelector = '[aria-label="ch-table-container"], [aria-label="ch-stats-container"]';
+const tableContainerSelector = '[aria-label="ch-table-container"], [aria-label="ch-side-container"]';
 
 export function roundTableCorners(svg: Element): void {
 	svg.querySelectorAll(tableContainerSelector).forEach((table: Element, index: number): void => {
