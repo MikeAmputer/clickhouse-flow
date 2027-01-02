@@ -1,0 +1,37 @@
+<clickhouse>
+	<users>
+		<benchmark_chflow>
+			<password>benchmark</password>
+			<networks><ip>::/0</ip></networks>
+			<profile>default</profile>
+			<quota>default</quota>
+			<grants>
+				<query>GRANT SELECT ON *.*</query>
+				<query>GRANT SHOW ON *.*</query>
+				<query>GRANT dictGet ON *.*</query>
+			</grants>
+		</benchmark_chflow>
+		<benchmark_python>
+			<password>benchmark</password>
+			<networks><ip>::/0</ip></networks>
+			<profile>default</profile>
+			<quota>default</quota>
+			<grants>
+				<query>GRANT SELECT ON *.*</query>
+				<query>GRANT SHOW ON *.*</query>
+				<query>GRANT dictGet ON *.*</query>
+			</grants>
+		</benchmark_python>
+		<benchmark_sql>
+			<password>benchmark</password>
+			<networks><ip>::/0</ip></networks>
+			<profile>default</profile>
+			<quota>default</quota>
+			<grants>
+				<query>GRANT SELECT ON *.*</query>
+				<query>GRANT SHOW ON *.*</query>
+				<query>GRANT dictGet ON *.*</query>
+			</grants>
+		</benchmark_sql>
+	</users>
+</clickhouse>

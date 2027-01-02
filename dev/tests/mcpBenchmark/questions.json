@@ -1,0 +1,622 @@
+[
+  {
+    "id": "refresh-interval",
+    "category": "lookup",
+    "answer": "number",
+    "question": "How often is the table shop_prod.net_revenue_daily recalculated? Answer in hours.",
+    "expected": 6
+  },
+  {
+    "id": "kafka-tables",
+    "category": "lookup",
+    "answer": "names",
+    "question": "Which tables of the database shop_prod are connected to a topic of Kafka themselves? Leave out what only reads from such a table.",
+    "expected": ["orders_queue", "web_events_queue"]
+  },
+  {
+    "id": "tables-with-customer-id",
+    "category": "lookup",
+    "answer": "names",
+    "question": "Which tables of the database shop_prod have a column customer_id? Leave out views and materialized views.",
+    "expected": [
+      "customer_orders",
+      "customer_segments",
+      "customers",
+      "order_items",
+      "orders",
+      "orders_queue",
+      "support_tickets",
+      "web_events",
+      "web_events_local",
+      "web_events_queue"
+    ]
+  },
+  {
+    "id": "broken-views",
+    "category": "lookup",
+    "answer": "names",
+    "question": "Which views of the database shop_prod cannot be read any more, because a table that they need does not exist?",
+    "expected": ["newsletter_readers"]
+  },
+  {
+    "id": "order-status",
+    "category": "usages",
+    "answer": "names",
+    "question": "I want to drop the column status of shop_prod.orders. Which views and materialized views read this column?",
+    "expected": ["mv_order_items", "mv_orders_export"],
+    "optional": ["mv_orders"]
+  },
+  {
+    "id": "card-status",
+    "category": "usages",
+    "answer": "names",
+    "question": "I want to drop the column status of shop_prod.card_payments. Which views and materialized views read this column?",
+    "expected": ["declined_cards", "mv_card_payments"]
+  },
+  {
+    "id": "dictionary-readers",
+    "category": "usages",
+    "answer": "names",
+    "question": "Which views and materialized views of the database shop_prod read a dictionary?",
+    "expected": ["mv_order_items", "mv_product_popularity", "mv_sales_daily"]
+  },
+  {
+    "id": "payments-readers",
+    "category": "usages",
+    "answer": "names",
+    "question": "Which views and materialized views of the database shop_prod read the rows stored in the table payments? Leave out those that only read another table which is filled from it.",
+    "expected": ["mv_net_revenue_daily", "payments_summary"]
+  },
+  {
+    "id": "audit-log-readers",
+    "category": "usages",
+    "answer": "names",
+    "question": "I want to delete the table shop_prod.audit_log_2025. Which views and materialized views read it?",
+    "expected": ["audit_log_all"]
+  },
+  {
+    "id": "weekly-report-sources",
+    "category": "lineage",
+    "answer": "names",
+    "question": "Where does the data of the view shop_prod.weekly_report come from in the end? List the tables at the very start of the flow, which nothing in this database fills, including the tables behind dictionaries.",
+    "expected": [
+      "card_payments",
+      "exchange_rates",
+      "orders_queue",
+      "products",
+      "refunds",
+      "wallet_payments",
+      "web_events_queue"
+    ]
+  },
+  {
+    "id": "payments-summary-sources",
+    "category": "lineage",
+    "answer": "names",
+    "question": "From which tables do the payments come that the view shop_prod.payments_summary counts? List the tables at the very start of the flow, which nothing in this database fills.",
+    "expected": ["card_payments", "wallet_payments"]
+  },
+  {
+    "id": "stock-insert",
+    "category": "lineage",
+    "answer": "names",
+    "question": "A row is inserted into shop_prod.stock_movements_buffer. Which other tables get data because of it, directly or later? Leave out views and materialized views.",
+    "expected": ["stock_levels", "stock_movements"]
+  },
+  {
+    "id": "cycle",
+    "category": "lineage",
+    "answer": "names",
+    "question": "Which materialized views of the database shop_prod use their own earlier results, directly or through other objects?",
+    "expected": ["mv_product_popularity"]
+  },
+  {
+    "id": "stopped-web-events",
+    "category": "lineage",
+    "answer": "names",
+    "question": "The materialized view shop_prod.mv_web_events stopped working. Which views show outdated data because of it? Leave out materialized views.",
+    "expected": ["events_by_device", "weekly_report"]
+  },
+  {
+    "id": "new-order",
+    "category": "lineage",
+    "answer": "names",
+    "question": "An order arrives in shop_prod.orders_queue. Which other tables get or change data because of it, directly, later or on a schedule? Leave out views and materialized views.",
+    "expected": [
+      "customer_orders",
+      "customer_segments",
+      "kpi_daily",
+      "order_items",
+      "orders",
+      "orders_export",
+      "sales_daily"
+    ]
+  },
+  {
+    "id": "wrong-rates",
+    "category": "columns",
+    "answer": "names",
+    "question": "The values in shop_prod.exchange_rates.rate_to_eur were wrong for a month. Which tables have wrong values because of it, directly or through other objects? Look at single columns, and leave out tables that are connected but have no value calculated from the rates. Leave out views, materialized views and dictionaries too.",
+    "expected": ["customer_orders", "customer_segments", "order_items", "sales_daily"]
+  },
+  {
+    "id": "amount-sources",
+    "category": "columns",
+    "answer": "columns",
+    "question": "From which table columns is the value of shop_prod.order_items.amount_eur calculated? Go one step back only, name the table behind a dictionary instead of the dictionary, and name the whole column when only a part of it is used. Leave out columns that are only used to look something up or to filter.",
+    "expected": ["exchange_rates.rate_to_eur", "orders.items"]
+  },
+  {
+    "id": "weekly-revenue-sources",
+    "category": "columns",
+    "answer": "columns",
+    "question": "From which columns is the value of shop_prod.weekly_report.net_revenue_eur calculated in the end? Name columns of the tables at the very start of the flow, which nothing in this database fills. Leave out columns that only filter, join or group the rows.",
+    "expected": ["card_payments.amount_eur", "refunds.amount_eur", "wallet_payments.amount_eur"]
+  },
+  {
+    "id": "url-copies",
+    "category": "columns",
+    "answer": "columns",
+    "question": "I want to change the type of the column url of shop_prod.web_events_local. Which columns of other tables are filled from it, directly or through other objects? Leave out columns of views and materialized views.",
+    "expected": ["page_views_daily.url", "page_views_hourly.url"],
+    "optional": ["web_events.url"]
+  },
+  {
+    "id": "promised-date",
+    "category": "columns",
+    "answer": "columns",
+    "question": "Which columns of views in shop_prod are calculated from the values of shop_prod.shipments.promised_on, directly or through another view? Leave out columns for which it only filters the rows.",
+    "expected": ["carrier_delays.average_days", "late_deliveries.days_late"],
+    "optional": ["carrier_delays.late"]
+  },
+  {
+    "id": "wrong-status",
+    "category": "effects",
+    "answer": "names",
+    "question": "Some rows of shop_prod.orders were written with a wrong value in the column status. Which other tables have missing or extra rows, or wrong numbers, because of it, directly or through other objects? Leave out views, materialized views and dictionaries.",
+    "expected": ["customer_orders", "customer_segments", "kpi_daily", "order_items", "orders_export", "sales_daily"]
+  },
+  {
+    "id": "left-out-payments",
+    "category": "effects",
+    "answer": "columns",
+    "question": "Some card payments never count in shop_prod.weekly_report.net_revenue_eur. Which columns decide which payments are left out? Name columns of the tables at the very start of the flow, which nothing in this database fills.",
+    "expected": ["card_payments.status"]
+  },
+  {
+    "id": "row-multiplier",
+    "category": "effects",
+    "answer": "columns",
+    "question": "One row of shop_prod.orders can become several rows of shop_prod.order_items. Which column of shop_prod.orders decides how many?",
+    "expected": ["orders.items"],
+    "optional": ["orders.status"]
+  },
+  {
+    "id": "left-out-sales",
+    "category": "effects",
+    "answer": "columns",
+    "question": "Some rows of shop_prod.sales_daily do not count in shop_prod.sales_by_category. Which columns decide which rows are left out? Go one step back only.",
+    "expected": ["categories.category_id", "sales_daily.category_id"]
+  },
+  {
+    "id": "only-in-one",
+    "category": "comparison",
+    "answer": "names",
+    "question": "Which tables, views and materialized views exist in only one of the databases shop_prod and shop_dev? Ignore tables that ClickHouse created itself.",
+    "expected": [
+      "mv_orders_export",
+      "mv_wishes_daily",
+      "newsletter_readers",
+      "orders_export",
+      "wishes_daily",
+      "wishlist_items"
+    ]
+  },
+  {
+    "id": "different-columns",
+    "category": "comparison",
+    "answer": "names",
+    "question": "Which tables exist in both shop_prod and shop_dev, but with different columns or column types? Leave out views and materialized views.",
+    "expected": ["orders", "orders_queue", "products", "shipments"]
+  },
+  {
+    "id": "different-query",
+    "category": "comparison",
+    "answer": "names",
+    "question": "Which views and materialized views exist in both shop_prod and shop_dev, but with a different query? Ignore the names of the databases in it.",
+    "expected": ["mv_customer_segments", "mv_order_items", "mv_orders"]
+  },
+  {
+    "id": "different-sorting",
+    "category": "comparison",
+    "answer": "names",
+    "question": "Which tables have a different sorting key in shop_prod and shop_dev?",
+    "expected": ["stock_levels"]
+  },
+  {
+    "id": "largest-tables",
+    "category": "stats",
+    "answer": "names",
+    "question": "Which 3 tables of the database shop_prod have the most rows?",
+    "expected": ["order_items", "page_views_hourly", "web_events_local"]
+  },
+  {
+    "id": "payments-rows",
+    "category": "stats",
+    "answer": "number",
+    "question": "How many rows does the table shop_prod.payments have?",
+    "expected": 26700
+  },
+  {
+    "id": "declined-cards",
+    "category": "data",
+    "answer": "number",
+    "question": "How many card payments in shop_prod were declined?",
+    "expected": 600,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "open-tickets",
+    "category": "data",
+    "answer": "number",
+    "question": "How many support tickets in shop_prod are still open?",
+    "expected": 77,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "negative-stock",
+    "category": "data",
+    "answer": "number",
+    "question": "In shop_prod, one product has a negative stock in one of the warehouses. What is its product_id?",
+    "expected": 23,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "missing-currency",
+    "category": "investigation",
+    "answer": "text",
+    "question": "Orders in one currency add items but no revenue to the view shop_prod.sales_by_category. Which currency is it?",
+    "expected": "SEK",
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "missing-clicks",
+    "category": "investigation",
+    "answer": "number",
+    "question": "The view shop_prod.campaign_performance shows fewer clicks than there were. The clicks of which campaign_id are missing?",
+    "expected": 7,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "missing-sales",
+    "category": "investigation",
+    "answer": "number",
+    "question": "The view shop_prod.sales_by_category shows less revenue than the shop had. The sales of which category_id are missing?",
+    "expected": 9,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "order-status-human",
+    "category": "human",
+    "answer": "names",
+    "question": "can i drop status from orders in prod? what breaks",
+    "expected": ["mv_order_items", "mv_orders_export"],
+    "optional": [
+      "customer_orders",
+      "customer_segments",
+      "kpi_daily",
+      "mv_customer_orders",
+      "mv_customer_segments",
+      "mv_kpi_daily",
+      "mv_orders",
+      "mv_sales_daily",
+      "order_items",
+      "orders_export",
+      "sales_by_category",
+      "sales_daily",
+      "weekly_report"
+    ]
+  },
+  {
+    "id": "audit-log-readers-human",
+    "category": "human",
+    "answer": "names",
+    "question": "want to delete the 2025 audit log in prod, anything still using it?",
+    "expected": ["audit_log_all"]
+  },
+  {
+    "id": "broken-views-human",
+    "category": "human",
+    "answer": "names",
+    "question": "is anything in prod just dead? like views that dont even run anymore",
+    "expected": ["newsletter_readers"]
+  },
+  {
+    "id": "cycle-human",
+    "category": "human",
+    "answer": "names",
+    "question": "somebody said theres a loop in prod, something that feeds itself. whats in it?",
+    "expected": ["mv_product_popularity", "product_popularity", "product_popularity_dict"]
+  },
+  {
+    "id": "wrong-rates-human",
+    "category": "human",
+    "answer": "names",
+    "question": "exchange rates were garbage for a month in prod. which tables have wrong numbers now?",
+    "expected": ["customer_orders", "order_items", "sales_daily"],
+    "optional": [
+      "customer_segments",
+      "exchange_rates",
+      "exchange_rates_dict",
+      "mv_customer_orders",
+      "mv_customer_segments",
+      "mv_order_items",
+      "mv_sales_daily",
+      "sales_by_category"
+    ]
+  },
+  {
+    "id": "refresh-interval-human",
+    "category": "human",
+    "answer": "number",
+    "question": "how old can the net revenue per day get in prod before it updates? in hours",
+    "expected": 6
+  },
+  {
+    "id": "stopped-web-events-human",
+    "category": "human",
+    "answer": "names",
+    "question": "web events stopped coming in. which views in prod show old stuff now?",
+    "expected": ["events_by_device", "weekly_report"],
+    "optional": [
+      "kpi_daily",
+      "mv_kpi_daily",
+      "mv_page_views_daily",
+      "mv_page_views_hourly",
+      "mv_product_popularity",
+      "mv_product_views_daily",
+      "mv_web_events",
+      "page_views_daily",
+      "page_views_hourly",
+      "product_popularity",
+      "product_popularity_dict",
+      "product_views_daily",
+      "web_events",
+      "web_events_local",
+      "web_events_queue"
+    ]
+  },
+  {
+    "id": "different-columns-human",
+    "category": "human",
+    "answer": "names",
+    "question": "which tables dont match between dev and prod? columns i mean",
+    "expected": ["orders", "orders_queue", "products", "shipments"],
+    "optional": [
+      "mv_orders",
+      "mv_orders_export",
+      "mv_wishes_daily",
+      "newsletter_readers",
+      "orders_export",
+      "wishes_daily",
+      "wishlist_items"
+    ]
+  },
+  {
+    "id": "disk-space-human",
+    "category": "human",
+    "answer": "names",
+    "question": "whats eating the disk in shop_prod? top 3 tables",
+    "expected": ["order_items", "orders", "web_events_local"]
+  },
+  {
+    "id": "negative-stock-human",
+    "category": "human",
+    "answer": "number",
+    "question": "we have less than zero of something in stock in prod, which product id?",
+    "expected": 23,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "alter-not-enough",
+    "category": "hard",
+    "answer": "names",
+    "question": "We want to give the tables of shop_prod the same columns and keys as in shop_dev. For which tables is ALTER TABLE not enough, so that they must be created again and their rows copied?",
+    "expected": ["stock_levels"],
+    "optional": ["orders_queue"]
+  },
+  {
+    "id": "clean-up-by-hand",
+    "category": "hard",
+    "answer": "names",
+    "question": "Suppose a bug writes 200 orders that never existed to shop_prod.orders, some of them with the status paid, and we delete them from shop_prod.orders with ALTER TABLE DELETE. Which other tables would still have wrong data and have to be corrected by hand? Leave out tables that are calculated again on a schedule and are right again once the others are.",
+    "expected": ["customer_orders", "order_items", "orders_export", "sales_daily"]
+  },
+  {
+    "id": "missing-days",
+    "category": "hard",
+    "answer": "names",
+    "question": "Some days can be missing in shop_prod.kpi_daily completely, although the shop had visitors and orders on them. The rows of which tables decide if a day is there? Name only tables at the very start of the flow, which nothing in this database fills.",
+    "expected": ["card_payments", "refunds", "wallet_payments"]
+  },
+  {
+    "id": "not-by-card",
+    "category": "hard",
+    "answer": "number",
+    "question": "The view shop_prod.payments_summary was made to show card payments only. How many of the payments that it counts were not paid by card?",
+    "expected": 10920
+  },
+  {
+    "id": "nothing-reads",
+    "category": "hard",
+    "answer": "names",
+    "question": "Which tables of shop_prod does nothing in this database read: no view, no materialized view and no dictionary? Leave out tables that only pass their rows on to another table.",
+    "expected": ["customer_segments", "customers", "orders_export", "stock_levels", "support_tickets"]
+  },
+  {
+    "id": "customer-data",
+    "category": "hard",
+    "answer": "names",
+    "question": "A customer wants all their data deleted. Which tables of shop_prod can have rows that belong to one customer, also when only an order or a payment leads to the customer? Leave out views, materialized views and tables that only pass rows on to other tables.",
+    "expected": [
+      "card_payments",
+      "customer_orders",
+      "customer_segments",
+      "customers",
+      "order_items",
+      "orders",
+      "orders_export",
+      "payments",
+      "refunds",
+      "shipments",
+      "support_tickets",
+      "wallet_payments",
+      "web_events_local"
+    ],
+    "optional": ["orders_queue", "web_events", "web_events_queue"]
+  },
+  {
+    "id": "declined-refunds",
+    "category": "hard",
+    "answer": "number",
+    "question": "How many refunds in shop_prod were paid out for a card payment that was declined?",
+    "expected": 17,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "lost-gold",
+    "category": "hard",
+    "answer": "number",
+    "question": "How many customers of shop_prod would lose the segment gold if shop_prod used the query of shop_dev for its segments?",
+    "expected": 415,
+    "cannotAnswer": ["ch-flow"]
+  },
+  {
+    "id": "wrong-status-chain",
+    "category": "chain",
+    "questions": [
+      {
+        "id": "status-readers",
+        "answer": "names",
+        "question": "Which views and materialized views in prod read the column status of orders?",
+        "expected": ["mv_order_items", "mv_orders_export"],
+        "optional": ["mv_orders"]
+      },
+      {
+        "id": "status-damage",
+        "answer": "names",
+        "question": "Some orders got a wrong status. Which other tables have missing or extra rows, or wrong numbers, because of it? Only tables, no views of any kind.",
+        "expected": ["customer_orders", "customer_segments", "kpi_daily", "order_items", "orders_export", "sales_daily"]
+      },
+      {
+        "id": "status-damage-dev",
+        "answer": "names",
+        "question": "Which of these tables are missing in dev?",
+        "expected": ["orders_export"]
+      },
+      {
+        "id": "status-rules-dev",
+        "answer": "names",
+        "question": "And which of the views that read the status do something else with it in dev than in prod?",
+        "expected": ["mv_order_items"],
+        "optional": ["mv_orders_export"]
+      }
+    ]
+  },
+  {
+    "id": "kpi-chain",
+    "category": "chain",
+    "questions": [
+      {
+        "id": "kpi-interval",
+        "answer": "number",
+        "question": "How often is the table kpi_daily in prod recalculated? In hours.",
+        "expected": 24
+      },
+      {
+        "id": "kpi-other-schedules",
+        "answer": "names",
+        "question": "Which other tables in prod are recalculated on a schedule?",
+        "expected": ["customer_segments", "net_revenue_daily"],
+        "optional": ["kpi_daily", "mv_customer_segments", "mv_kpi_daily", "mv_net_revenue_daily"]
+      },
+      {
+        "id": "kpi-reads-schedule",
+        "answer": "names",
+        "question": "Which of those does kpi_daily get data from?",
+        "expected": ["net_revenue_daily"],
+        "optional": ["mv_net_revenue_daily"]
+      },
+      {
+        "id": "kpi-card-path",
+        "answer": "names",
+        "question": "And a card payment, which tables does it go through on its way from card_payments to kpi_daily?",
+        "expected": ["net_revenue_daily", "payments"],
+        "optional": ["card_payments", "kpi_daily", "mv_card_payments", "mv_kpi_daily", "mv_net_revenue_daily"]
+      }
+    ]
+  },
+  {
+    "id": "amount-chain",
+    "category": "chain",
+    "questions": [
+      {
+        "id": "amount-origin",
+        "answer": "columns",
+        "question": "Which table columns is amount_eur of order_items in prod calculated from? One step back only, and the table behind a dictionary instead of the dictionary.",
+        "expected": ["exchange_rates.rate_to_eur", "orders.items"],
+        "optional": ["exchange_rates.currency", "orders.currency"]
+      },
+      {
+        "id": "amount-in-tables",
+        "answer": "columns",
+        "question": "And which columns of other tables are calculated from amount_eur, directly or through other objects? No views of any kind.",
+        "expected": ["customer_orders.spent_eur", "sales_daily.revenue_eur"],
+        "optional": ["customer_segments.segment"]
+      },
+      {
+        "id": "amount-in-views",
+        "answer": "columns",
+        "question": "Which columns of views? Not the materialized ones.",
+        "expected": ["sales_by_category.revenue_eur"]
+      },
+      {
+        "id": "amount-in-report",
+        "answer": "columns",
+        "question": "Which columns of weekly_report get their value from it?",
+        "expected": []
+      }
+    ]
+  },
+  {
+    "id": "dev-chain",
+    "category": "chain",
+    "questions": [
+      {
+        "id": "only-in-prod",
+        "answer": "names",
+        "question": "Which tables, views and materialized views does prod have that dev does not?",
+        "expected": ["mv_orders_export", "newsletter_readers", "orders_export"]
+      },
+      {
+        "id": "missing-table",
+        "answer": "names",
+        "question": "One of them cannot even be read. Which table does it need that does not exist?",
+        "expected": ["newsletter_opens"]
+      },
+      {
+        "id": "export-origin",
+        "answer": "names",
+        "question": "Another one of them is a real table. Where do its rows come from in the end? Name the table at the very start of the flow.",
+        "expected": ["orders_queue"],
+        "optional": ["orders"]
+      },
+      {
+        "id": "only-in-dev",
+        "answer": "names",
+        "question": "And the other way round, what does dev have that prod does not?",
+        "expected": ["mv_wishes_daily", "wishes_daily", "wishlist_items"]
+      }
+    ]
+  }
+]

@@ -18,7 +18,7 @@ npm run typecheck     # tsc --noEmit
 npm run format        # prettier --write . (format:check to verify)
 ```
 
-Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — starts ClickHouse on `localhost:44123` (user/password `developer`, db `flow_test`), with PostgreSQL and Kafka for the external tables, and applies `dev/migrations/*.up.sql` via ch-migrate. `dev/dev-config.json` points at it. `.devcontainer/` is a separate Codespaces demo (`music_prod` / `music_dev`, two versions of one schema to compare, with the sandbox enabled).
+Local ClickHouse for dev: `docker compose -f dev/docker-compose.yml up -d` — starts ClickHouse on `localhost:44123` (user/password `developer`, db `flow_test`), with PostgreSQL and Kafka for the external tables, and applies `dev/migrations/*.up.sql` via ch-migrate. It also applies `dev/tests/mcpBenchmark/migrations/` (`shop_prod` / `shop_dev`), which belong to the MCP benchmark: its answers depend on them, so don't change them for other reasons. `dev/dev-config.json` points at it. `.devcontainer/` is a separate Codespaces demo (`music_prod` / `music_dev`, two versions of one schema to compare, with the sandbox enabled).
 
 ## Architecture
 
@@ -115,6 +115,7 @@ Every second of `npm test` is paid by each developer and pipeline, so the reposi
 - Tests against a real ClickHouse server live in `dev/tests/`, one folder for each, with a `README.md` that says what the test is for, how it works and how to use it. What they have in common, such as the options, is in `dev/tests/shared/` with a README of its own. They start throwaway containers of their own, never use the dev server, and write to `reports/` in their folder, which git ignores. Let the server refuse a test of ClickHouse that it cannot run, and report the reason. Only a file that stops the server on every run may be left out by its name, in the `exceptions.json` of the test, with the reason.
 - After changing `app/schema/parser/`, run `node --no-warnings dev/tests/parser/run.mjs <path to a checkout of ClickHouse>`. Rows `as the server writes them` matter most. ch-flow gets texts as a user wrote them only from the `QUERY` and `WHERE` of a dictionary.
 - After changing `app/schema/columnLineage/`, run `node --no-warnings dev/tests/columnLineage/run.mjs <path to a checkout of ClickHouse> --sample 0.1`, or without `--sample` for all tests.
+- `dev/tests/mcpBenchmark/` compares how an AI agent answers questions with the MCP server of ch-flow, the official one of ClickHouse, both, and plain SQL. Every run uses the limits of a Claude account, so start it only when asked.
 - Don't raise the run time without need: no real timers or waiting, and no module reloads per test when one load is enough.
 
 ## Conventions

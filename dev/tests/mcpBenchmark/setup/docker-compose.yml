@@ -1,0 +1,64 @@
+name: ch-flow-mcp-benchmark
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.12
+    environment:
+      - CLICKHOUSE_USER=developer
+      - CLICKHOUSE_PASSWORD=developer
+    ports:
+      - '127.0.0.1:45123:8123'
+    volumes:
+      - ./users.xml:/etc/clickhouse-server/users.d/benchmark.xml:ro
+      - ./logs.xml:/etc/clickhouse-server/config.d/benchmark.xml:ro
+    healthcheck:
+      test: ['CMD', 'clickhouse-client', '--query', 'SELECT 1']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: mikeamputer/ch-migrate:0.4.1
+    command: up
+    environment:
+      - CH_MIGRATIONS_HOST=clickhouse
+      - CH_MIGRATIONS_PORT=8123
+      - CH_MIGRATIONS_USER=developer
+      - CH_MIGRATIONS_PASSWORD=developer
+      - CH_MIGRATIONS_DATABASE=benchmark_migrations
+      - CH_MIGRATIONS_DIRECTORY=/migrations
+    volumes:
+      - ../migrations:/migrations:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  ch-flow:
+    build:
+      context: ../../../..
+    image: ch-flow:mcp-benchmark
+    ports:
+      - '127.0.0.1:45300:3000'
+    volumes:
+      - ./ch-flow.json:/app/config/config.json:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  mcp-clickhouse:
+    image: ghcr.io/clickhouse/mcp-clickhouse:0.9.0
+    ports:
+      - '127.0.0.1:45800:8000'
+    environment:
+      - CLICKHOUSE_HOST=clickhouse
+      - CLICKHOUSE_PORT=8123
+      - CLICKHOUSE_SECURE=false
+      - CLICKHOUSE_USER=benchmark_python
+      - CLICKHOUSE_PASSWORD=benchmark
+      - CLICKHOUSE_MCP_SERVER_TRANSPORT=http
+      - CLICKHOUSE_MCP_BIND_HOST=0.0.0.0
+      - CLICKHOUSE_MCP_ALLOWED_HOSTS=localhost:45800,127.0.0.1:45800
+      - CLICKHOUSE_MCP_AUTH_DISABLED=true
+    depends_on:
+      clickhouse:
+        condition: service_healthy

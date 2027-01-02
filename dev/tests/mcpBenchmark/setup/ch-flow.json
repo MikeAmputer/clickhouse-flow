@@ -1,0 +1,31 @@
+{
+  "databaseConfigs": [
+    {
+      "name": "shop_prod",
+      "config": {
+        "connectionSettings": {
+          "url": "http://clickhouse:8123",
+          "username": "benchmark_chflow",
+          "password": "benchmark"
+        },
+        "targetDatabases": ["shop_prod"],
+        "presentationDatabase": "shop_prod"
+      }
+    },
+    {
+      "name": "shop_dev",
+      "config": {
+        "connectionSettings": {
+          "url": "http://clickhouse:8123",
+          "username": "benchmark_chflow",
+          "password": "benchmark"
+        },
+        "targetDatabases": ["shop_dev"],
+        "presentationDatabase": "shop_dev"
+      }
+    }
+  ],
+  "mcpConfig": {
+    "enabled": true
+  }
+}
